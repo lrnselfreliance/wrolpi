@@ -56,6 +56,16 @@ US_REGIONS = [
     {'region': 'terrain-z0-8', 'bbox': None},
 ]
 
+# iNaturalist's English names: (taxon_id, name, locality).  The first name not tied to a place wins.
+VERNACULAR = [
+    (12727, 'Robin', 'United Kingdom'),
+    (12727, 'American Robin', ''),
+    (12727, 'Robin Redbreast', ''),
+    (54001, 'bigtooth maple', 'Utah, US'),  # Only a local name: still used.
+    (54001, '', ''),
+    (999001, 'Eastern American Robin', ''),
+]
+
 WIKIDATA = {
     '12727': {'title': 'American_robin', 'common': 'American robin'},
     '54001': {'title': 'Acer_grandidentatum', 'common': 'bigtooth maple'},
@@ -71,6 +81,21 @@ def taxa_path(test_directory):
         writer.writerow(['taxon_id', 'ancestry', 'rank_level', 'rank', 'name', 'active'])
         for taxon_id, ancestry, rank, name in TAXA:
             writer.writerow([taxon_id, ancestry, '', rank, name, 'true'])
+    return path
+
+
+@pytest.fixture
+def taxonomy_path(test_directory):
+    """iNaturalist's taxonomy archive, with only the English names."""
+    path = test_directory / 'inaturalist-taxonomy.dwca.zip'
+    fh = io.StringIO()
+    writer = csv.writer(fh)
+    writer.writerow(['id', 'vernacularName', 'language', 'locality', 'countryCode', 'source', 'lexicon',
+                     'contributor', 'created'])
+    for taxon_id, name, locality in VERNACULAR:
+        writer.writerow([taxon_id, name, 'en', locality, '', '', 'English', '', '2026-01-01T00:00:00Z'])
+    with zipfile.ZipFile(path, 'w') as zf:
+        zf.writestr('VernacularNames-english.csv', fh.getvalue())
     return path
 
 
@@ -148,6 +173,24 @@ def west_pack(test_directory, dwca_path, taxa):
     db_path = test_directory / build.pack_name('us-west', '20261123')
     stats = build.build_pack(paths['us-west'], 'us-west', regions[0][1], taxa, WIKIDATA, '20261123', db_path)
     return db_path, stats
+
+
+def test_load_common_names(taxonomy_path):
+    assert build.load_common_names(taxonomy_path) == {
+        12727: 'American Robin', 54001: 'bigtooth maple', 999001: 'Eastern American Robin'}
+
+
+def test_build_pack_common_names(test_directory, dwca_path, taxa, taxonomy_path):
+    """iNaturalist's common name is used before Wikidata's."""
+    regions = build.bbox_regions(US_REGIONS)
+    paths = build.split_by_region(build.read_observations(dwca_path), taxa, regions, test_directory)
+    db_path = test_directory / build.pack_name('us-west', '20261123')
+    wikidata = {**WIKIDATA, '88': {'title': 'Coccinella_septempunctata', 'common': 'seven-spot ladybird'}}
+    build.build_pack(paths['us-west'], 'us-west', regions[0][1], taxa, wikidata, '20261123', db_path,
+                     build.load_common_names(taxonomy_path))
+    with sqlite3.connect(db_path) as db:
+        names = dict(db.execute('SELECT taxon_id, common_name FROM species'))
+    assert names == {12727: 'American Robin', 54001: 'bigtooth maple', 88: 'seven-spot ladybird', 6000: None}
 
 
 def test_build_pack(west_pack):
@@ -271,11 +314,11 @@ def test_write_manifest(test_directory, west_pack):
     sign_manifest.assert_called_once_with(str(manifest_path))
 
 
-def test_main(test_directory, dwca_path, taxa_path):
+def test_main(test_directory, dwca_path, taxa_path, taxonomy_path):
     """The whole build, offline: given sources, two regions, no signing."""
     work_dir, output_dir = test_directory / 'work', test_directory / 'out'
     argv = ['build_inat_regions.py', str(work_dir), str(output_dir), '--dwca', str(dwca_path), '--taxa',
-            str(taxa_path), '--regions', 'us-west,us-central', '--no-sign']
+            str(taxa_path), '--taxonomy', str(taxonomy_path), '--regions', 'us-west,us-central', '--no-sign']
     with mock.patch('sys.argv', argv), \
             mock.patch.object(build, 'query_wikidata', return_value=[]), \
             mock.patch.object(build, 'download') as download:
@@ -287,6 +330,30 @@ def test_main(test_directory, dwca_path, taxa_path):
     assert (output_dir / '20261123' / 'inat-us-central-20261123.species.db').is_file()
     assert (output_dir / '20261123' / 'inat-us-west-20261123.species.db').is_file()
     assert json.loads((work_dir / 'wikidata.json').read_text()) == {'12727': {}, '54001': {}, '88': {}, '6000': {}}
+    with sqlite3.connect(output_dir / '20261123' / 'inat-us-west-20261123.species.db') as db:
+        assert db.execute('SELECT common_name FROM species WHERE taxon_id = 12727').fetchone() == ('American Robin',)
+
+    # A rebuild of the same observations, with a new version, from the last build's region work files.
+    with mock.patch('sys.argv', argv + ['--version', '20261128', '--reuse-split']), \
+            mock.patch.object(build, 'query_wikidata', return_value=[]), \
+            mock.patch.object(build, 'read_observations') as read_observations:
+        build.main()
+    read_observations.assert_not_called()
+    manifest = json.loads((output_dir / 'manifest.json').read_text())
+    assert manifest['version'] == '20261128'
+    assert manifest['regions']['us-west'].endswith('/20261128/inat-us-west-20261128.species.db')
+    with sqlite3.connect(output_dir / '20261128' / 'inat-us-west-20261128.species.db') as db:
+        assert dict(db.execute('SELECT key, value FROM meta'))['version'] == '20261128'
+        assert db.execute('SELECT COUNT(*) FROM species').fetchone() == (4,)
+
+
+@pytest.mark.parametrize('extra', [['--version', '2026-11-28'], ['--reuse-split']])
+def test_main_invalid(test_directory, dwca_path, taxa_path, taxonomy_path, extra):
+    """A version must be YYYYMMDD; --reuse-split needs the work files of a last build."""
+    argv = ['build_inat_regions.py', str(test_directory / 'work'), str(test_directory / 'out'), '--dwca',
+            str(dwca_path), '--taxa', str(taxa_path), '--taxonomy', str(taxonomy_path), '--no-sign', *extra]
+    with mock.patch('sys.argv', argv), pytest.raises(SystemExit):
+        build.main()
 
 
 def test_main_unknown_region(test_directory):

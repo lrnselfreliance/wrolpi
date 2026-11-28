@@ -4,7 +4,8 @@ manifest, for the CDN.
 
 Usage:
     python wrolpi/scripts/build_inat_regions.py <work_dir> <output_dir> [--regions us-west,us-central]
-                                                [--dwca FILE] [--taxa FILE] [--cdn-base URL] [--no-sign]
+                                                [--dwca FILE] [--taxa FILE] [--taxonomy FILE] [--cdn-base URL]
+                                                [--version YYYYMMDD] [--reuse-split] [--no-sign]
 
 Run by the maintainers, monthly, on a machine with the Internet and ~200 GB free.  WROLPi devices never contact
 iNaturalist or Wikidata; they download these packs.
@@ -14,12 +15,14 @@ Sources:
     `observations.csv` inside is ~120 GB).  Only observations under CC0, CC BY or CC BY-NC; the packs are therefore
     CC BY-NC 4.0.  https://doi.org/10.15468/ab3s5x
   - iNaturalist's taxa table (Open Data on AWS, ~40 MB), for rolling subspecies up to their species and for groups.
-  - Wikidata (P3151, the iNaturalist taxon id): each species' English Wikipedia article and common name.  Answers
-    are cached in <work_dir>, so a monthly build only asks about new species.
+  - iNaturalist's taxonomy Darwin Core Archive (~80 MB): each species' English common name, the one iNaturalist
+    shows.  Taxonomic information carries no license.
+  - Wikidata (P3151, the iNaturalist taxon id): each species' English Wikipedia article, and a common name for species
+    iNaturalist has none for.  Answers are cached in <work_dir>, so a monthly build only asks about new species.
 
 Steps:
   1. Download the sources into <work_dir> (skipped when the file there is already the published size).
-  2. One streamed pass over the observations: keep those with coordinates, roll each up to its species, and append
+  2. One streamed pass over the observations (or, with --reuse-split, the work files of the last build): keep those with coordinates, roll each up to its species, and append
      it to the work file of every region whose bbox contains it (map regions overlap at their edges).
   3. Ask Wikidata about every species found.
   4. For each region: count, grid and compress (see modules/map/species.py) into its species.db.
@@ -55,6 +58,7 @@ from wrolpi.scripts.build_map_regions import format_size, sign_manifest, write_m
 
 DWCA_URL = 'https://static.inaturalist.org/observations/gbif-observations-dwca.zip'
 TAXA_URL = 'https://inaturalist-open-data.s3.amazonaws.com/taxa.csv.gz'
+TAXONOMY_URL = 'https://www.inaturalist.org/taxa/inaturalist-taxonomy.dwca.zip'
 DEFAULT_CDN_BASE = 'https://wrolpi.nyc3.cdn.digitaloceanspaces.com/maps/inat'
 SPARQL_URL = 'https://query.wikidata.org/sparql'
 USER_AGENT = 'WROLPi'
@@ -63,7 +67,7 @@ SPARQL_DELAY = 1  # seconds between batches.
 
 LICENSE = 'CC BY-NC 4.0'
 ATTRIBUTION = ('Observations: iNaturalist contributors, iNaturalist Research-grade Observations '
-               '(https://doi.org/10.15468/ab3s5x). Names and articles: Wikidata.')
+               '(https://doi.org/10.15468/ab3s5x). Common names: iNaturalist. Articles: Wikidata.')
 
 # An observation is precise when iNaturalist withheld nothing and its uncertainty is at most this.  Only precise
 # observations make the high grid dots and the species' bbox; the low grid and the counts use every observation.
@@ -99,6 +103,26 @@ def dwca_version(dwca_path: Path) -> str:
     if not match:
         raise ValueError(f'No pubDate in {dwca_path}')
     return ''.join(match.groups())
+
+
+def load_common_names(taxonomy_path: Path) -> Dict[int, str]:
+    """Each taxon's English common name from iNaturalist's taxonomy archive: the first of its names that is not tied to
+    a place (e.g. "quaking aspen", not Canada's "trembling aspen"), else its first name."""
+    names, general = dict(), set()
+    with zipfile.ZipFile(taxonomy_path) as zf, zf.open('VernacularNames-english.csv') as fh:
+        for row in csv.DictReader(io.TextIOWrapper(fh, encoding='utf-8', newline='')):
+            name = row['vernacularName'].strip()
+            if not name or not row['id'].isdigit():
+                continue
+            taxon_id = int(row['id'])
+            if taxon_id in general:
+                continue
+            if not row['locality'].strip():
+                names[taxon_id] = name
+                general.add(taxon_id)
+            elif taxon_id not in names:
+                names[taxon_id] = name
+    return names
 
 
 class Taxa:
@@ -303,8 +327,11 @@ def species_in(region_path: Path) -> set:
 
 
 def build_pack(region_path: Path, region: str, bbox, taxa: Taxa, wikidata: Dict[str, dict], version: str,
-               db_path: Path) -> dict:
-    """Write a region's species.db from its work file.  Returns its statistics."""
+               db_path: Path, common_names: Dict[int, str] = None) -> dict:
+    """Write a region's species.db from its work file.  Returns its statistics.
+
+    A species' common name is iNaturalist's (`common_names`), else Wikidata's."""
+    common_names = common_names or dict()
     counts = collections.Counter()
     low, high = set(), set()
     lookup = collections.Counter()
@@ -355,7 +382,8 @@ def build_pack(region_path: Path, region: str, bbox, taxa: Taxa, wikidata: Dict[
         for species, count in counts.items():
             wiki = wikidata.get(str(species)) or dict()
             high_blob = encode_cells(high_cells[species]) if species in high_cells else None
-            rows.append((species, taxa.name_of(species), wiki.get('common'), wiki.get('title'),
+            common_name = common_names.get(species) or wiki.get('common')
+            rows.append((species, taxa.name_of(species), common_name, wiki.get('title'),
                          taxa.group_of(species), count, *(bboxes.get(species) or (None, None, None, None)),
                          encode_cells(low_cells[species]), high_blob))
         db.executemany('INSERT INTO species VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', rows)
@@ -396,7 +424,12 @@ def main():
     parser.add_argument('--regions', help='Comma separated map regions (default: all)')
     parser.add_argument('--dwca', help='Use this DwC-A zip instead of downloading it')
     parser.add_argument('--taxa', help='Use this taxa.csv.gz instead of downloading it')
+    parser.add_argument('--taxonomy', help='Use this taxonomy DwC-A zip instead of downloading it')
     parser.add_argument('--cdn-base', default=DEFAULT_CDN_BASE)
+    parser.add_argument('--version', help="The packs' version (YYYYMMDD), instead of the observations' publication "
+                                          'date; to publish a rebuild of the same observations')
+    parser.add_argument('--reuse-split', action='store_true',
+                        help="Use the region work files of the last build instead of reading the observations")
     parser.add_argument('--no-sign', action='store_true', help='Skip the meta4 files and signatures (testing)')
     args = parser.parse_args()
 
@@ -412,11 +445,16 @@ def main():
 
     dwca_path = Path(args.dwca) if args.dwca else work_dir / 'gbif-observations-dwca.zip'
     taxa_path = Path(args.taxa) if args.taxa else work_dir / 'taxa.csv.gz'
+    taxonomy_path = Path(args.taxonomy) if args.taxonomy else work_dir / 'inaturalist-taxonomy.dwca.zip'
     if not args.dwca:
         download(DWCA_URL, dwca_path)
     if not args.taxa:
         download(TAXA_URL, taxa_path)
-    version = dwca_version(dwca_path)
+    if not args.taxonomy:
+        download(TAXONOMY_URL, taxonomy_path)
+    version = args.version or dwca_version(dwca_path)
+    if not re.fullmatch(r'\d{8}', version):
+        parser.error(f'The version must be YYYYMMDD, not {version!r}')
     print(f'Version {version}')
     pack_dir = output_dir / version
     pack_dir.mkdir(parents=True, exist_ok=True)
@@ -424,7 +462,16 @@ def main():
     taxa = Taxa.load(taxa_path)
     region_dir = work_dir / 'regions'
     region_dir.mkdir(exist_ok=True)
-    region_paths = split_by_region(read_observations(dwca_path), taxa, regions, region_dir)
+    if args.reuse_split:
+        region_paths = {name: region_dir / f'{name}.tsv' for name, _ in regions
+                        if (region_dir / f'{name}.tsv').is_file()}
+        if not region_paths:
+            parser.error(f'--reuse-split: no region work files in {region_dir}')
+        print(f'Reusing the work files of {len(region_paths)} regions')
+    else:
+        region_paths = split_by_region(read_observations(dwca_path), taxa, regions, region_dir)
+    common_names = load_common_names(taxonomy_path)
+    print(f'{len(common_names):,} English common names')
 
     all_species = set()
     for path in region_paths.values():
@@ -436,7 +483,7 @@ def main():
     for region, path in region_paths.items():
         start = time.time()
         db_path = pack_dir / pack_name(region, version)
-        stats = build_pack(path, region, bboxes[region], taxa, wikidata, version, db_path)
+        stats = build_pack(path, region, bboxes[region], taxa, wikidata, version, db_path, common_names)
         packs[region] = db_path
         print(f'{region}: {stats["species"]:,} species, {stats["observations"]:,} observations, '
               f'{format_size(stats["size"])}, {time.time() - start:.0f}s', flush=True)

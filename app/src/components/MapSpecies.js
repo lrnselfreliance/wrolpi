@@ -119,7 +119,7 @@ export function SpeciesSection() {
                 up to date each month. Each species links to its Wikipedia article when you have a Wikipedia Zim.</p>
             <p>Observations: iNaturalist contributors, iNaturalist Research-grade Observations (<a
                 href='https://doi.org/10.15468/ab3s5x' rel='noopener noreferrer' target='_blank'>doi:10.15468/ab3s5x</a>),
-                CC BY-NC 4.0. Names and articles: Wikidata.</p>
+                CC BY-NC 4.0. Common names: iNaturalist. Articles: Wikidata.</p>
         </InfoMessage>
     </>;
 }

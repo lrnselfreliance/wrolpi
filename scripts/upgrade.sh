@@ -318,10 +318,15 @@ fi
 if ! command -v nft &>/dev/null || ! command -v openvpn &>/dev/null || ! command -v wg &>/dev/null \
     || ! command -v qbittorrent-nox &>/dev/null; then
   echo "Installing nftables, openvpn, wireguard-tools, qbittorrent-nox..."
-  apt-get update
-  DEBIAN_FRONTEND=noninteractive apt-get install -y \
-    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold nftables openvpn wireguard-tools \
-    qbittorrent-nox
+  # An existing WROLPi may upgrade to this offline: without the tools torrents cannot run (the VPN refuses to start
+  # without nftables), but the rest of the upgrade still applies, and a later, online upgrade installs them.
+  if apt-get update; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y \
+      -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold nftables openvpn wireguard-tools \
+      qbittorrent-nox || echo "Installing the torrent and VPN tools failed, continuing..."
+  else
+    echo "Could not refresh apt (offline?); not installing the torrent and VPN tools, continuing..."
+  fi
 fi
 
 # qBittorrent faces the Internet (the VPN forwards a port to it): keep it, and libtorrent, as patched as Debian makes

@@ -270,24 +270,35 @@ class TestInstalled:
         assert '--only-upgrade' in upgrade and "'libtorrent-rasterbar*'" in upgrade
         assert 'docker compose build --pull --no-cache vpn' in (REPOSITORY / 'UPGRADE.md').read_text()
 
-    def test_offline_upgrade_continues(self, tmp_path):
-        """WROLPi is often offline: a failed apt-get update must not end upgrade.sh (set -e) before repair.sh."""
+    @staticmethod
+    def run_upgrade_blocks(tmp_path, installed: bool) -> subprocess.CompletedProcess:
+        """Run upgrade.sh's torrent install and patch blocks under set -e, offline (apt-get update fails)."""
         upgrade = (REPOSITORY / 'scripts/upgrade.sh').read_text()
-        start = upgrade.index('if command -v qbittorrent-nox')
-        block = upgrade[start:upgrade.index('\nfi\n', start) + 4]
+        start = upgrade.index('# Install torrents (qBittorrent)')
+        patch = upgrade.index('if command -v qbittorrent-nox')
+        block = upgrade[start:upgrade.index('\nfi\n', patch) + 4]
         bin_ = tmp_path / 'bin'
         bin_.mkdir()
-        for name, body in (('qbittorrent-nox', 'exit 0'), ('dpkg-query', 'exit 0'),
-                           ('apt-get', f'echo "$@" >> {tmp_path}/apt; [ "$1" != update ]')):
+        stubs = [('dpkg-query', 'exit 0'), ('apt-get', f'echo "$@" >> {tmp_path}/apt; [ "$1" != update ]')]
+        if installed:
+            stubs += [(name, 'exit 0') for name in ('nft', 'openvpn', 'wg', 'qbittorrent-nox')]
+        for name, body in stubs:
             (bin_ / name).write_text(f'#!/bin/sh\n{body}\n')
             (bin_ / name).chmod(0o755)
         script = tmp_path / 'block.sh'
         script.write_text(f'set -e\n{block}\necho reached repair\n')
-        result = subprocess.run(['bash', str(script)], capture_output=True, text=True,
-                                env={'PATH': f'{bin_}:/usr/bin:/bin'})
+        # Only the stubs and a shell: the machine running the tests may have the real tools.
+        (bin_ / 'echo').symlink_to('/bin/echo')
+        return subprocess.run(['/bin/bash', str(script)], capture_output=True, text=True, env={'PATH': str(bin_)})
+
+    @pytest.mark.parametrize('installed', [True, False], ids=['patch', 'install'])
+    def test_offline_upgrade_continues(self, tmp_path, installed):
+        """WROLPi is often offline: a failed apt-get update must not end upgrade.sh (set -e) before repair.sh, whether
+        the torrent tools are installed (patch them) or not yet (install them)."""
+        result = self.run_upgrade_blocks(tmp_path, installed)
         assert result.returncode == 0, result.stderr
         assert 'reached repair' in result.stdout
-        # Nothing is upgraded from stale lists.
+        # Nothing is installed or upgraded from stale lists.
         assert 'install' not in (tmp_path / 'apt').read_text()
 
     def test_docker(self):

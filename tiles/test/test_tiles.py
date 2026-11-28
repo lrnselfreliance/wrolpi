@@ -315,10 +315,38 @@ def test_cache_evicts_oldest(tmp_path):
     cache.use_style('a')
     for x in range(10):
         cache.put(10, {(x, 0): b'x' * 200}, 'a')
+        cache.wait_for_deletes(5)  # evicting is in the background
         time.sleep(0.01)
     assert cache.size == du(tmp_path / 'cache/a') <= 5 * tile * 0.8
     assert cache.get(10, 9, 0)  # the newest are kept
     assert cache.get(10, 0, 0) is None
+
+
+def test_cache_evicts_in_the_background(tmp_path, monkeypatch):
+    """A tile request which fills the cache does not wait while the oldest tiles are found and deleted."""
+    cache = TileCache(tmp_path / 'cache', max_bytes=10_000_000, min_free_bytes=0)
+    cache.use_style('a')
+    cache.put(10, {(x, 0): b'x' * 200 for x in range(20)}, 'a')
+
+    started, release = threading.Event(), threading.Event()
+    real_evict = cache._evict
+
+    def slow_evict(style_id):
+        started.set()
+        release.wait(5)
+        real_evict(style_id)
+
+    monkeypatch.setattr(cache, '_evict', slow_evict)
+    cache.max_bytes = cache.size  # the next tile fills it
+    begun = time.perf_counter()
+    cache.put(10, {(99, 0): b'new'}, 'a')
+    assert time.perf_counter() - begun < 1 and started.wait(5)
+    # Kept while evicting is still counted after.
+    cache.put(10, {(98, 0): b'newer'}, 'a')
+    release.set()
+    cache.wait_for_deletes(5)
+    assert cache.size == du(tmp_path / 'cache/a') <= cache.max_bytes * 0.8
+    assert cache.get(10, 98, 0) == b'newer'
 
 
 def test_cache_disabled_or_disk_full(tmp_path):

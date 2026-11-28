@@ -12,7 +12,8 @@ The cache is measured as the disk measures it (`du`), in the blocks its files ta
 takes a whole block (4 KiB), and counted by its bytes a full cache of 1 GB was 1.7 GB of the disk.
 
 Tiles are removed by renaming their directory out of the way (`.trash-...`) and deleting it in a thread of the
-lowest priority, a little at a time: a phone's download leaves 100,000 files and more, which take most of a minute
+lowest priority, a little at a time (and a full cache's oldest tiles are found and deleted the same way, never in
+the request which filled it): a phone's download leaves 100,000 files and more, which take most of a minute
 to delete from an SD card and load the Raspberry Pi while they are.  A deletion cut short (a restart) is finished
 when the service next starts.
 """
@@ -108,7 +109,7 @@ class TileCache:
         thread.start()
 
     def wait_for_deletes(self, timeout: float = None):
-        """Wait for directories being deleted in the background (for tests)."""
+        """Wait for tiles being deleted in the background (for tests)."""
         for thread in list(self._deleting):
             thread.join(timeout)
 
@@ -194,28 +195,44 @@ class TileCache:
             evict = self.size > self.max_bytes and not self._evicting
             self._evicting = self._evicting or evict
         if evict:
-            try:
-                self._evict()
-            finally:
-                self._evicting = False
+            # Not here: finding and deleting tens of thousands of files on an SD card takes seconds, and this is a
+            # phone's tile request.  The cache is a little over its size meanwhile.
+            thread = threading.Thread(target=self._evict, args=(self.style_id,), name='tile-cache-evict',
+                                      daemon=True)
+            self._deleting = [i for i in self._deleting if i.is_alive()] + [thread]
+            thread.start()
 
-    def _evict(self):
-        """Remove the least recently written tiles until the cache is `EVICT_TO` of its size."""
-        files = []
-        for path in (self.root / self.style_id).rglob(f'*{SUFFIX}'):
-            try:
-                stat = path.stat()
-            except OSError:
-                continue
-            files.append((stat.st_mtime_ns, disk_size(stat), path))
-        files.sort()
-        size = sum(i[1] for i in files)
-        target = self.max_bytes * EVICT_TO
-        for _, file_size, path in files:
-            if size <= target:
-                break
-            path.unlink(missing_ok=True)
-            size -= file_size
-        with self._lock:
-            self.size = size
-        logger.info(f'Tile cache evicted down to {size // 2 ** 20} MiB')
+    def _evict(self, style_id: str):
+        """Remove the least recently written tiles until the cache is `EVICT_TO` of its size.  Runs in a thread of
+        the lowest priority, pausing as it goes."""
+        _lower_priority()
+        try:
+            files = []
+            for count, path in enumerate((self.root / style_id).rglob(f'*{SUFFIX}'), 1):
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                files.append((stat.st_mtime_ns, disk_size(stat), path))
+                if count % DELETE_BATCH == 0:
+                    time.sleep(DELETE_PAUSE)
+            files.sort()
+            size = sum(i[1] for i in files)
+            target = self.max_bytes * EVICT_TO
+            removed = 0
+            for count, (_, file_size, path) in enumerate(files, 1):
+                if size - removed <= target or style_id != self.style_id:
+                    break
+                try:
+                    path.unlink()
+                    removed += file_size
+                except OSError:
+                    pass
+                if count % DELETE_BATCH == 0:
+                    time.sleep(DELETE_PAUSE)
+            with self._lock:
+                # Less what was removed: tiles kept while this ran are still counted.
+                self.size = max(0, self.size - removed) if style_id == self.style_id else self.size
+            logger.info(f'Tile cache evicted {removed // 2 ** 20} MiB, down to {self.size // 2 ** 20} MiB')
+        finally:
+            self._evicting = False

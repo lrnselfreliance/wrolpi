@@ -1,8 +1,8 @@
 import React from 'react';
-import {fireEvent, screen, waitFor, within} from '@testing-library/react';
+import {act, fireEvent, renderHook, screen, waitFor, within} from '@testing-library/react';
 import {mockFetch, renderWithProviders} from '../test-utils';
 import {humanFileSize} from './Common';
-import {clearTileCache, httpMapSourceUrl, httpsMapSourceUrl, MapAtak} from './MapAtak';
+import {clearTileCache, httpMapSourceUrl, httpsMapSourceUrl, isLoopback, MapAtak, useTileStatus} from './MapAtak';
 
 const STATUS = {
     renderer: true,
@@ -99,6 +99,58 @@ describe('MapAtak', () => {
     it('clearTileCache fails loudly when the service refuses', async () => {
         global.fetch = jest.fn(async () => ({ok: false, status: 502, json: async () => ({})}));
         await expect(clearTileCache()).rejects.toThrow('502');
+    });
+
+    it('names each map source as the app will list it', async () => {
+        global.fetch = mockFetch(STATUS);
+        renderWithProviders(<MapAtak/>);
+        await screen.findByText('31.5 per second (last minute)');
+        // The tile service names the HTTPS source differently (tiles/service.py).
+        expect(screen.getAllByText('WROLPi Map').length).toBeGreaterThanOrEqual(1);
+        expect(screen.getAllByText('WROLPi Map (HTTPS)').length).toBeGreaterThanOrEqual(1);
+    });
+
+    it('says when the addresses only work on this computer', async () => {
+        expect(isLoopback('localhost')).toBe(true);
+        expect(isLoopback('127.0.0.1')).toBe(true);
+        expect(isLoopback('[::1]')).toBe(true);
+        expect(isLoopback('wrolpi.local')).toBe(false);
+        expect(isLoopback('192.0.2.8')).toBe(false);
+
+        // jsdom's page is on localhost.
+        global.fetch = mockFetch(STATUS);
+        renderWithProviders(<MapAtak/>);
+        expect(screen.getByText(/these addresses only\s+work here/)).toBeInTheDocument();
+        await screen.findByText('31.5 per second (last minute)');
+    });
+
+    it('does not put an older status back over a newer one', async () => {
+        // The first request is slow and its answer old.  A newer one (as Clear's refresh makes) is
+        // answered first.  The old answer settles last, and must not undo the newer.
+        let answerFirst;
+        let calls = 0;
+        global.fetch = jest.fn(() => {
+            calls++;
+            if (calls === 1) {
+                return new Promise(resolve => {
+                    answerFirst = () => resolve({ok: true, status: 200, json: async () => STATUS});
+                });
+            }
+            return Promise.resolve({ok: true, status: 200,
+                json: async () => ({...STATUS, cache: {...STATUS.cache, bytes: 0}})});
+        });
+        const {result} = renderHook(() => useTileStatus(60000));
+        await waitFor(() => expect(calls).toBe(1));
+
+        await act(async () => {
+            await result.current[1]();  // the newer request
+        });
+        expect(result.current[0].cache.bytes).toBe(0);
+
+        await act(async () => {
+            answerFirst();  // the older one settles last
+        });
+        expect(result.current[0].cache.bytes).toBe(0);
     });
 
     it('polls the status while open', async () => {

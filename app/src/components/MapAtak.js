@@ -17,6 +17,12 @@ export function httpsMapSourceUrl(origin = window.location.origin) {
     return `${origin}/tiles/wrolpi.xml`;
 }
 
+// Whether this page was opened on the WROLPi itself (or through Docker's localhost): then the map
+// source addresses name this computer, and a phone can not open them.
+export function isLoopback(hostname = window.location.hostname) {
+    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname === '::1';
+}
+
 // Remove the tiles the tile service keeps; they are drawn again when a phone next asks for them.
 export async function clearTileCache() {
     const response = await fetch('/tiles/cache/clear', {method: 'POST'});
@@ -28,26 +34,34 @@ export async function clearTileCache() {
 
 // The status of the tile service, and a function which asks for it now.  The status is null while
 // the first request is pending, undefined when the service did not answer.
+//
+// Only the newest request may write the status: a slow answer which settles after a newer poll (or
+// after the refresh which follows clearing the kept tiles) would put an older status back.
 export function useTileStatus(interval = STATUS_INTERVAL_MS) {
     const [status, setStatus] = useState(null);
-    const cancelled = useRef(false);
+    // Each request's number; a request writes only while it is the newest.  Unmounting makes every
+    // request in flight old.
+    const generation = useRef(0);
 
     const fetchStatus = useCallback(async () => {
+        const mine = ++generation.current;
+        let data;
         try {
             const response = await fetch('/tiles/status');
-            const data = response.ok ? await response.json() : undefined;
-            if (!cancelled.current) setStatus(data);
+            data = response.ok ? await response.json() : undefined;
         } catch (e) {
-            if (!cancelled.current) setStatus(undefined);
+            data = undefined;
         }
+        if (mine === generation.current) setStatus(data);
     }, []);
 
     useEffect(() => {
-        cancelled.current = false;
+        // The counter itself (not a DOM node): on unmount every request in flight becomes old.
+        const requests = generation;
         fetchStatus();
         const timer = setInterval(fetchStatus, interval);
         return () => {
-            cancelled.current = true;
+            requests.current++;
             clearInterval(timer);
         };
     }, [interval, fetchStatus]);
@@ -55,9 +69,12 @@ export function useTileStatus(interval = STATUS_INTERVAL_MS) {
     return [status, fetchStatus];
 }
 
-function MapSourceRow({label, url, note}) {
+function MapSourceRow({label, name, url, note}) {
     return <Table.Row>
-        <Table.Cell><b>{label}</b><div style={{fontSize: '0.8125rem', color: 'var(--muted)'}}>{note}</div></Table.Cell>
+        <Table.Cell>
+            <b>{label}</b>
+            <div style={{fontSize: '0.8125rem', color: 'var(--muted)'}}>{note} Called <b>{name}</b> in the app.</div>
+        </Table.Cell>
         <Table.Cell style={{wordBreak: 'break-all'}}><a href={url}>{url}</a></Table.Cell>
         <Table.Cell>
             <APIButton icon='copy' aria-label={`Copy ${label} map source address`}
@@ -73,11 +90,16 @@ function HowTo() {
             ATAK (Android) and iTAK (iPhone) can draw this WROLPi's map while the phone is on this
             WROLPi's network, and download an area of it to use when it is not.
         </p>
+        {isLoopback() && <InfoMessage>
+            This page was opened on this computer ({window.location.hostname}), so these addresses only
+            work here. On the phone, open this page (or these addresses) with this WROLPi's address on
+            your network or its hotspot instead.
+        </InfoMessage>}
         <Table>
             <Table.Body>
-                <MapSourceRow label='HTTP' url={httpMapSourceUrl()}
+                <MapSourceRow label='HTTP' name='WROLPi Map' url={httpMapSourceUrl()}
                               note='Works on any phone, nothing to install.'/>
-                <MapSourceRow label='HTTPS' url={httpsMapSourceUrl()}
+                <MapSourceRow label='HTTPS' name='WROLPi Map (HTTPS)' url={httpsMapSourceUrl()}
                               note="Only once the phone trusts this WROLPi's certificate."/>
             </Table.Body>
         </Table>
@@ -86,7 +108,7 @@ function HowTo() {
                 file.
             </li>
             <li>Open that file with ATAK or iTAK (or import it with the app's import tool).</li>
-            <li>Choose <b>WROLPi Map</b> in the app's list of maps.</li>
+            <li>Choose <b>WROLPi Map</b> (or <b>WROLPi Map (HTTPS)</b>) in the app's list of maps.</li>
             <li>To use the map away from this WROLPi, download an area of it with the app's map
                 download tool while still connected.
             </li>

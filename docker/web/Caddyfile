@@ -116,7 +116,18 @@
 	}
 
 	handle_errors 502 503 504 {
-		redir * "http://{host}:8080/?fallback=true" 302
+		# A tile is never redirected to the fallback page (the tile service is starting, restarting, or down):
+		# ATAK keeps whatever a tile request ends with, so the page would be stored as the tile for good.  A 503
+		# is tried again.
+		@tiles path /tiles/*
+		handle @tiles {
+			header Retry-After 1
+			header Cache-Control no-store
+			respond 503
+		}
+		handle {
+			redir * "http://{host}:8080/?fallback=true" 302
+		}
 	}
 }
 

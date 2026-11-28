@@ -12,7 +12,9 @@ BindReadOnlyPaths=/etc/netns/wrolpi-vpn/resolv.conf:/etc/resolv.conf
 # Starts only once the tunnel has installed its kill switch (it writes its first status after that), as the Docker
 # entrypoint does.
 ExecStartPre=/bin/sh -c 'for i in $(seq 80); do [ -f /run/wrolpi-vpn/status.json ] && exit 0; sleep 1; done; echo "The VPN has not installed its kill switch" >&2; exit 1'
-ExecStartPre=/usr/bin/python3 /opt/wrolpi/modules/torrents/qbittorrent_prepare.py --profile /var/lib/wrolpi-torrent --allow 10.211.0.1/32
+# The uplink is the address wrolpi-vpn-netns.sh gives the namespace; looking it up would run `ip`, which the seccomp
+# filter below kills (it drops capabilities with capset).
+ExecStartPre=/usr/bin/python3 /opt/wrolpi/modules/torrents/qbittorrent_prepare.py --profile /var/lib/wrolpi-torrent --uplink 10.211.0.2/30 --allow 10.211.0.1/32
 ExecStart=/usr/bin/qbittorrent-nox --confirm-legal-notice --profile=/var/lib/wrolpi-torrent
 User=wrolpi
 Group=wrolpi

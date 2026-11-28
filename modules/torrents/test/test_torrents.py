@@ -242,6 +242,24 @@ class TestPrepare:
 
 class TestInstalled:
 
+    def test_uplink_given_runs_no_ip(self, tmp_path):
+        """The Pi unit's seccomp filter forbids capset, which `ip` calls to drop its capabilities (it is killed with
+        SIGSYS); so the unit gives the uplink rather than having it looked up."""
+        with mock.patch.object(qbittorrent_prepare.subprocess, 'check_output',
+                               side_effect=AssertionError('ran ip')):
+            qbittorrent_prepare.main(['--profile', str(tmp_path), '--uplink', '10.211.0.2/30'])
+        config = configparser.RawConfigParser()
+        config.optionxform = str
+        config.read(tmp_path / 'qBittorrent/config/qBittorrent.conf')
+        assert config['Preferences']['WebUI\\Address'] == '10.211.0.2'
+        assert config['Preferences']['WebUI\\AuthSubnetWhitelist'] == '10.211.0.0/30'
+
+    def test_unit_gives_the_namespace_address(self):
+        unit = (REPOSITORY / 'etc/raspberrypios/wrolpi-torrent.service').read_text()
+        script = (REPOSITORY / 'etc/raspberrypios/wrolpi-vpn-netns.sh').read_text()
+        assert 'NAMESPACE_ADDRESS=10.211.0.2\n' in script and 'NETWORK=10.211.0.0/30\n' in script
+        assert '--uplink 10.211.0.2/30' in unit
+
     def test_unit(self):
         unit = (REPOSITORY / 'etc/raspberrypios/wrolpi-torrent.service').read_text()
         assert 'NetworkNamespacePath=/run/netns/wrolpi-vpn' in unit

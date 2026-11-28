@@ -91,8 +91,14 @@ def main(argv=None):
     parser.add_argument('--profile', type=pathlib.Path, required=True, help="qBittorrent's --profile directory")
     parser.add_argument('--allow', action='append',
                         help="A network which needs no WebUI password; repeatable.  Default: the uplink's network")
+    parser.add_argument('--uplink', type=ipaddress.ip_interface,
+                        help="The uplink's address and prefix (e.g. 10.211.0.2/30).  Default: found with `ip`; a unit "
+                             "whose seccomp filter forbids capset must give it, as `ip` drops capabilities with capset")
     args = parser.parse_args(argv)
-    address, network = find_uplink()
+    if args.uplink:
+        address, network = str(args.uplink.ip), str(args.uplink.network)
+    else:
+        address, network = find_uplink()
     allowed = [str(ipaddress.ip_network(i)) for i in args.allow] if args.allow else [network]
     path = prepare(args.profile, address, allowed)
     print(f'qBittorrent WebUI on {address}:{WEBUI_PORT}, without a password from {", ".join(allowed)}; config {path}')

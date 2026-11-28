@@ -28,11 +28,28 @@ def check_share_path(path: str) -> pathlib.Path:
     if not path:
         raise ValidationError('Choose a file or directory to share')
     lib.check_save_path(path)
-    absolute = (get_media_directory() / path).resolve()
+    media_directory = get_media_directory().resolve()
+    config_directory = media_directory / 'config'
+    absolute = (media_directory / path).resolve()
     if not absolute.exists():
         raise ValidationError(f'{path} does not exist')
-    if absolute.is_dir() and not any(i.is_file() for i in absolute.rglob('*')):
-        raise ValidationError(f'{path} has no files to share')
+    # The whole library holds config/ (the VPN's key and login, and more): it is never published.
+    if absolute == media_directory or config_directory in (absolute, *absolute.parents) \
+            or absolute in config_directory.parents:
+        raise ValidationError("A torrent cannot include WROLPi's config directory")
+    if absolute.is_dir():
+        files = False
+        for item in absolute.rglob('*'):
+            if item.is_symlink():
+                # A link would publish what it points at.
+                target = item.resolve()
+                if target == config_directory or config_directory in target.parents \
+                        or (target != media_directory and media_directory not in target.parents):
+                    raise ValidationError(f'{item.relative_to(media_directory)} links outside the library or into '
+                                          f"WROLPi's config directory")
+            files = files or item.is_file()
+        if not files:
+            raise ValidationError(f'{path} has no files to share')
     return absolute
 
 

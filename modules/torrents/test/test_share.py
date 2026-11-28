@@ -34,6 +34,29 @@ class TestCheck:
         with pytest.raises(ValidationError, match=message):
             share.check_share_path(path)
 
+    @pytest.mark.parametrize('path', ['.', './', '/', 'maps/..', 'config', 'config/vpn'])
+    def test_never_the_config(self, test_directory, planet, path):
+        (test_directory / 'config' / 'vpn').mkdir(parents=True, exist_ok=True)
+        (test_directory / 'config' / 'vpn' / 'wireguard.conf').write_text('PrivateKey = secret')
+        with pytest.raises(ValidationError):
+            share.check_share_path(path)
+
+    def test_links_out_are_refused(self, test_directory, planet):
+        (test_directory / 'config' / 'vpn').mkdir(parents=True, exist_ok=True)
+        (test_directory / 'config' / 'vpn' / 'wireguard.conf').write_text('PrivateKey = secret')
+        (test_directory / 'maps' / 'keys').symlink_to(test_directory / 'config' / 'vpn')
+        with pytest.raises(ValidationError, match="config directory"):
+            share.check_share_path('maps')
+        (test_directory / 'maps' / 'keys').unlink()
+        (test_directory / 'maps' / 'etc').symlink_to('/etc')
+        with pytest.raises(ValidationError, match='outside the library'):
+            share.check_share_path('maps')
+        (test_directory / 'maps' / 'etc').unlink()
+        # A link to elsewhere in the library is fine.
+        (test_directory / 'videos').mkdir()
+        (test_directory / 'maps' / 'videos').symlink_to(test_directory / 'videos')
+        assert share.check_share_path('maps') == planet.parent
+
     def test_urls(self):
         assert share.check_trackers(['udp://t.example:1337/announce', ' https://t.example/announce ', '',
                                      'udp://t.example:1337/announce']) == \

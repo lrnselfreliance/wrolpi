@@ -1459,3 +1459,28 @@ async def test_cancel_background_tasks_does_not_raise_for_cancelled_children():
 
     assert all(t.cancelled() for t in tasks)
     assert not any(t in BACKGROUND_TASKS for t in tasks)
+
+
+@pytest.mark.asyncio
+async def test_wrol_mode_flag_file(test_directory, test_wrolpi_config, wrol_mode_fixture):
+    """The Controller (and the VPN tunnel it runs) cannot read the API's config in memory; WROL Mode is shared with it
+    through config/.wrol_mode."""
+    flag = test_directory / 'config/.wrol_mode'
+    assert not flag.exists()
+    await wrol_mode_fixture(True)
+    assert flag.is_file()
+    await wrol_mode_fixture(False)
+    assert not flag.exists()
+
+
+@pytest.mark.asyncio
+async def test_wrol_mode_flag_file_follows_import(test_directory, test_wrolpi_config):
+    """A hand-edited wrolpi.yaml turns the flag on or off when it is imported."""
+    flag = test_directory / 'config/.wrol_mode'
+    test_wrolpi_config.parent.mkdir(parents=True, exist_ok=True)
+    test_wrolpi_config.write_text('wrol_mode: true\n')
+    get_wrolpi_config().import_config()
+    assert flag.is_file()
+    test_wrolpi_config.write_text('wrol_mode: false\n')
+    get_wrolpi_config().import_config()
+    assert not flag.exists()

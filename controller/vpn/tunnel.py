@@ -127,6 +127,18 @@ def get_config_directory(media_directory: pathlib.Path = None) -> pathlib.Path:
     return (media_directory or get_media_directory()) / 'config'
 
 
+def wrol_mode_enabled(config_directory: pathlib.Path) -> bool:
+    """WROL Mode is on when the API has written its flag file, or when wrolpi.yaml (the source of truth, which may have
+    been edited while the API was not running) says so."""
+    if (config_directory / WROL_MODE_FLAG).exists():
+        return True
+    try:
+        config = yaml.safe_load((config_directory / 'wrolpi.yaml').read_text())
+    except (OSError, yaml.YAMLError):
+        return False
+    return isinstance(config, dict) and config.get('wrol_mode') is True
+
+
 def load_settings(media_directory: pathlib.Path = None) -> dict:
     """Read the `vpn` section of controller.yaml, filled in with the defaults."""
     path = get_config_directory(media_directory) / 'controller.yaml'
@@ -868,7 +880,7 @@ class Tunnel:
 
     def step(self):
         """Bring the tunnel to what the settings ask for, then report its status."""
-        if (self.config_directory / WROL_MODE_FLAG).exists():
+        if wrol_mode_enabled(self.config_directory):
             # Nothing reaches the Internet, and nothing from it reaches this WROLPi, while WROL Mode is on.
             self.down()
             self.write_status('wrol_mode', error='WROL Mode is on, so the VPN (and torrents) are off')

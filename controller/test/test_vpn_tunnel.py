@@ -754,6 +754,24 @@ class TestPortForwarding:
         connected_tunnel.step()
         assert 'vpn0' in fake_system.links
 
+    def test_wrol_mode_in_wrolpi_yaml_takes_the_tunnel_down(self, connected_tunnel, media, fake_system):
+        """wrolpi.yaml is the source of truth; the flag file may not have been written (e.g. a hand-edited config
+        while the API is down)."""
+        connected_tunnel.step()
+        assert 'vpn0' in fake_system.links
+        (media / 'config' / 'wrolpi.yaml').write_text('wrol_mode: true\n')
+        connected_tunnel.step()
+        assert 'vpn0' not in fake_system.links
+        assert read_status()['state'] == 'wrol_mode'
+        (media / 'config' / 'wrolpi.yaml').write_text('wrol_mode: false\n')
+        connected_tunnel.step()
+        assert 'vpn0' in fake_system.links
+
+    def test_unreadable_wrolpi_yaml_is_not_wrol_mode(self, connected_tunnel, media, fake_system):
+        (media / 'config' / 'wrolpi.yaml').write_text('{not yaml')
+        connected_tunnel.step()
+        assert 'vpn0' in fake_system.links
+
     def test_not_asked_unless_natpmp(self, connected_tunnel, media, monkeypatch):
         monkeypatch.setattr(tunnel, 'natpmp_map', mock.Mock(side_effect=AssertionError('asked')))
         write_settings(media, enabled=True, config_file='vpn/wireguard.conf', port_forwarding='fixed',

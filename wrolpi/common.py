@@ -1864,6 +1864,8 @@ class WROLPiConfig(ConfigFile):
             if repos_root not in ignored:
                 ignored.append(repos_root)
                 self._config['ignored_directories'] = ignored
+
+            write_wrol_mode_flag(bool(self._config.get('wrol_mode')))
         except Exception as e:
             self.successful_import = False
             message = f'Failed to import {self.file_name}'
@@ -2085,6 +2087,7 @@ class WROLPiConfig(ConfigFile):
     @wrol_mode.setter
     def wrol_mode(self, value: bool):
         self.update({'wrol_mode': value})
+        write_wrol_mode_flag(bool(value))
 
     @property
     def ignored_directories(self) -> List[str]:
@@ -2192,6 +2195,23 @@ def get_wrolpi_config() -> WROLPiConfig:
 def set_test_config(enable: bool):
     global TEST_WROLPI_CONFIG
     TEST_WROLPI_CONFIG = WROLPiConfig() if enable else None
+
+
+WROL_MODE_FLAG = '.wrol_mode'
+
+
+def write_wrol_mode_flag(enabled: bool):
+    """The Controller (its disk, sync, and VPN tunnel code) cannot read this process's config; it reads WROL Mode from
+    config/.wrol_mode, which must exist exactly while WROL Mode is enabled."""
+    flag = get_media_directory() / 'config' / WROL_MODE_FLAG
+    try:
+        if enabled:
+            flag.parent.mkdir(parents=True, exist_ok=True)
+            flag.touch()
+        else:
+            flag.unlink(missing_ok=True)
+    except OSError as e:
+        logger_.error(f'Could not {"write" if enabled else "remove"} {flag}', exc_info=e)
 
 
 def wrol_mode_enabled() -> bool:

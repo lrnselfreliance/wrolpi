@@ -9,6 +9,11 @@ class MapSubscribeRequest:
 
 
 @dataclass
+class SpeciesSubscribeRequest:
+    region: str
+
+
+@dataclass
 class MapFileVisibleRequest:
     map_path: str
     visible: bool

@@ -1712,6 +1712,41 @@ export async function mapUnsubscribe(region) {
     }
 }
 
+// The species pack catalog, subscriptions, and downloaded packs: {catalog, subscriptions, files}, or undefined.
+export async function fetchSpeciesSubscriptions() {
+    const response = await apiGet(`${API_URI}/map/species/subscribe`);
+    if (response.ok) {
+        return await response.json();
+    } else {
+        const message = await getErrorMessage(response, 'Could not get species subscriptions');
+        toast({type: 'error', title: 'Species Error', description: message, time: 5000});
+    }
+}
+
+export async function speciesSubscribe(region) {
+    const response = await apiPost(`${API_URI}/map/species/subscribe`, {region});
+    if (!response.ok) {
+        const message = await getErrorMessage(response, 'Could not subscribe to species');
+        toast({type: 'error', title: 'Species Error', description: message, time: 5000});
+    }
+}
+
+export async function speciesUnsubscribe(region) {
+    const response = await apiDelete(`${API_URI}/map/species/subscribe/${encodeURIComponent(region)}`);
+    if (!response.ok) {
+        const message = await getErrorMessage(response, 'Could not unsubscribe from species');
+        toast({type: 'error', title: 'Species Error', description: message, time: 5000});
+    }
+}
+
+export async function deleteSpeciesFiles(region) {
+    const response = await apiDelete(`${API_URI}/map/species/files/${encodeURIComponent(region)}`);
+    if (!response.ok) {
+        const message = await getErrorMessage(response, 'Could not delete species pack');
+        toast({type: 'error', title: 'Species Error', description: message, time: 5000});
+    }
+}
+
 // Which months of the fallout climatology are kept: {version, months, missing, published}, or null.
 export async function getFalloutClimatology() {
     const response = await apiGet(`${API_URI}/map/fallout/climatology`);

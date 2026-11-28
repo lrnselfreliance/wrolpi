@@ -88,6 +88,53 @@ async def delete_subscription(request: Request, region: str):
     return response.empty(HTTPStatus.NO_CONTENT)
 
 
+@map_bp.get('/species/subscribe')
+@openapi.description('Get the species pack catalog, subscriptions, and downloaded packs')
+def get_species_subscriptions(request: Request):
+    return json_response(dict(
+        catalog=lib.get_species_catalog(),
+        subscriptions=lib.get_species_subscriptions(request.ctx.session),
+        files=lib.get_species_files(),
+    ), HTTPStatus.OK)
+
+
+@map_bp.post('/species/subscribe')
+@openapi.description("Subscribe to a region's species pack")
+@validate(schema.SpeciesSubscribeRequest)
+@wrol_mode_check
+async def post_species_subscribe(request: Request, body: schema.SpeciesSubscribeRequest):
+    try:
+        with request.ctx.db.write() as session:
+            await lib.species_subscribe(session, body.region)
+    except ValueError as e:
+        return response.json({'error': str(e)}, HTTPStatus.BAD_REQUEST)
+
+    Events.send_created(f'Species subscription created for {body.region}')
+    return response.empty(HTTPStatus.CREATED)
+
+
+@map_bp.delete('/species/subscribe/<region:str>')
+@openapi.description("Unsubscribe from a region's species pack; a downloaded pack is kept")
+@wrol_mode_check
+async def delete_species_subscription(request: Request, region: str):
+    try:
+        with request.ctx.db.write() as session:
+            await lib.species_unsubscribe(session, region)
+    except ValueError as e:
+        return response.json({'error': str(e)}, HTTPStatus.NOT_FOUND)
+
+    return response.empty(HTTPStatus.NO_CONTENT)
+
+
+@map_bp.delete('/species/files/<region:str>')
+@openapi.description("Delete a region's downloaded species pack")
+@wrol_mode_check
+async def delete_species_files(request: Request, region: str):
+    if lib.delete_species_files(region):
+        return response.empty()
+    return response.json({'error': 'No species pack for that region'}, HTTPStatus.NOT_FOUND)
+
+
 @map_bp.get('/pins')
 @openapi.description('Get all map pins')
 def get_pins(_: Request):

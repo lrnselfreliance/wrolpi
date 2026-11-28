@@ -91,20 +91,19 @@ services:
       - './test/config:/media/wrolpi/config:ro'
       # qBittorrent's own state.
       - torrent-profile:/profile
-    # The tunnel needs NET_ADMIN; SETUID/SETGID let it start qBittorrent as an unprivileged user, which keeps none.
-    # qBittorrent is reachable from the Internet (the VPN forwards a port to it): if it were taken over, it gets
-    # nothing more.
+    # The tunnel needs NET_ADMIN; SETUID/SETGID/SETPCAP let it start qBittorrent as an unprivileged user with no
+    # capabilities at all.  qBittorrent is reachable from the Internet (the VPN forwards a port to it): if it were taken
+    # over, it gets nothing more.  (Not a read-only root: Docker would mount /etc/resolv.conf read-only, and the tunnel
+    # writes the VPN's DNS servers there.  qBittorrent cannot write the root-owned files anyway.)
     cap_drop:
       - ALL
     cap_add:
       - NET_ADMIN
       - SETUID
       - SETGID
+      - SETPCAP
     security_opt:
       - no-new-privileges:true
-    read_only: true
-    tmpfs:
-      - /tmp
     devices:
       - /dev/net/tun:/dev/net/tun
     restart: unless-stopped

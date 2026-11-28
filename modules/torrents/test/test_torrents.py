@@ -245,8 +245,8 @@ class TestInstalled:
         vpn = compose['services']['vpn']
         assert './test/config:/media/wrolpi/config:ro' in vpn['volumes']
         assert 'torrent-profile:/profile' in vpn['volumes']
-        assert vpn['cap_drop'] == ['ALL'] and set(vpn['cap_add']) == {'NET_ADMIN', 'SETUID', 'SETGID'}
-        assert vpn['read_only'] is True and 'no-new-privileges:true' in vpn['security_opt']
+        assert vpn['cap_drop'] == ['ALL'] and set(vpn['cap_add']) == {'NET_ADMIN', 'SETUID', 'SETGID', 'SETPCAP'}
+        assert 'no-new-privileges:true' in vpn['security_opt']
         assert '8091:8091' in compose['services']['web']['ports']
         dockerfile = (REPOSITORY / 'docker/vpn/Dockerfile').read_text()
         assert 'qbittorrent-nox' in dockerfile and 'qbittorrent_prepare.py' in dockerfile

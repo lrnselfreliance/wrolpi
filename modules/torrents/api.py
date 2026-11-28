@@ -6,7 +6,7 @@ from sanic.request import Request
 from sanic_ext import validate
 from sanic_ext.extensions.openapi import openapi
 
-from modules.torrents import lib
+from modules.torrents import lib, share
 from wrolpi.api_utils import json_response
 from wrolpi.common import get_wrolpi_config, wrol_mode_check
 from wrolpi.downloader import download_manager
@@ -19,6 +19,15 @@ torrents_bp = Blueprint('Torrents', '/api/torrents')
 class ShareLimitsRequest:
     seed_ratio_limit: Optional[float] = None
     seed_time_limit: Optional[int] = None
+
+
+@dataclass
+class ShareRequest:
+    path: str
+    trackers: Optional[list] = None
+    web_seeds: Optional[list] = None
+    # Make these trackers the ones offered next time.
+    remember_trackers: bool = False
 
 
 @dataclass
@@ -109,3 +118,18 @@ async def put_limits(_: Request, body: LimitsRequest):
     wrolpi_config.torrent_upload_limit = body.upload
     wrolpi_config.torrent_download_limit = body.download
     return response.empty()
+
+
+@torrents_bp.post('/share')
+@openapi.definition(body=ShareRequest,
+                    summary='Make a torrent of a file or directory in the library (`path`, relative to the media '
+                            'directory), and seed it.  Returns the Job making it.')
+@validate(ShareRequest)
+@wrol_mode_check
+async def share_torrent(_: Request, body: ShareRequest):
+    trackers = share.check_trackers(body.trackers)
+    job_id = share.share(body.path, trackers, body.web_seeds or [])
+    # Only once the request was accepted.
+    if body.remember_trackers:
+        get_wrolpi_config().torrent_trackers = trackers
+    return json_response(dict(job_id=job_id), status=201)

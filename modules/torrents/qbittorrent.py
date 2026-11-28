@@ -73,7 +73,7 @@ class QBittorrent:
         await self._request('POST', 'torrents/removeTags', data={'hashes': '|'.join(hashes), 'tags': ','.join(tags)})
 
     async def add(self, save_path: str, torrent: bytes = None, url: str = None, tags: List[str] = None,
-                  stopped: bool = False):
+                  stopped: bool = False, skip_checking: bool = False):
         """Add a torrent from a .torrent file's bytes, or a magnet link / URL."""
         form = aiohttp.FormData()
         if torrent:
@@ -84,6 +84,9 @@ class QBittorrent:
             raise ValueError('A torrent or a URL is required')
         form.add_field('savepath', save_path)
         form.add_field('stopped', 'true' if stopped else 'false')
+        if skip_checking:
+            # Its files were just hashed to make it; do not hash them again.
+            form.add_field('skip_checking', 'true')
         if tags:
             form.add_field('tags', ','.join(tags))
         body = await self._request('POST', 'torrents/add', data=form)
@@ -112,3 +115,24 @@ class QBittorrent:
         await self._request('POST', 'torrents/setShareLimits', data={
             'hashes': '|'.join(hashes), 'ratioLimit': str(ratio_limit), 'seedingTimeLimit': str(seeding_time_limit),
             'inactiveSeedingTimeLimit': '-2'})
+
+    async def create_torrent(self, source_path: str, trackers: List[str], url_seeds: List[str]) -> str:
+        """Start making a hybrid (v1 and v2) torrent of a file or directory; returns the task's ID.  qBittorrent does
+        not add it; WROLPi does."""
+        body = await self._request('POST', 'torrentcreator/addTask', data={
+            'sourcePath': source_path, 'format': 'hybrid', 'startSeeding': 'false',
+            'trackers': '|'.join(trackers), 'urlSeeds': '|'.join(url_seeds)})
+        return json.loads(body)['taskID']
+
+    async def torrent_creator_status(self, task_id: str) -> dict:
+        """{'status': 'Queued' | 'Running' | 'Finished' | 'Failed', 'progress': 0-100, 'errorMessage': ...}"""
+        tasks = await self._get_json('torrentcreator/status', taskID=task_id)
+        if not tasks:
+            raise QBittorrentError(f'qBittorrent has no torrent creator task {task_id}')
+        return tasks[0]
+
+    async def torrent_creator_file(self, task_id: str) -> bytes:
+        return await self._request('GET', 'torrentcreator/torrentFile', params={'taskID': task_id})
+
+    async def delete_torrent_creator_task(self, task_id: str):
+        await self._request('POST', 'torrentcreator/deleteTask', data={'taskID': task_id})

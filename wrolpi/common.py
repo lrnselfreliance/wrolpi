@@ -1444,6 +1444,7 @@ class WROLPiConfigValidator:
     download_wait: int = None
     download_window_start: str = None
     torrent_download_limit: int = None
+    torrent_trackers: list = None
     torrent_upload_limit: int = None
     download_window_end: str = None
     hotspot_device: str = None
@@ -1782,6 +1783,8 @@ class WROLPiConfig(ConfigFile):
         # Torrents' total speed limits, in KiB/s; 0 is unlimited.
         torrent_download_limit=0,
         torrent_upload_limit=0,
+        # Trackers a torrent made from the library ("Share as torrent") announces to, besides DHT and PEX.
+        torrent_trackers=['udp://tracker.opentrackr.org:1337/announce', 'udp://tracker.torrent.eu.org:451/announce'],
         download_window_end=None,
         hotspot_device='wlan0',
         hotspot_on_startup=True,
@@ -1925,6 +1928,15 @@ class WROLPiConfig(ConfigFile):
     @torrent_download_limit.setter
     def torrent_download_limit(self, value: int):
         self.update({'torrent_download_limit': value})
+
+    @property
+    def torrent_trackers(self) -> list:
+        trackers = self._config.get('torrent_trackers')
+        return list(trackers) if trackers is not None else []
+
+    @torrent_trackers.setter
+    def torrent_trackers(self, value: list):
+        self.update({'torrent_trackers': value})
 
     @property
     def torrent_upload_limit(self) -> int:

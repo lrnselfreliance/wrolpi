@@ -3023,3 +3023,9 @@ export async function setTorrentSpeedLimits(upload, download) {
 export function torrentFileUrl(hash) {
     return `${TORRENTS_API}/${hash}/torrent`;
 }
+
+export async function shareTorrent(path, trackers, webSeeds, rememberTrackers = false) {
+    const response = await torrentsRequest(await apiPost(`${TORRENTS_API}/share`,
+        {path, trackers, web_seeds: webSeeds, remember_trackers: rememberTrackers}), 'Failed to share as a torrent');
+    return (await response.json()).job_id;
+}

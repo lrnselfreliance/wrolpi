@@ -206,7 +206,7 @@ def check_save_path(save_path: str) -> str:
 
 
 async def add_torrent(save_path: str = None, torrent: bytes = None, magnet: str = None,
-                      client: QBittorrent = None) -> dict:
+                      client: QBittorrent = None, skip_checking: bool = False) -> dict:
     """Add a torrent from a .torrent file's bytes, or a magnet link: to the config (the source of truth), then to
     qBittorrent.  Returns its config."""
     client = client or QBittorrent()
@@ -224,7 +224,7 @@ async def add_torrent(save_path: str = None, torrent: bytes = None, magnet: str 
     if torrent:
         config.get_torrent_file(hash_).write_bytes(torrent)
     if hash_ not in {t['hash'] for t in await client.torrents()}:
-        await add_from_config(client, config.get(hash_), stopped=wrol_mode_enabled())
+        await add_from_config(client, config.get(hash_), stopped=wrol_mode_enabled(), skip_checking=skip_checking)
     return config.get(hash_)
 
 
@@ -307,7 +307,7 @@ async def enforce_preferences(client: QBittorrent, vpn_status: dict) -> dict:
     return changed
 
 
-async def add_from_config(client: QBittorrent, entity: dict, stopped: bool):
+async def add_from_config(client: QBittorrent, entity: dict, stopped: bool, skip_checking: bool = False):
     config = get_torrents_config()
     torrent_file = config.get_torrent_file(entity['slug'])
     torrent = torrent_file.read_bytes() if torrent_file.is_file() else None
@@ -317,7 +317,7 @@ async def add_from_config(client: QBittorrent, entity: dict, stopped: bool):
     pathlib.Path(save_path_of(entity)).mkdir(parents=True, exist_ok=True)
     tags = [TAG, WROL_MODE_TAG] if stopped and not entity.get('paused') else [TAG]
     await client.add(save_path_of(entity), torrent=torrent, url=None if torrent else entity['magnet'], tags=tags,
-                     stopped=stopped)
+                     stopped=stopped, skip_checking=skip_checking)
     logger.info(f'Added torrent {entity["name"]} to qBittorrent')
 
 
@@ -330,8 +330,10 @@ async def adopt(client: QBittorrent, torrent: dict) -> bool:
     slug = torrent['hash']
     config.get_torrent_file(slug).parent.mkdir(parents=True, exist_ok=True)
     config.get_torrent_file(slug).write_bytes(exported)
-    config.create(slug, dict(slug=slug, name=torrent['name'], save_path=config_save_path(torrent['save_path']),
-                             paused=torrent['state'] in STOPPED_STATES, magnet=torrent.get('magnet_uri')))
+    if config.get(slug) is None:
+        # (WROLPi may have recorded it already, e.g. while it was still adding the torrent.)
+        config.create(slug, dict(slug=slug, name=torrent['name'], save_path=config_save_path(torrent['save_path']),
+                                 paused=torrent['state'] in STOPPED_STATES, magnet=torrent.get('magnet_uri')))
     await client.add_tags([slug], TAG)
     logger.info(f'Adopted torrent {torrent["name"]} added in qBittorrent')
     return True
@@ -503,7 +505,8 @@ async def get_torrents_status(client: QBittorrent = None) -> dict:
     except (QBittorrentUnavailable, QBittorrentError) as e:
         return dict(running=False, error=str(e), vpn=vpn_status, torrents=[],
                     limits=dict(upload=get_wrolpi_config().torrent_upload_limit,
-                                download=get_wrolpi_config().torrent_download_limit))
+                                download=get_wrolpi_config().torrent_download_limit),
+                    trackers=get_wrolpi_config().torrent_trackers)
     return dict(
         running=True,
         error=None,
@@ -514,6 +517,7 @@ async def get_torrents_status(client: QBittorrent = None) -> dict:
         download_speed=transfer.get('dl_info_speed'),
         limits=dict(upload=get_wrolpi_config().torrent_upload_limit,
                     download=get_wrolpi_config().torrent_download_limit),
+        trackers=get_wrolpi_config().torrent_trackers,
         torrents=[torrent_status(t, config.get(t['hash'])) for t in torrents],
     )
 

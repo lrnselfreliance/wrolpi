@@ -26,13 +26,17 @@ def test_torrents_config(test_directory):
 class FakeQBittorrent:
     """qBittorrent's WebUI API, in memory."""
 
-    def __init__(self, torrents=None, tags=None, preferences=None, metadata=True):
+    def __init__(self, torrents=None, tags=None, preferences=None, metadata=True, created=None,
+                 creator_statuses=None):
         self._torrents = {t['hash']: dict(t) for t in torrents or []}
         self._tags = list(tags or [])
         self._preferences = dict(preferences or {'upnp': True, 'lsd': True, 'listen_port': 57968,
                                                  'current_network_interface': 'vpn0'})
         self.metadata = metadata
         self.calls = []
+        # The torrent creator: the .torrent it makes, and the statuses it reports in turn.
+        self.created = created
+        self.creator_statuses = list(creator_statuses or [{'status': 'Finished', 'progress': None}])
 
     async def version(self):
         return 'v5.1.0'
@@ -67,8 +71,10 @@ class FakeQBittorrent:
         for h in hashes:
             self._torrents[h]['tags'] = ','.join(sorted(self._tag_set(h) - set(tags)))
 
-    async def add(self, save_path, torrent=None, url=None, tags=None, stopped=False):
+    async def add(self, save_path, torrent=None, url=None, tags=None, stopped=False, skip_checking=False):
         self.calls.append(('add', save_path, torrent, url, tags, stopped))
+        if skip_checking:
+            self.calls.append(('skip_checking', save_path))
         if torrent and torrent.startswith(b'd'):
             hash_, name = lib.torrent_identity(torrent)
         elif torrent:
@@ -92,6 +98,19 @@ class FakeQBittorrent:
         self.calls.append(('set_share_limits', hashes, ratio_limit, seeding_time_limit))
         for h in hashes:
             self._torrents[h].update(ratio_limit=ratio_limit, seeding_time_limit=seeding_time_limit)
+
+    async def create_torrent(self, source_path, trackers, url_seeds):
+        self.calls.append(('create_torrent', source_path, trackers, url_seeds))
+        return 'task-1'
+
+    async def torrent_creator_status(self, task_id):
+        return self.creator_statuses.pop(0) if len(self.creator_statuses) > 1 else self.creator_statuses[0]
+
+    async def torrent_creator_file(self, task_id):
+        return self.created
+
+    async def delete_torrent_creator_task(self, task_id):
+        self.calls.append(('delete_torrent_creator_task', task_id))
 
     async def start(self, hashes):
         self.calls.append(('start', hashes))

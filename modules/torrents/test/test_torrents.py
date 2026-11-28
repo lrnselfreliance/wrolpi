@@ -289,15 +289,17 @@ class TestInstalled:
         assert 'docker compose build --pull --no-cache vpn' in (REPOSITORY / 'UPGRADE.md').read_text()
 
     @staticmethod
-    def run_upgrade_blocks(tmp_path, installed: bool) -> subprocess.CompletedProcess:
-        """Run upgrade.sh's torrent install and patch blocks under set -e, offline (apt-get update fails)."""
+    def run_upgrade_blocks(tmp_path, installed: bool, online: bool = False) -> subprocess.CompletedProcess:
+        """Run upgrade.sh's torrent install and patch blocks under set -e, offline (apt-get update fails) unless
+        `online`."""
         upgrade = (REPOSITORY / 'scripts/upgrade.sh').read_text()
         start = upgrade.index('# Install torrents (qBittorrent)')
         patch = upgrade.index('if command -v qbittorrent-nox')
         block = upgrade[start:upgrade.index('\nfi\n', patch) + 4]
         bin_ = tmp_path / 'bin'
         bin_.mkdir()
-        stubs = [('dpkg-query', 'exit 0'), ('apt-get', f'echo "$@" >> {tmp_path}/apt; [ "$1" != update ]')]
+        update = 'exit 0' if online else '[ "$1" != update ]'
+        stubs = [('dpkg-query', 'exit 0'), ('apt-get', f'echo "$@" >> {tmp_path}/apt; {update}')]
         if installed:
             stubs += [(name, 'exit 0') for name in ('nft', 'openvpn', 'wg', 'qbittorrent-nox')]
         for name, body in stubs:
@@ -318,6 +320,14 @@ class TestInstalled:
         assert 'reached repair' in result.stdout
         # Nothing is installed or upgraded from stale lists.
         assert 'install' not in (tmp_path / 'apt').read_text()
+
+    def test_install_skips_recommended_packages(self, tmp_path):
+        """Recommends pulled in pcscd, opensc, easy-rsa and an enabled openvpn.service, none of which WROLPi uses."""
+        result = self.run_upgrade_blocks(tmp_path, installed=False, online=True)
+        assert result.returncode == 0, result.stderr
+        installs = [line for line in (tmp_path / 'apt').read_text().splitlines()
+                    if line.startswith('install') and '--only-upgrade' not in line]
+        assert installs and all('--no-install-recommends' in line for line in installs), installs
 
     def test_docker(self):
         """qBittorrent shares the tunnel's container: a container joined to another's network keeps the old, dead

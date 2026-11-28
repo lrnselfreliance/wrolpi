@@ -321,7 +321,8 @@ if ! command -v nft &>/dev/null || ! command -v openvpn &>/dev/null || ! command
   # An existing WROLPi may upgrade to this offline: without the tools torrents cannot run (the VPN refuses to start
   # without nftables), but the rest of the upgrade still applies, and a later, online upgrade installs them.
   if apt-get update; then
-    DEBIAN_FRONTEND=noninteractive apt-get install -y \
+    # Not their recommends (pcscd, opensc, easy-rsa, and an enabled openvpn.service), which WROLPi does not use.
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold nftables openvpn wireguard-tools \
       qbittorrent-nox || echo "Installing the torrent and VPN tools failed, continuing..."
   else

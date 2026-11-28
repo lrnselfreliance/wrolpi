@@ -50,6 +50,23 @@ describe('MapAtak', () => {
         expect(screen.getByText('30s ago')).toBeInTheDocument();
     });
 
+    it('shows a QR code of each map source address for the phone to scan', async () => {
+        global.fetch = mockFetch(STATUS);
+        renderWithProviders(<MapAtak/>);
+        await screen.findByText('31.5 per second (last minute)');
+
+        for (const [label, url] of [['HTTP', httpMapSourceUrl()], ['HTTPS', httpsMapSourceUrl()]]) {
+            fireEvent.click(screen.getByRole('button', {name: `Show ${label} map source QR code`}));
+            const dialog = await screen.findByRole('dialog');
+            // react-qr-code renders an svg titled with its value.
+            expect(within(dialog).getByTitle(url)).toBeInTheDocument();
+            expect(within(dialog).getByText(`Scan with the phone to download the ${label} map source`))
+                .toBeInTheDocument();
+            fireEvent.keyDown(dialog, {key: 'Escape'});
+            await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        }
+    });
+
     it('says when the tile service is not running', async () => {
         global.fetch = jest.fn(() => Promise.reject(new Error('connection refused')));
         renderWithProviders(<MapAtak/>);

@@ -1,6 +1,6 @@
 import React from "react";
 import {Button, Header, Icon, IconButton, Modal} from "./ui";
-import QRCode from "react-qr-code";
+import {QRCodeImage} from "./QRCode";
 import {sendNotification} from "../api";
 
 export const ShareEveryoneButton = ({url, size, onClick}) => {
@@ -49,11 +49,7 @@ export const ShareButton = ({asIcon = false}) => {
             <Modal.Header>Share this page</Modal.Header>
             <Modal.Content>
                 <Header as='h4'>Another user can scan this QR code to view this page</Header>
-                {/* `media`: filtered as a unit by night mode; see DonatePage. */}
-                <div className='media'
-                     style={{padding: '1em', backgroundColor: '#ffffff', display: "inline-block"}}>
-                    <QRCode value={window.location.href}/>
-                </div>
+                <QRCodeImage value={window.location.href} size={256}/>
             </Modal.Content>
             <Modal.Actions>
                 <ShareEveryoneButton url={window.location.href} onClick={handleClose}/>

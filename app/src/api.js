@@ -1739,6 +1739,41 @@ export async function speciesUnsubscribe(region) {
     }
 }
 
+// Search the downloaded species: {q, lat, lon, radius_km, group, limit} (any may be omitted).
+// Returns {species, packs, groups}, or undefined (an error was shown).
+export async function searchSpecies(params) {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+        if (value !== null && value !== undefined && value !== '') query.set(key, value);
+    });
+    const response = await apiGet(`${API_URI}/map/species?${query}`);
+    if (response.ok) {
+        return await response.json();
+    }
+    const message = await getErrorMessage(response, 'Could not search species');
+    toast({type: 'error', title: 'Species Error', description: message, time: 5000});
+}
+
+// A species' details and its Wikipedia article: {taxon_id, name, ..., wikipedia}, or undefined.
+export async function getSpecies(taxonId) {
+    const response = await apiGet(`${API_URI}/map/species/${encodeURIComponent(taxonId)}`);
+    if (response.ok) {
+        return await response.json();
+    }
+    const message = await getErrorMessage(response, 'Could not get the species');
+    toast({type: 'error', title: 'Species Error', description: message, time: 5000});
+}
+
+// A species' range dots as GeoJSON: grid 'low' (0.1°, every observation) or 'high' (0.02°, precise).
+export async function getSpeciesRange(taxonId, grid) {
+    const response = await apiGet(`${API_URI}/map/species/${encodeURIComponent(taxonId)}/range?grid=${grid}`);
+    if (response.ok) {
+        return await response.json();
+    }
+    const message = await getErrorMessage(response, "Could not get the species' range");
+    toast({type: 'error', title: 'Species Error', description: message, time: 5000});
+}
+
 export async function deleteSpeciesFiles(region) {
     const response = await apiDelete(`${API_URI}/map/species/files/${encodeURIComponent(region)}`);
     if (!response.ok) {

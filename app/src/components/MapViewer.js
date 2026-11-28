@@ -55,6 +55,7 @@ import {
 import {addMissingOverlayIcon, loadOverlayStyles, OVERLAY_ICONS_SPRITE_ID} from "./mapOverlayStyle";
 import MapQuadPicker, {QUAD_LAYER_PREFIX} from "./MapQuadPicker";
 import FalloutPanel, {targetsUnsaved, WeaponPicker, withSavedTargets, withWeapon} from "./FalloutPanel";
+import MapSpeciesPanel from "./MapSpeciesPanel";
 import {DEFAULT_WEAPON} from "../map-shared/fallout/targets.js";
 import {contourInterval, contourThresholds, DEFAULT_TERRAIN_MAX_ZOOM, terrainMaxZoom} from "../map-shared/terrain.js";
 import {quadAt} from "./mapQuads";
@@ -748,6 +749,9 @@ export default function MapViewer() {
     const nuclearButtonRef = useRef(null);
     // The fallout view (nuclear mode): open or not.
     const [falloutOpen, setFalloutOpen] = useState(false);
+    // The species view: open or not.  It and nuclear mode share the panel's place: one at a time.
+    const [speciesOpen, setSpeciesOpen] = useState(false);
+    const speciesButtonRef = useRef(null);
     // The saved nuclear targets (map_nuclear.yaml).
     const [savedTargets, setSavedTargets] = useState([]);
     const markersRef = useRef([]);
@@ -952,6 +956,29 @@ export default function MapViewer() {
                         const container = document.createElement("div");
                         container.className = "maplibregl-ctrl maplibregl-ctrl-group";
                         container.appendChild(nuclearButton);
+                        return container;
+                    },
+                    onRemove: () => {},
+                }, "top-right");
+
+                // The species seen around here, and their ranges.
+                const speciesButton = document.createElement("button");
+                speciesButton.type = "button";
+                speciesButton.title = "Species: plants and animals seen here";
+                speciesButton.setAttribute("aria-label", "Species");
+                speciesButton.setAttribute("aria-pressed", "false");
+                speciesButton.textContent = "🌿";
+                speciesButton.style.cssText = pinToggle.style.cssText;
+                speciesButton.addEventListener("click", () => {
+                    if (destroyed) return;
+                    setSpeciesOpen(open => !open);
+                });
+                speciesButtonRef.current = speciesButton;
+                map.addControl({
+                    onAdd: () => {
+                        const container = document.createElement("div");
+                        container.className = "maplibregl-ctrl maplibregl-ctrl-group";
+                        container.appendChild(speciesButton);
                         return container;
                     },
                     onRemove: () => {},
@@ -1409,7 +1436,18 @@ export default function MapViewer() {
         // Nuclear mode opens the fallout panel on its targets step; leaving it closes the panel.
         setFalloutOpen(nuclear);
         if (!nuclear) setPlacingTarget(false);
+        if (nuclear) setSpeciesOpen(false);
     }, [nuclear, showPins]);
+
+    // The species view open or not: the button says so, and it leaves nuclear mode (they share the panel's place).
+    useEffect(() => {
+        const button = speciesButtonRef.current;
+        if (button) {
+            button.style.background = speciesOpen ? "#b2f2bb" : "white";
+            button.setAttribute("aria-pressed", String(speciesOpen));
+        }
+        if (speciesOpen) setNuclear(false);
+    }, [speciesOpen]);
 
     // Global callback for popup delete buttons.
     useEffect(() => {
@@ -1603,6 +1641,10 @@ export default function MapViewer() {
                 setPlacingTarget(false);
                 setFalloutOpen(false);
             }}
+        />}
+        {mapReady && speciesOpen && <MapSpeciesPanel
+            map={mapRef.current}
+            onClose={() => setSpeciesOpen(false)}
         />}
         {addingPin && <AddPinDialog
             lat={addingPin.lat}

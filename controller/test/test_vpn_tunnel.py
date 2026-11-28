@@ -587,7 +587,7 @@ class TestInstalled:
         compose = yaml.safe_load((REPOSITORY / 'docker-compose.yml').read_text())
         vpn = compose['services']['vpn']
         assert 'NET_ADMIN' in vpn['cap_add']
-        assert vpn['environment'] == ['MEDIA_DIRECTORY=/vpn-media']
+        assert 'MEDIA_DIRECTORY=/vpn-media' in vpn['environment']
         assert '${MEDIA_DIRECTORY:-./test}/config:/vpn-media/config:ro' in vpn['volumes']
         assert 'vpn-run:/run/wrolpi-vpn' in vpn['volumes']
         assert 'vpn-run:/run/wrolpi-vpn' in compose['services']['controller']['volumes']
@@ -788,6 +788,34 @@ class TestPortForwarding:
         (media / 'config' / 'wrolpi.yaml').write_text('wrol_mode: false\n')
         connected_tunnel.step()
         assert 'vpn0' in fake_system.links
+
+    def test_wrol_mode_in_the_apis_config_directory(self, media, tmp_path, fake_system, monkeypatch):
+        """In Docker the Controller's config directory is not the API's; the tunnel also reads the API's, where the
+        API writes .wrol_mode and wrolpi.yaml."""
+        api_config = tmp_path / 'api-config'
+        api_config.mkdir()
+        monkeypatch.setenv('WROLPI_CONFIG_DIRECTORY', str(api_config))
+        (media / 'config/vpn/wireguard.conf').write_text(WIREGUARD)
+        write_endpoints(tunnel.RUN_DIR, WIREGUARD, {'vpn.example.com': ['203.0.113.5']})
+        write_settings(media, enabled=True, config_file='vpn/wireguard.conf')
+        t = tunnel.Tunnel(media, tunnel.RUN_DIR, tmp_path / 'resolv.conf')
+        t.start()
+        t.step()
+        assert 'vpn0' in fake_system.links
+        (api_config / '.wrol_mode').touch()
+        t.step()
+        assert 'vpn0' not in fake_system.links
+        assert read_status()['state'] == 'wrol_mode'
+        (api_config / '.wrol_mode').unlink()
+        (api_config / 'wrolpi.yaml').write_text('wrol_mode: true\n')
+        t.step()
+        assert read_status()['state'] == 'wrol_mode'
+
+    def test_docker_gives_the_tunnel_the_apis_config(self):
+        compose = yaml.safe_load((REPOSITORY / 'docker-compose.yml').read_text())
+        vpn = compose['services']['vpn']
+        assert 'WROLPI_CONFIG_DIRECTORY=/media/wrolpi/config' in vpn['environment']
+        assert any(v.split(':')[1] == '/media/wrolpi/config' for v in vpn['volumes'] if isinstance(v, str))
 
     def test_unreadable_wrolpi_yaml_is_not_wrol_mode(self, connected_tunnel, media, fake_system):
         (media / 'config' / 'wrolpi.yaml').write_text('{not yaml')

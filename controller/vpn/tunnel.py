@@ -127,16 +127,28 @@ def get_config_directory(media_directory: pathlib.Path = None) -> pathlib.Path:
     return (media_directory or get_media_directory()) / 'config'
 
 
+def get_wrolpi_config_directories(config_directory: pathlib.Path) -> list[pathlib.Path]:
+    """Where the API keeps WROL Mode: the Controller's config directory (they are the same on a Pi), and, in Docker,
+    the API's (WROLPI_CONFIG_DIRECTORY), which is not the Controller's."""
+    directories = [config_directory]
+    if os.environ.get('WROLPI_CONFIG_DIRECTORY'):
+        directories.append(pathlib.Path(os.environ['WROLPI_CONFIG_DIRECTORY']))
+    return directories
+
+
 def wrol_mode_enabled(config_directory: pathlib.Path) -> bool:
     """WROL Mode is on when the API has written its flag file, or when wrolpi.yaml (the source of truth, which may have
     been edited while the API was not running) says so."""
-    if (config_directory / WROL_MODE_FLAG).exists():
-        return True
-    try:
-        config = yaml.safe_load((config_directory / 'wrolpi.yaml').read_text())
-    except (OSError, yaml.YAMLError):
-        return False
-    return isinstance(config, dict) and config.get('wrol_mode') is True
+    for directory in get_wrolpi_config_directories(config_directory):
+        if (directory / WROL_MODE_FLAG).exists():
+            return True
+        try:
+            config = yaml.safe_load((directory / 'wrolpi.yaml').read_text())
+        except (OSError, yaml.YAMLError):
+            continue
+        if isinstance(config, dict) and config.get('wrol_mode') is True:
+            return True
+    return False
 
 
 def load_settings(media_directory: pathlib.Path = None) -> dict:

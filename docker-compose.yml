@@ -81,8 +81,9 @@ services:
       context: .
       dockerfile: docker/vpn/Dockerfile
     environment:
-      # The tunnel reads the Controller's config (controller.yaml, the VPN config, WROL Mode).
+      # The tunnel reads the Controller's config (controller.yaml, the VPN config), and WROL Mode from the API's.
       - MEDIA_DIRECTORY=/vpn-media
+      - WROLPI_CONFIG_DIRECTORY=/media/wrolpi/config
     volumes:
       - '${MEDIA_DIRECTORY:-./test}/config:/vpn-media/config:ro'
       - vpn-run:/run/wrolpi-vpn

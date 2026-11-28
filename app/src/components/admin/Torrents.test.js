@@ -49,6 +49,8 @@ describe('TorrentsPage', () => {
     test('shows the VPN, connectability, and each torrent', async () => {
         render(<TorrentsPage/>);
         expect(await screen.findByText('planet.pmtiles')).toBeInTheDocument();
+        // Where the VPN is set up, even while it is connected.
+        expect(screen.getByText('VPN settings').closest('a')).toHaveAttribute('href', '/admin/controller#vpn');
         const vpn = screen.getByTestId('torrents-vpn');
         expect(vpn).toHaveTextContent('Connected');
         expect(vpn).toHaveTextContent('Peers see 203.0.113.99');

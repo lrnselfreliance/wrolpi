@@ -15,6 +15,7 @@ import {
 } from "./Common";
 import {Button, Group, Header, Icon, Message, MultiSelect, NumberInput, Select, Stack, TextInput, Textarea} from "./ui";
 import {Link} from "react-router";
+import {VPN_SETTINGS_PATH} from "./admin/VpnSection";
 import {TagsSelector} from "../Tags";
 import {
     commaSeparatedValidator,
@@ -1536,7 +1537,7 @@ function TorrentVpnStatus() {
     }
     return <Message kind='warning' title='The VPN is not connected'>
         Torrents only use the VPN. This torrent will start once the VPN connects.{' '}
-        <Link to='/admin/controller'>Set up the VPN</Link>
+        <Link to={VPN_SETTINGS_PATH}>Set up the VPN</Link>
     </Message>;
 }
 

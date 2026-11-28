@@ -26,7 +26,7 @@ import {
     Table,
     toast,
 } from "../ui";
-import {vpnStates} from "./VpnSection";
+import {VPN_SETTINGS_PATH, vpnStates} from "./VpnSection";
 
 const REFRESH_MS = 5000;
 
@@ -264,7 +264,7 @@ export function TorrentsPage() {
                 VPN: <Status kind={vpnState.kind}>{vpnState.label}</Status>
                 {vpn.public_ip && <> · Peers see <b>{vpn.public_ip}</b></>}
                 {vpn.forwarded_port && <> · Port <b>{vpn.forwarded_port}</b></>}
-                {vpn.state !== 'connected' && <> · <Link to='/admin/controller'>VPN settings</Link></>}
+                {' · '}<Link to={VPN_SETTINGS_PATH}>VPN settings</Link>
             </p>
             {vpn.state !== 'connected' && <Message kind='warning'>
                 Torrents only use the VPN, so they are stopped until it connects.

@@ -1,4 +1,5 @@
 import React from 'react';
+import {useLocation} from "react-router";
 import {Button, Checkbox, Confirm, Group, Header, Message, Panel, Select, Status, TextInput, toast} from "../ui";
 import {
     deleteVpnConfig,
@@ -29,6 +30,8 @@ const portForwardingOptions = [
 ];
 
 const STATUS_INTERVAL_MS = 10000;
+// Links to the VPN settings (e.g. from the Torrents page) land on this section of the Control page.
+export const VPN_SETTINGS_PATH = '/admin/controller#vpn';
 
 export function VpnSection() {
     const [settings, setSettings] = React.useState(null);
@@ -38,6 +41,8 @@ export function VpnSection() {
     const [saving, setSaving] = React.useState(false);
     const [deleteOpen, setDeleteOpen] = React.useState(false);
     const fileInput = React.useRef(null);
+    const sectionRef = React.useRef(null);
+    const {hash} = useLocation();
 
     const applySettings = (newSettings) => {
         setSettings(newSettings);
@@ -52,6 +57,14 @@ export function VpnSection() {
             .then(applySettings)
             .catch(e => console.error('Failed to fetch VPN settings', e));
     }, []);
+
+    // Linked to as /admin/controller#vpn.  Scrolled to again once the settings arrive, as the sections above load and
+    // move this one down.
+    React.useEffect(() => {
+        if (hash === '#vpn' && sectionRef.current && sectionRef.current.scrollIntoView) {
+            sectionRef.current.scrollIntoView({block: 'start'});
+        }
+    }, [hash, settings]);
 
     React.useEffect(() => {
         let cancelled = false;
@@ -127,7 +140,7 @@ export function VpnSection() {
     const state = vpnStates[status && status.state] || vpnStates.stopped;
     const hasConfig = settings && settings.kind;
 
-    return <Panel>
+    return <div id='vpn' ref={sectionRef}><Panel>
         <Header as='h3' icon='lock'>VPN</Header>
         <p style={{marginTop: 0}}>
             Torrents only use this VPN, so peers never see this WROLPi's own address. When the VPN is down,
@@ -205,7 +218,7 @@ export function VpnSection() {
         >
             Remove the VPN config and login, and turn the VPN off? Torrents will stop until a new config is uploaded.
         </Confirm>
-    </Panel>;
+    </Panel></div>;
 }
 
 export default VpnSection;

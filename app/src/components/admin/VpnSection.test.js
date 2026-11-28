@@ -1,6 +1,7 @@
 import React from 'react';
 import {fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import {MantineProvider} from '@mantine/core';
+import {MemoryRouter} from 'react-router';
 import {cssVariablesResolver, mantineTheme} from '../../themes/mantine';
 import {VpnSection} from './VpnSection';
 import {
@@ -36,10 +37,12 @@ const wireguard = {...noConfig, kind: 'wireguard', servers: ['vpn.example.com']}
 const openvpn = {...noConfig, kind: 'openvpn', servers: ['198.51.100.7'], needs_auth: true};
 const stopped = {enabled: false, state: 'stopped', port_forwarding: 'none', warnings: []};
 
-const renderSection = () => render(
-    <MantineProvider theme={mantineTheme} cssVariablesResolver={cssVariablesResolver}>
-        <VpnSection/>
-    </MantineProvider>
+const renderSection = (route = '/admin/controller') => render(
+    <MemoryRouter initialEntries={[route]}>
+        <MantineProvider theme={mantineTheme} cssVariablesResolver={cssVariablesResolver}>
+            <VpnSection/>
+        </MantineProvider>
+    </MemoryRouter>
 );
 
 describe('VpnSection', () => {
@@ -68,6 +71,33 @@ describe('VpnSection', () => {
         expect(status).toHaveTextContent('Port 51413');
         expect(screen.getByText(/WireGuard/)).toBeInTheDocument();
         expect(screen.getByLabelText('Turn on the VPN')).toBeChecked();
+    });
+
+    test('a link to /admin/controller#vpn lands on this section', async () => {
+        const scrolled = [];
+        window.HTMLElement.prototype.scrollIntoView = function () {
+            scrolled.push(this);
+        };
+        try {
+            renderSection('/admin/controller#vpn');
+            await screen.findByText('Upload VPN Config');
+            expect(document.getElementById('vpn')).toBeInTheDocument();
+            await waitFor(() => expect(scrolled.some(element => element.id === 'vpn')).toBe(true));
+        } finally {
+            delete window.HTMLElement.prototype.scrollIntoView;
+        }
+    });
+
+    test('not scrolled to without the link', async () => {
+        const scrollIntoView = jest.fn();
+        window.HTMLElement.prototype.scrollIntoView = scrollIntoView;
+        try {
+            renderSection();
+            await screen.findByText('Upload VPN Config');
+            expect(scrollIntoView).not.toHaveBeenCalled();
+        } finally {
+            delete window.HTMLElement.prototype.scrollIntoView;
+        }
     });
 
     test('says the VPN is off for WROL Mode', async () => {

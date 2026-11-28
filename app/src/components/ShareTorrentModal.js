@@ -3,6 +3,7 @@ import {Link} from 'react-router';
 import {getTorrents, shareTorrent} from '../api';
 import {Button, Checkbox, Group, Message, Modal, Stack, Textarea, toast} from './ui';
 import {JobProgress, useJob} from './VideoEditMenu';
+import {VPN_SETTINGS_PATH} from './admin/VpnSection';
 
 const lines = (value) => (value || '').split(/\r?\n/).map(i => i.trim()).filter(Boolean);
 
@@ -74,7 +75,7 @@ export function ShareTorrentModal({path, open, onClose}) {
                 </p>
                 {vpn && vpn.state !== 'connected' && <Message kind='warning'>
                     The VPN is not connected; the torrent will be seeded once it is.{' '}
-                    <Link to='/admin/controller'>VPN settings</Link>
+                    <Link to={VPN_SETTINGS_PATH}>VPN settings</Link>
                 </Message>}
                 <Textarea label='Trackers' description='One per line. Peers also find each other without them (DHT).'
                           autosize minRows={2} value={trackers} onChange={e => setTrackers(e.target.value)}/>

@@ -22,6 +22,7 @@ import {useOverflowNav} from "../hooks/useOverflowNav";
 import {defaultNavColor, navBarStyle, useNavColors} from "../themes/navColors";
 import _ from "lodash";
 import {BookmarksMenuContents, EDIT_BOOKMARKS_PATH} from "./Bookmarks";
+import {VPN_SETTINGS_PATH} from "./admin/VpnSection";
 
 function updateFavicon(colorName) {
     // Fall back to violet if invalid color
@@ -485,7 +486,7 @@ export function NavBar() {
             : 'Torrents are stopped: the VPN is not connected';
         const icon = <Icon data-testid='torrentsVpnIcon' name='share' size='large'
                            style={{color: colorVar(lowWarningColor)}} label={label}/>;
-        torrentsIcon = <Tooltip label={label}><Link to='/admin/controller'>{icon}</Link></Tooltip>;
+        torrentsIcon = <Tooltip label={label}><Link to={VPN_SETTINGS_PATH}>{icon}</Link></Tooltip>;
     }
 
     const icons = <React.Fragment>

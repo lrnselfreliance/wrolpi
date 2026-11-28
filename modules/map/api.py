@@ -5,7 +5,8 @@ from sanic import Request, response, Blueprint
 from sanic_ext import validate
 from sanic_ext.extensions.openapi import openapi
 
-from modules.map import climatology, export, export_job, lib, quads, schema, search, winds
+from modules.map import climatology, export, export_job, lib, quads, schema, search, species_search, winds
+from modules.map.species import GROUP_NAMES
 from modules.map.nuclear import TargetsChanged, get_map_nuclear_config
 from modules.map.pins import get_map_pins_config
 from modules.map.sheet import legend_as_sent
@@ -133,6 +134,60 @@ async def delete_species_files(request: Request, region: str):
     if lib.delete_species_files(region):
         return response.empty()
     return response.json({'error': 'No species pack for that region'}, HTTPStatus.NOT_FOUND)
+
+
+@map_bp.get('/species')
+@openapi.description('Search the downloaded species by name (q), and/or what lives near a point (lat, lon, radius_km)')
+async def get_species_search(request: Request):
+    args = request.args
+    try:
+        lat = float(args['lat'][0]) if 'lat' in args else None
+        lon = float(args['lon'][0]) if 'lon' in args else None
+        radius_km = float(args.get('radius_km', species_search.DEFAULT_RADIUS_KM))
+        group = int(args['group'][0]) if 'group' in args else None
+        limit = int(args.get('limit', species_search.DEFAULT_LIMIT))
+    except (ValueError, TypeError):
+        return json_response({'error': 'Invalid query parameters'}, HTTPStatus.BAD_REQUEST)
+    if (lat is None) != (lon is None):
+        return json_response({'error': 'lat and lon must be given together'}, HTTPStatus.BAD_REQUEST)
+    if lat is not None and not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return json_response({'error': 'lat or lon is out of range'}, HTTPStatus.BAD_REQUEST)
+    if not 0 < radius_km <= species_search.MAX_RADIUS_KM:
+        return json_response({'error': f'radius_km must be from 0 to {species_search.MAX_RADIUS_KM}'},
+                             HTTPStatus.BAD_REQUEST)
+    if not 0 < limit <= 500:
+        return json_response({'error': 'limit must be from 1 to 500'}, HTTPStatus.BAD_REQUEST)
+
+    species = await asyncio.to_thread(species_search.search_species, args.get('q', '').strip() or None, lat, lon,
+                                      radius_km, group, limit)
+    return json_response(dict(
+        species=species,
+        packs=len(lib.get_species_files()),
+        groups=[dict(code=code, name=name) for code, name in sorted(GROUP_NAMES.items())],
+    ), HTTPStatus.OK)
+
+
+@map_bp.get('/species/<taxon_id:int>')
+@openapi.description("A species' details, and where to read about it in Wikipedia")
+async def get_species(request: Request, taxon_id: int):
+    species = await asyncio.to_thread(species_search.get_species, taxon_id)
+    if not species:
+        return json_response({'error': 'Unknown species'}, HTTPStatus.NOT_FOUND)
+    species['wikipedia'] = await species_search.find_wikipedia_article(
+        request.ctx.session, species['wiki_title'], species['name'])
+    return json_response(species, HTTPStatus.OK)
+
+
+@map_bp.get('/species/<taxon_id:int>/range')
+@openapi.description("A species' range as GeoJSON points: grid=low (0.1°, all) or high (0.02°, precise only)")
+async def get_species_range(request: Request, taxon_id: int):
+    grid = request.args.get('grid', 'low')
+    if grid not in ('low', 'high'):
+        return json_response({'error': 'grid must be low or high'}, HTTPStatus.BAD_REQUEST)
+    geojson = await asyncio.to_thread(species_search.get_species_range, taxon_id, grid)
+    if geojson is None:
+        return json_response({'error': 'Unknown species'}, HTTPStatus.NOT_FOUND)
+    return response.json(geojson)
 
 
 @map_bp.get('/pins')

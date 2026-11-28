@@ -205,7 +205,7 @@ function TorrentRow({torrent, navColor, onChange}) {
         <Table.Cell>{torrentStates[torrent.state] || torrent.state}{speedText}</Table.Cell>
         <Table.Cell>
             {/* Two rows of actions keep the table from scrolling sideways on narrower screens. */}
-            <Group gap={4} wrap='wrap' style={{maxWidth: '8.5em'}}>
+            <Group gap={4} wrap='wrap' style={{width: '8.5em'}}>
                 <IconButton icon={torrent.paused ? 'play' : 'pause'} label={torrent.paused ? 'Resume' : 'Pause'}
                             disabled={busy || !torrent.managed} onClick={togglePaused}/>
                 <IconButton icon='magnet' label='Copy magnet link' disabled={!torrent.magnet} onClick={copyMagnet}/>

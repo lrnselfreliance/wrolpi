@@ -19,8 +19,9 @@ import base64
 import hashlib
 import pathlib
 import re
+import time
 import urllib.parse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List, Optional
 
 import aiohttp
@@ -365,8 +366,25 @@ async def adopt(client: QBittorrent, torrent: dict) -> bool:
     return True
 
 
-async def reconcile(client: QBittorrent, wrol_mode: bool) -> dict:
+# How long a torrent may be in the config, but not yet in qBittorrent, before it is added from the config (another
+# process may be adding it).
+ADD_GRACE_SECONDS = 30
+
+
+@dataclass
+class ReconcileState:
+    """What reconcile has seen, across its passes.  A torrent is forgotten (removed in the WebUI) only once it has been
+    seen in qBittorrent; one never seen is being added, or must be added."""
+    seen: set = field(default_factory=set)
+    missing_since: dict = field(default_factory=dict)
+
+
+RECONCILE_STATE = ReconcileState()
+
+
+async def reconcile(client: QBittorrent, wrol_mode: bool, state: ReconcileState = None) -> dict:
     """Make qBittorrent and the config agree; returns what was done (for tests and logs)."""
+    state = state or ReconcileState()
     config = get_torrents_config()
     done = dict(added=[], adopted=[], forgotten=[], removed=[], stopped=[], started=[], completed=[])
     torrents = {t['hash']: t for t in await client.torrents()}
@@ -392,7 +410,9 @@ async def reconcile(client: QBittorrent, wrol_mode: bool) -> dict:
             # Removed from the config: removed from qBittorrent, its files kept.
             await client.delete([slug], delete_files=False)
             done['removed'].append(slug)
+            state.seen.discard(slug)
             continue
+        state.seen.add(slug)
 
         stopped = torrent['state'] in STOPPED_STATES
         if wrol_mode:
@@ -423,10 +443,21 @@ async def reconcile(client: QBittorrent, wrol_mode: bool) -> dict:
         if not config.get_torrent_file(slug).is_file() and (exported := await client.export(slug)):
             config.get_torrent_file(slug).write_bytes(exported)
 
-    for slug in entities.keys() - torrents.keys():
-        # Removed in the WebUI.
-        config.delete(slug)
-        done['forgotten'].append(slug)
+    now = time.monotonic()
+    missing = entities.keys() - torrents.keys()
+    state.missing_since = {slug: since for slug, since in state.missing_since.items() if slug in missing}
+    for slug in missing:
+        if slug in state.seen:
+            # Removed in the WebUI.
+            config.delete(slug)
+            state.seen.discard(slug)
+            done['forgotten'].append(slug)
+        elif now - state.missing_since.setdefault(slug, now) >= ADD_GRACE_SECONDS:
+            # Never shown by qBittorrent: its add failed, or the config was restored.
+            entity = entities[slug]
+            await add_from_config(client, entity, stopped=wrol_mode or bool(entity.get('paused')))
+            del state.missing_since[slug]
+            done['added'].append(slug)
     return done
 
 
@@ -491,7 +522,7 @@ async def sync_torrents(client: QBittorrent = None) -> Optional[dict]:
         publish_summary(len(get_torrents_config().slugs), vpn_status.get('state'), running=False)
         return None
     await enforce_preferences(client, vpn_status)
-    done = await reconcile(client, wrol_mode_enabled())
+    done = await reconcile(client, wrol_mode_enabled(), RECONCILE_STATE)
     torrents = await client.torrents()
     await asyncio.to_thread(sync_download_rows, {t['hash']: t for t in torrents})
     publish_summary(len(torrents), vpn_status.get('state'), running=True)

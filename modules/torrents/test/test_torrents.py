@@ -92,12 +92,44 @@ async def test_waits_for_metadata_before_adopting(test_torrents_config, fake_qbi
 
 async def test_removed_in_the_webui_leaves_the_config(test_torrents_config, fake_qbittorrent):
     make_entity(test_torrents_config, A)
-    client = fake_qbittorrent([], tags=[lib.TAG])
-    done = await lib.reconcile(client, wrol_mode=False)
+    client = fake_qbittorrent([qbt_torrent(A)], tags=[lib.TAG])
+    state = lib.ReconcileState()
+    await lib.reconcile(client, wrol_mode=False, state=state)
+    await client.delete([A])
+    done = await lib.reconcile(client, wrol_mode=False, state=state)
     assert done['forgotten'] == [A]
     assert test_torrents_config.get(A) is None
     assert not test_torrents_config.get_file(A).exists()
     assert not test_torrents_config.get_torrent_file(A).exists()
+
+
+async def test_being_added_is_not_forgotten(test_torrents_config, fake_qbittorrent):
+    """A torrent in the config, which qBittorrent has not shown yet, is being added (by another process); it is not
+    "removed in the WebUI"."""
+    make_entity(test_torrents_config, A)
+    client = fake_qbittorrent([], tags=[lib.TAG])
+    state = lib.ReconcileState()
+    done = await lib.reconcile(client, wrol_mode=False, state=state)
+    assert done['forgotten'] == [] and done['added'] == []
+    assert test_torrents_config.get(A) and test_torrents_config.get_torrent_file(A).is_file()
+    # The add lands.
+    await lib.add_from_config(client, test_torrents_config.get(A), stopped=False)
+    done = await lib.reconcile(client, wrol_mode=False, state=state)
+    assert not any(done.values())
+    assert test_torrents_config.get(A)
+
+
+async def test_never_shown_is_added_again(test_torrents_config, fake_qbittorrent):
+    """One still missing after the grace period (its add failed, or a restored config) is added, not forgotten."""
+    make_entity(test_torrents_config, A)
+    client = fake_qbittorrent([], tags=[lib.TAG])
+    state = lib.ReconcileState()
+    with mock.patch.object(lib.time, 'monotonic', return_value=1000.0):
+        assert (await lib.reconcile(client, wrol_mode=False, state=state))['added'] == []
+    with mock.patch.object(lib.time, 'monotonic', return_value=1000.0 + lib.ADD_GRACE_SECONDS):
+        done = await lib.reconcile(client, wrol_mode=False, state=state)
+    assert done['added'] == [A] and done['forgotten'] == []
+    assert A in {t['hash'] for t in await client.torrents()}
 
 
 async def test_removed_from_the_config_leaves_qbittorrent_keeping_files(test_torrents_config, fake_qbittorrent):

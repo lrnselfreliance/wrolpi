@@ -1077,10 +1077,11 @@
         </p>
         <p id="vpn-status">Loading...</p>
         <p id="vpn-error" style="color: #f0ad4e;" hidden></p>
+        <p id="vpn-settings-error" style="color: #d9534f;" hidden></p>
         <p id="vpn-config-summary" style="color: #aaa;"></p>
         <div class="action-buttons" style="margin-bottom: 1rem;">
             <input type="file" id="vpn-config-file" accept=".conf,.ovpn" hidden onchange="uploadVpnConfig(this)">
-            <button id="vpn-upload-btn" class="btn btn-primary"
+            <button id="vpn-upload-btn" class="btn btn-primary" disabled
                     onclick="document.getElementById('vpn-config-file').click()">Upload VPN Config</button>
             <button id="vpn-remove-btn" class="btn btn-danger" onclick="removeVpnConfig()" style="display: none;">Remove</button>
             <button id="vpn-toggle-btn" class="btn" onclick="toggleVpn()" disabled>Turn VPN On</button>
@@ -1101,7 +1102,7 @@
             <summary style="cursor: pointer;">Port Forwarding</summary>
             <div class="modal-form" style="max-width: 24rem; margin-top: 0.5rem;">
                 <label>Mode
-                    <select id="vpn-port-forwarding" onchange="showVpnPort()" style="width: 100%; padding: 0.5rem; margin-bottom: 1rem; background: #1a1a2e; border: 1px solid #333; border-radius: 4px; color: #fff; font-size: 1rem;">
+                    <select id="vpn-port-forwarding" disabled onchange="showVpnPort()" style="width: 100%; padding: 0.5rem; margin-bottom: 1rem; background: #1a1a2e; border: 1px solid #333; border-radius: 4px; color: #fff; font-size: 1rem;">
                         <option value="none">None (download only; seed to peers who accept connections)</option>
                         <option value="fixed">A port my VPN provider forwards to me</option>
                         <option value="natpmp">Ask the VPN for a port (NAT-PMP, e.g. Proton P2P servers)</option>
@@ -1110,7 +1111,8 @@
                 <label id="vpn-port-label" style="display: none;">Forwarded port
                     <input type="text" id="vpn-forwarded-port" inputmode="numeric">
                 </label>
-                <button class="btn btn-primary" onclick="saveVpnSettings()">Save</button>
+                <!-- Disabled until the saved settings load; the select's first option would overwrite them. -->
+                <button id="vpn-save-btn" class="btn btn-primary" disabled onclick="saveVpnSettings()">Save</button>
             </div>
         </details>
     </section>
@@ -3165,6 +3167,10 @@
         setShown('vpn-login', settings.needs_auth);
         document.getElementById('vpn-login').querySelector('summary').textContent = settings.has_auth ? 'OpenVPN Login (saved)' : 'OpenVPN Login';
         document.getElementById('vpn-port-forwarding').value = settings.port_forwarding || 'none';
+        for (const id of ['vpn-port-forwarding', 'vpn-save-btn', 'vpn-upload-btn']) {
+            document.getElementById(id).disabled = false;
+        }
+        document.getElementById('vpn-settings-error').hidden = true;
         document.getElementById('vpn-forwarded-port').value = settings.forwarded_port || '';
         showVpnPort();
     }
@@ -3190,6 +3196,11 @@
             applyVpnSettings(await apiCall('api/vpn/settings'));
         } catch (e) {
             console.error('Failed to load VPN settings', e);
+            if (!vpnSettings) {
+                const error = document.getElementById('vpn-settings-error');
+                error.textContent = `Could not load the VPN settings: ${e.message}`;
+                error.hidden = false;
+            }
         }
         await loadVpnStatus();
     }
@@ -3208,7 +3219,8 @@
     async function uploadVpnConfig(input) {
         const file = input.files && input.files[0];
         input.value = '';
-        if (!file) return;
+        if (!file || !vpnSettings) return;
+        if (vpnSettings.kind && !confirm(`Replace the VPN config with ${file.name}? The current key is deleted and the tunnel uses this file.`)) return;
         await vpnAction('api/vpn/config', 'POST', {filename: file.name, content: await file.text()});
     }
 
@@ -3218,7 +3230,10 @@
     }
 
     async function toggleVpn() {
-        await vpnAction('api/vpn/settings', 'POST', {enabled: !(vpnSettings && vpnSettings.enabled)});
+        if (!vpnSettings) return;
+        const enabled = !vpnSettings.enabled;
+        if (!enabled && !confirm('Turn the VPN off? Torrents stop until it is turned back on.')) return;
+        await vpnAction('api/vpn/settings', 'POST', {enabled});
     }
 
     async function saveVpnLogin() {
@@ -3231,6 +3246,8 @@
     }
 
     async function saveVpnSettings() {
+        // Never save the select's placeholder over settings which have not loaded.
+        if (!vpnSettings) return;
         const mode = document.getElementById('vpn-port-forwarding').value;
         const port = parseInt(document.getElementById('vpn-forwarded-port').value, 10);
         if (await vpnAction('api/vpn/settings', 'POST', {

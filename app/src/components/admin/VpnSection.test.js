@@ -1,5 +1,5 @@
 import React from 'react';
-import {fireEvent, render, screen, waitFor, within} from '@testing-library/react';
+import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import {MantineProvider} from '@mantine/core';
 import {MemoryRouter} from 'react-router';
 import {cssVariablesResolver, mantineTheme} from '../../themes/mantine';
@@ -194,6 +194,92 @@ describe('VpnSection', () => {
         fireEvent.click(toggle);
         await waitFor(() => expect(updateVpnSettings).toHaveBeenCalledWith({enabled: true}));
         await waitFor(() => expect(toggle).toBeChecked());
+    });
+
+    test('settings cannot be saved before they load', async () => {
+        let resolveSettings;
+        getVpnSettings.mockReturnValue(new Promise(resolve => resolveSettings = resolve));
+        renderSection();
+        // The "none" placeholder must never overwrite a saved mode.
+        expect(await screen.findByRole('button', {name: 'Save'})).toBeDisabled();
+        expect(screen.getByRole('textbox', {name: 'Port forwarding'})).toBeDisabled();
+        resolveSettings({...wireguard, port_forwarding: 'natpmp'});
+        await waitFor(() => expect(screen.getByRole('button', {name: 'Save'})).toBeEnabled());
+    });
+
+    test('settings which fail to load say so, and cannot be saved', async () => {
+        getVpnSettings.mockRejectedValue(new Error('The Controller is not running'));
+        renderSection();
+        expect(await screen.findByText(/Could not load the VPN settings/)).toBeInTheDocument();
+        expect(screen.getByText(/The Controller is not running/)).toBeInTheDocument();
+        expect(screen.getByRole('button', {name: 'Save'})).toBeDisabled();
+        expect(screen.getByRole('button', {name: 'Upload VPN Config'})).toBeDisabled();
+    });
+
+    test('the selected port forwarding mode cannot be deselected', async () => {
+        getVpnSettings.mockResolvedValue({...wireguard, port_forwarding: 'fixed', forwarded_port: 51413});
+        renderSection();
+        await screen.findByLabelText('Forwarded port');
+        const scrollIntoView = Element.prototype.scrollIntoView;
+        Element.prototype.scrollIntoView = () => null;
+        try {
+            fireEvent.click(screen.getByRole('textbox', {name: 'Port forwarding'}));
+            const options = await screen.findAllByRole('option', {hidden: true});
+            fireEvent.click(options.find(o => /forwards to me/.test(o.textContent)));
+        } finally {
+            Element.prototype.scrollIntoView = scrollIntoView;
+        }
+        expect(screen.getByLabelText('Forwarded port')).toBeInTheDocument();
+    });
+
+    test('replacing the config asks first', async () => {
+        getVpnSettings.mockResolvedValue(wireguard);
+        uploadVpnConfig.mockResolvedValue(wireguard);
+        renderSection();
+        await screen.findByText('Replace VPN Config');
+        const file = new File(['[Interface]\n'], 'other.conf');
+        file.text = () => Promise.resolve('[Interface]\n');
+        fireEvent.change(screen.getByTestId('vpn-config-file'), {target: {files: [file]}});
+        const dialog = await screen.findByRole('dialog');
+        expect(dialog).toHaveTextContent('other.conf');
+        expect(uploadVpnConfig).not.toHaveBeenCalled();
+        fireEvent.click(within(dialog).getByText('Replace'));
+        await waitFor(() => expect(uploadVpnConfig).toHaveBeenCalledWith('other.conf', '[Interface]\n'));
+    });
+
+    test('turning the VPN off asks first', async () => {
+        getVpnSettings.mockResolvedValue({...wireguard, enabled: true});
+        updateVpnSettings.mockResolvedValue(wireguard);
+        renderSection();
+        const toggle = await screen.findByLabelText('Turn on the VPN');
+        await waitFor(() => expect(toggle).toBeChecked());
+        fireEvent.click(toggle);
+        const dialog = await screen.findByRole('dialog');
+        expect(dialog).toHaveTextContent('Torrents stop');
+        expect(updateVpnSettings).not.toHaveBeenCalled();
+        fireEvent.click(within(dialog).getByText('Turn Off'));
+        await waitFor(() => expect(updateVpnSettings).toHaveBeenCalledWith({enabled: false}));
+    });
+
+    test('an older status response does not replace a newer one', async () => {
+        jest.useFakeTimers();
+        try {
+            const resolvers = [];
+            getVpnStatus.mockImplementation(() => new Promise(resolve => resolvers.push(resolve)));
+            renderSection();
+            await waitFor(() => expect(resolvers.length).toBe(1));
+            jest.advanceTimersByTime(10000);
+            await waitFor(() => expect(resolvers.length).toBe(2));
+            // The newer poll answers first, then the older one.
+            resolvers[1]({...stopped, state: 'connected', public_ip: '203.0.113.99'});
+            await waitFor(() => expect(screen.getByTestId('vpn-status')).toHaveTextContent('Connected'));
+            await act(async () => {
+                resolvers[0]({...stopped, state: 'error'});
+            });
+            expect(screen.getByTestId('vpn-status')).toHaveTextContent('Connected');
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     test('removing the config asks first', async () => {

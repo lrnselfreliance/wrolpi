@@ -3,7 +3,7 @@ import {Link} from 'react-router';
 import {getTorrents, shareTorrent} from '../api';
 import {Button, Checkbox, Group, Message, Modal, Stack, Textarea, toast} from './ui';
 import {JobProgress, useJob} from './VideoEditMenu';
-import {VPN_SETTINGS_PATH} from './admin/VpnSection';
+import {VPN_SETTINGS_PATH, VpnStateUnknown} from './admin/VpnSection';
 
 const lines = (value) => (value || '').split(/\r?\n/).map(i => i.trim()).filter(Boolean);
 
@@ -16,6 +16,7 @@ export function ShareTorrentModal({path, open, onClose}) {
     const [webSeeds, setWebSeeds] = React.useState('');
     const [rememberTrackers, setRememberTrackers] = React.useState(false);
     const [vpn, setVpn] = React.useState(null);
+    const [vpnFailed, setVpnFailed] = React.useState(false);
     const [submitting, setSubmitting] = React.useState(false);
     const [jobId, setJobId] = React.useState(null);
     const [lost, setLost] = React.useState(false);
@@ -29,6 +30,7 @@ export function ShareTorrentModal({path, open, onClose}) {
         setLost(false);
         setWebSeeds('');
         setRememberTrackers(false);
+        setVpnFailed(false);
         let cancelled = false;
         getTorrents()
             .then(status => {
@@ -37,7 +39,12 @@ export function ShareTorrentModal({path, open, onClose}) {
                     setVpn(status.vpn || {});
                 }
             })
-            .catch(e => console.error('Failed to get torrents', e));
+            .catch(e => {
+                console.error('Failed to get torrents', e);
+                if (!cancelled) {
+                    setVpnFailed(true);
+                }
+            });
         return () => {
             cancelled = true;
         };
@@ -73,6 +80,7 @@ export function ShareTorrentModal({path, open, onClose}) {
                     the VPN). A large file takes a while to prepare: about an hour for hundreds of gigabytes on a
                     Raspberry Pi.
                 </p>
+                {vpnFailed && <VpnStateUnknown/>}
                 {vpn && vpn.state !== 'connected' && <Message kind='warning'>
                     The VPN is not connected; the torrent will be seeded once it is.{' '}
                     <Link to={VPN_SETTINGS_PATH}>VPN settings</Link>

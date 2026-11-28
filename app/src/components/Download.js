@@ -13,9 +13,22 @@ import {
     validURL,
     validURLs,
 } from "./Common";
-import {Button, Group, Header, Icon, Message, MultiSelect, NumberInput, Select, Stack, TextInput, Textarea} from "./ui";
+import {
+    Button,
+    Group,
+    Header,
+    Icon,
+    Message,
+    MultiSelect,
+    NumberInput,
+    Select,
+    Stack,
+    TextInput,
+    Textarea,
+    toast,
+} from "./ui";
 import {Link} from "react-router";
-import {VPN_SETTINGS_PATH} from "./admin/VpnSection";
+import {VPN_SETTINGS_PATH, VpnStateUnknown} from "./admin/VpnSection";
 import {TagsSelector} from "../Tags";
 import {
     commaSeparatedValidator,
@@ -1518,14 +1531,25 @@ const optionalTorrentUrls = (value) => !(value || '').trim() || validTorrentUrls
 
 function TorrentVpnStatus() {
     const [status, setStatus] = React.useState(null);
+    const [failed, setFailed] = React.useState(false);
     React.useEffect(() => {
         let cancelled = false;
-        getTorrents().then(s => !cancelled && setStatus(s)).catch(e => console.error('Failed to get torrents', e));
+        getTorrents()
+            .then(s => !cancelled && setStatus(s))
+            .catch(e => {
+                console.error('Failed to get torrents', e);
+                if (!cancelled) {
+                    setFailed(true);
+                }
+            });
         return () => {
             cancelled = true;
         };
     }, []);
 
+    if (failed) {
+        return <VpnStateUnknown/>;
+    }
     if (!status) {
         return null;
     }
@@ -1552,7 +1576,13 @@ export function TorrentDownloadForm({download, onCancel, actions = DownloadFormB
             throw new Error('Enter a magnet link or .torrent URL, or choose a .torrent file');
         }
         if (file) {
-            await uploadTorrent(file, formData.destination);
+            try {
+                await uploadTorrent(file, formData.destination);
+            } catch (e) {
+                // The Download button only changes its icon; say why (postDownload toasts its own failures).
+                toast({type: 'error', title: 'Could not add the .torrent file', description: e.message, time: 6000});
+                throw e;
+            }
             setFile(null);
         }
         if (urls.length) {
@@ -1577,7 +1607,7 @@ export function TorrentDownloadForm({download, onCancel, actions = DownloadFormB
 
         <Stack gap='md'>
             <TorrentVpnStatus/>
-            {/* Optional: a .torrent file may be chosen instead.  The submitter asks for one or the other. */}
+            {/* Optional: a .torrent file may be chosen instead (or as well). */}
             <UrlsField form={form} label='Magnet links or .torrent URLs' placeholder='magnet:?xt=urn:btih:...'
                        valid={optionalTorrentUrls}/>
             <div>
@@ -1594,7 +1624,8 @@ export function TorrentDownloadForm({download, onCancel, actions = DownloadFormB
             </div>
             <DestinationForm form={form}/>
             {showMessage && <SuccessfulDownloadSubmitMessage/>}
-            {actions({onCancel, form})}
+            {/* Download waits for something to download: a URL or a chosen file. */}
+            {actions({onCancel, form: {...form, ready: form.ready && (!!file || !!(form.formData.urls || '').trim())}})}
         </Stack>
     </form>
 }

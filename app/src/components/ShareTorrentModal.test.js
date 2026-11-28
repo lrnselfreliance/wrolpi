@@ -41,6 +41,12 @@ describe('ShareTorrentModal', () => {
         expect(await screen.findByText(/VPN is not connected/)).toBeInTheDocument();
     });
 
+    test('says the VPN state is unknown when it cannot be loaded', async () => {
+        getTorrents.mockRejectedValue(new Error('The API is not responding'));
+        render(<ShareTorrentModal open path='maps/planet.pmtiles' onClose={jest.fn()}/>);
+        expect(await screen.findByText(/VPN state is unknown/)).toBeInTheDocument();
+    });
+
     test('makes the torrent and follows the job to its magnet link', async () => {
         shareTorrent.mockResolvedValue('job-1');
         getJob.mockResolvedValue({id: 'job-1', status: 'complete', progress: 100, log: [],

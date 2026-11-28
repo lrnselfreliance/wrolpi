@@ -1,5 +1,5 @@
 import React from 'react';
-import {useLocation} from "react-router";
+import {Link, useLocation} from "react-router";
 import {Button, Checkbox, Confirm, Group, Header, Message, Panel, Select, Status, TextInput, toast} from "../ui";
 import {
     deleteVpnConfig,
@@ -32,6 +32,14 @@ const portForwardingOptions = [
 const STATUS_INTERVAL_MS = 10000;
 // Links to the VPN settings (e.g. from the Torrents page) land on this section of the Control page.
 export const VPN_SETTINGS_PATH = '/admin/controller#vpn';
+
+// Says the VPN's state could not be loaded, rather than nothing (which reads as all is well).
+export function VpnStateUnknown() {
+    return <Message kind='warning' title='The VPN state is unknown'>
+        It could not be loaded. Torrents only use the VPN, and stay stopped until it connects.{' '}
+        <Link to={VPN_SETTINGS_PATH}>VPN settings</Link>
+    </Message>;
+}
 
 export function VpnSection() {
     const [settings, setSettings] = React.useState(null);

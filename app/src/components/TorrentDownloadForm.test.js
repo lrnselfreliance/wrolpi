@@ -3,15 +3,26 @@ import {fireEvent, screen, waitFor} from '@testing-library/react';
 import {render} from '../test-utils';
 import {TorrentDownloadForm, validTorrentUrls} from './Download';
 import {getTorrents, postDownload, uploadTorrent} from '../api';
+import {toast} from './ui';
 
 jest.mock('../api', () => ({
     ...jest.requireActual('../api'),
     getTorrents: jest.fn(),
+    // The destination field searches directories; no request leaves the test.
+    // (A plain function: the search is debounced and can land after resetMocks clears a jest.fn.)
+    searchDirectories: () => Promise.resolve(
+        {directories: [], channel_directories: [], domain_directories: [], is_dir: false}),
     postDownload: jest.fn().mockResolvedValue(true),
     uploadTorrent: jest.fn().mockResolvedValue({hash: 'a'.repeat(40), name: 'planet'}),
 }));
 
 const HASH = 'b'.repeat(40);
+
+// Toasts render through Mantine notifications, which the test providers do not include.
+jest.mock('./ui', () => ({
+    ...jest.requireActual('./ui'),
+    toast: jest.fn(),
+}));
 
 describe('validTorrentUrls', () => {
     test('magnet links and .torrent URLs, one per line', () => {
@@ -59,5 +70,27 @@ describe('TorrentDownloadForm', () => {
         fireEvent.click(screen.getByText('Download'));
         await waitFor(() => expect(uploadTorrent).toHaveBeenCalledWith(file, null));
         expect(postDownload).not.toHaveBeenCalled();
+    });
+
+    test('Download waits for a URL or a file', async () => {
+        render(<TorrentDownloadForm onCancel={jest.fn()}/>);
+        await screen.findByText(/VPN connected/);
+        expect(screen.getByText('Download').closest('button')).toBeDisabled();
+    });
+
+    test('a refused .torrent file is shown to the user', async () => {
+        uploadTorrent.mockRejectedValueOnce(new Error('That is not a .torrent file'));
+        render(<TorrentDownloadForm onCancel={jest.fn()}/>);
+        fireEvent.change(screen.getByTestId('torrent-file'), {target: {files: [new File(['x'], 'bad.torrent')]}});
+        await waitFor(() => expect(screen.getByText('Download').closest('button')).toBeEnabled());
+        fireEvent.click(screen.getByText('Download'));
+        await waitFor(() => expect(toast).toHaveBeenCalledWith(
+            expect.objectContaining({type: 'error', description: 'That is not a .torrent file'})));
+    });
+
+    test('says the VPN state is unknown when it cannot be loaded', async () => {
+        getTorrents.mockRejectedValue(new Error('The API is not responding'));
+        render(<TorrentDownloadForm onCancel={jest.fn()}/>);
+        expect(await screen.findByText(/VPN state is unknown/)).toBeInTheDocument();
     });
 });

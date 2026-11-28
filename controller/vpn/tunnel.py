@@ -78,6 +78,8 @@ LOOP_SECONDS = 15
 # WireGuard re-handshakes every two minutes while traffic flows.
 HANDSHAKE_FRESH_SECONDS = 180
 PUBLIC_IP_SECONDS = 300
+# A time.monotonic() which has never happened.  monotonic() counts from boot, so 0.0 can be moments ago.
+NEVER = float('-inf')
 OPENVPN_CONNECT_SECONDS = 60
 # Keeps the provider's NAT mapping (and so a forwarded port) open while the tunnel is idle.
 DEFAULT_KEEPALIVE = 25
@@ -867,7 +869,7 @@ class Tunnel:
         # The port the kill switch lets the Internet reach (None: none).
         self.open_port: int | None = None
         self.public_ip = None
-        self.public_ip_checked = 0.0
+        self.public_ip_checked = NEVER
         self.reset_port_forwarding()
 
     def reset_port_forwarding(self):
@@ -932,7 +934,7 @@ class Tunnel:
     def up(self, plan: Plan):
         logger.info('Bringing up the %s VPN to %s', plan.kind, ', '.join(e.ip for e in plan.endpoints))
         self.plan = plan
-        self.public_ip, self.public_ip_checked = None, 0.0
+        self.public_ip, self.public_ip_checked = None, NEVER
         self.reset_port_forwarding()
         # IPv6 servers are only reachable when the uplink has IPv6.
         endpoints = [e for e in plan.endpoints if ip_version(e.ip) == 4 or self.uplink.gateway6]
@@ -1082,7 +1084,7 @@ class Tunnel:
         connected = self.connected()
         if not connected:
             # Look again soon after a handshake.
-            self.public_ip_checked = 0.0
+            self.public_ip_checked = NEVER
         settings = self.plan.settings
         warnings = []
         if not self.dns:

@@ -511,6 +511,18 @@ class TestTunnel:
         assert status['state'] == 'connected'
         assert status['addresses'] == ['10.8.0.6/24']
 
+    def test_public_ip_checked_right_after_boot(self, media, tmp_path, monkeypatch):
+        """time.monotonic() counts from boot: a tunnel started in the first minutes of uptime must still check (a "never
+        checked" of 0.0 looked like a check moments ago)."""
+        monkeypatch.setattr(tunnel.time, 'monotonic', lambda: 42.0)
+        t = tunnel.Tunnel(media, tunnel.RUN_DIR, tmp_path / 'resolv.conf')
+        t.plan = mock.Mock(settings={'public_ip_url': 'https://ip.example.com'})
+        urlopen = mock.MagicMock()
+        urlopen.return_value.__enter__.return_value.read.return_value = b'203.0.113.99\n'
+        monkeypatch.setattr(tunnel.urllib.request, 'urlopen', urlopen)
+        t.check_public_ip()
+        assert t.public_ip == '203.0.113.99'
+
     def test_public_ip_must_be_a_web_address_and_an_address(self, media, tmp_path, monkeypatch):
         t = tunnel.Tunnel(media, tunnel.RUN_DIR, tmp_path / 'resolv.conf')
         t.plan = mock.Mock(settings={'public_ip_url': 'file:///etc/shadow'})

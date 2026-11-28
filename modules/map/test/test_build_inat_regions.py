@@ -1,0 +1,295 @@
+import csv
+import gzip
+import io
+import json
+import sqlite3
+import zipfile
+from unittest import mock
+
+import pytest
+
+from modules.map.species import HIGH_GRID, LOW_GRID, LOOKUP_GRID, cell_id, decode_cells
+from wrolpi.scripts import build_inat_regions as build
+
+# A tiny taxonomy: (taxon_id, ancestry, rank, name).
+TAXA = [
+    (48460, '', 'stateofmatter', 'Life'),
+    (1, '48460', 'kingdom', 'Animalia'),
+    (3, '48460/1', 'class', 'Aves'),
+    (12727, '48460/1/3', 'species', 'Turdus migratorius'),
+    (999001, '48460/1/3/12727', 'subspecies', 'Turdus migratorius migratorius'),
+    (47158, '48460/1', 'class', 'Insecta'),
+    (88, '48460/1/47158', 'species', 'Coccinella septempunctata'),
+    (6000, '48460/1', 'species', 'Animalia incertae'),
+    (47126, '48460', 'kingdom', 'Plantae'),
+    (54000, '48460/47126', 'genus', 'Acer'),
+    (54001, '48460/47126/54000', 'species', 'Acer grandidentatum'),
+]
+
+SLC = (40.76, -111.89)
+OGDEN = (41.22, -111.97)
+BOUNDARY = (39.74, -104.0)  # On the edge of us-west and us-central: in both.
+
+# (lat, lon, taxon_id, uncertainty, withheld)
+OBSERVATIONS = [
+    (*SLC, 12727, '10', ''),
+    (*SLC, 12727, '', ''),
+    (*OGDEN, 999001, '', ''),  # A subspecies: counted as its species.
+    (*BOUNDARY, 12727, '', ''),
+    (*SLC, 54001, '', 'Coordinate uncertainty increased to 26807m at the request of the observer'),
+    (*OGDEN, 54001, '30000', ''),  # Imprecise.
+    (*SLC, 54000, '', ''),  # Genus only: skipped.
+    (*SLC, 424242, '', ''),  # Unknown taxon: skipped.
+    ('', '', 12727, '', 'Coordinates hidden at the request of the observer'),  # No coordinates: skipped.
+    (-50.0, -30.0, 88, '', ''),  # In no region: skipped.
+    (*SLC, 88, '', ''),
+    (*SLC, 6000, '', ''),
+]
+
+COLUMNS = ['id', 'informationWithheld', 'decimalLatitude', 'decimalLongitude', 'coordinateUncertaintyInMeters',
+           'taxonID', 'scientificName']
+
+US_REGIONS = [
+    {'region': 'us-west', 'bbox': '-125.0,24.4,-104.0,49.4'},
+    {'region': 'us-central', 'bbox': '-104.0,24.4,-87.0,49.4'},
+    {'region': 'us-east', 'bbox': '-87.0,24.4,-66.9,49.4'},
+    {'region': 'terrain-z0-8', 'bbox': None},
+]
+
+WIKIDATA = {
+    '12727': {'title': 'American_robin', 'common': 'American robin'},
+    '54001': {'title': 'Acer_grandidentatum', 'common': 'bigtooth maple'},
+    '88': {},
+}
+
+
+@pytest.fixture
+def taxa_path(test_directory):
+    path = test_directory / 'taxa.csv.gz'
+    with gzip.open(path, 'wt', newline='') as fh:
+        writer = csv.writer(fh, delimiter='\t')
+        writer.writerow(['taxon_id', 'ancestry', 'rank_level', 'rank', 'name', 'active'])
+        for taxon_id, ancestry, rank, name in TAXA:
+            writer.writerow([taxon_id, ancestry, '', rank, name, 'true'])
+    return path
+
+
+@pytest.fixture
+def taxa(taxa_path):
+    return build.Taxa.load(taxa_path)
+
+
+@pytest.fixture
+def dwca_path(test_directory):
+    path = test_directory / 'dwca.zip'
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(COLUMNS)
+    for i, (lat, lon, taxon_id, uncertainty, withheld) in enumerate(OBSERVATIONS):
+        writer.writerow([i, withheld, lat, lon, uncertainty, taxon_id, 'name, with a comma'])
+    with zipfile.ZipFile(path, 'w') as zf:
+        zf.writestr('eml.xml', '<eml><dataset><pubDate>\n  2026-11-23\n</pubDate></dataset></eml>')
+        zf.writestr('observations.csv', buffer.getvalue())
+    return path
+
+
+def test_dwca_version(dwca_path):
+    assert build.dwca_version(dwca_path) == '20261123'
+
+
+def test_read_observations(dwca_path):
+    observations = list(build.read_observations(dwca_path))
+    # Only the observation without coordinates is dropped here.
+    assert len(observations) == len(OBSERVATIONS) - 1
+    precise = {(lat, lon, taxon_id): p for lat, lon, taxon_id, p in observations}
+    assert precise[(*SLC, 12727)] is True
+    assert precise[(*SLC, 54001)] is False, 'withheld'
+    assert precise[(*OGDEN, 54001)] is False, 'uncertainty over 5 km'
+
+
+def test_taxa(taxa):
+    assert taxa.species_of(12727) == 12727
+    assert taxa.species_of(999001) == 12727
+    assert taxa.species_of(54000) is None, 'a genus has no species'
+    assert taxa.species_of(424242) is None
+    assert taxa.group_of(12727) == 2  # Birds
+    assert taxa.group_of(88) == 7  # Insects, not Animalia's "other".
+    assert taxa.group_of(54001) == 1  # Plants
+    assert taxa.group_of(6000) == 0
+
+
+def test_bbox_regions():
+    regions = build.bbox_regions(US_REGIONS)
+    assert [name for name, _ in regions] == ['us-west', 'us-central', 'us-east'], 'terrain has no bbox'
+    assert regions[0][1] == (-125.0, 24.4, -104.0, 49.4)
+    # Every real map region parses.
+    assert len(build.bbox_regions()) > 20
+
+
+def test_split_by_region(test_directory, dwca_path, taxa):
+    regions = build.bbox_regions(US_REGIONS)
+    paths = build.split_by_region(build.read_observations(dwca_path), taxa, regions, test_directory)
+    assert set(paths) == {'us-west', 'us-central'}, 'us-east received nothing'
+    assert not (test_directory / 'us-east.tsv').exists()
+
+    west = [line.split('\t') for line in paths['us-west'].read_text().splitlines()]
+    central = [line.split('\t') for line in paths['us-central'].read_text().splitlines()]
+    # SLC robin x2, Ogden subspecies, boundary robin, 2 maples, ladybug, other.
+    assert len(west) == 8
+    assert central == [['39.74', '-104.0', '12727', '1']], 'the boundary is in both regions'
+    assert ['41.22', '-111.97', '12727', '1'] in west, 'the subspecies became its species'
+    assert build.species_in(paths['us-west']) == {12727, 54001, 88, 6000}
+
+
+@pytest.fixture
+def west_pack(test_directory, dwca_path, taxa):
+    regions = build.bbox_regions(US_REGIONS)
+    paths = build.split_by_region(build.read_observations(dwca_path), taxa, regions, test_directory)
+    db_path = test_directory / build.pack_name('us-west', '20261123')
+    stats = build.build_pack(paths['us-west'], 'us-west', regions[0][1], taxa, WIKIDATA, '20261123', db_path)
+    return db_path, stats
+
+
+def test_build_pack(west_pack):
+    db_path, stats = west_pack
+    assert db_path.name == 'inat-us-west-20261123.species.db'
+    assert stats['species'] == 4
+    assert stats['observations'] == 8
+    assert stats['precise'] == 6
+
+    db = sqlite3.connect(db_path)
+    meta = dict(db.execute('SELECT key, value FROM meta'))
+    assert meta['version'] == '20261123'
+    assert meta['region'] == 'us-west'
+    assert meta['license'] == 'CC BY-NC 4.0'
+    assert '10.15468/ab3s5x' in meta['attribution']
+    assert meta['observations'] == '8'
+
+    species = {row[0]: row for row in db.execute(
+        'SELECT taxon_id, name, common_name, wiki_title, grp, obs_count, min_lat, min_lon, max_lat, max_lon,'
+        ' range_low, range_high FROM species')}
+    robin = species[12727]
+    assert robin[1:6] == ('Turdus migratorius', 'American robin', 'American_robin', 2, 4)
+    assert robin[6:10] == (BOUNDARY[0], OGDEN[1], OGDEN[0], BOUNDARY[1])
+    assert decode_cells(robin[10]) == sorted({cell_id(*p, LOW_GRID) for p in (SLC, OGDEN, BOUNDARY)})
+    assert decode_cells(robin[11]) == sorted({cell_id(*p, HIGH_GRID) for p in (SLC, OGDEN, BOUNDARY)})
+
+    maple = species[54001]
+    assert maple[2:6] == ('bigtooth maple', 'Acer_grandidentatum', 1, 2)
+    assert maple[6:10] == (None, None, None, None), 'no precise observation, no bbox'
+    assert decode_cells(maple[10]) == sorted({cell_id(*p, LOW_GRID) for p in (SLC, OGDEN)}), 'blurred still count'
+    assert maple[11] is None, 'blurred observations make no precise dots'
+
+    assert species[88][2:4] == (None, None), 'Wikidata had nothing'
+    assert species[6000][4] == 0
+
+    # The lookup cells add up to every observation, and find the species around Salt Lake City.
+    assert db.execute('SELECT SUM(obs_count) FROM cell_species').fetchone()[0] == 8
+    slc = cell_id(*SLC, LOOKUP_GRID)
+    assert dict(db.execute('SELECT taxon_id, obs_count FROM cell_species WHERE cell = ?', (slc,))) == {
+        12727: 2, 54001: 1, 88: 1, 6000: 1}
+
+    # Names are searchable.
+    match = 'SELECT rowid FROM species_fts WHERE species_fts MATCH ?'
+    assert db.execute(match, ('bigtooth',)).fetchall() == [(54001,)]
+    assert db.execute(match, ('turdus',)).fetchall() == [(12727,)]
+
+
+def test_parse_wikidata_bindings():
+    bindings = [
+        {'inat': {'value': '1'}, 'article': {'value': 'https://en.wikipedia.org/wiki/Artemisia_(plant)'}},
+        {'inat': {'value': '1'}, 'article': {'value': 'https://en.wikipedia.org/wiki/Second'},
+         'common': {'value': 'sagebrush'}},
+        {'inat': {'value': '2'}, 'article': {'value': 'https://en.wikipedia.org/wiki/Caf%C3%A9'}},
+        {'inat': {'value': '3'}},
+        {'article': {'value': 'https://en.wikipedia.org/wiki/No_taxon'}},
+    ]
+    assert build.parse_wikidata_bindings(bindings) == {
+        '1': {'title': 'Artemisia_(plant)', 'common': 'sagebrush'},
+        '2': {'title': 'Café'},
+        '3': {},
+    }
+
+
+def test_fetch_wikidata_caches(test_directory):
+    cache_path = test_directory / 'wikidata.json'
+    asked = []
+
+    def query(taxon_ids):
+        asked.append(list(taxon_ids))
+        return [{'inat': {'value': '1'}, 'article': {'value': 'https://en.wikipedia.org/wiki/One'}}]
+
+    assert build.fetch_wikidata([1, 2], cache_path, query=query, delay=0) == {'1': {'title': 'One'}, '2': {}}
+    assert asked == [['1', '2']]
+    # Both are cached, even the taxon Wikidata knows nothing about.
+    assert build.fetch_wikidata([2, 1], cache_path, query=query, delay=0) == {'1': {'title': 'One'}, '2': {}}
+    assert len(asked) == 1
+
+
+def test_fetch_wikidata_failure_not_cached(test_directory):
+    """A batch that fails is not cached, so the next build asks again."""
+    cache_path = test_directory / 'wikidata.json'
+
+    def failing(taxon_ids):
+        raise RuntimeError('timeout')
+
+    assert build.fetch_wikidata([1, 2, 3], cache_path, query=failing, delay=0) == {}
+    assert not cache_path.exists()
+
+
+def test_fetch_wikidata_splits_failing_batch(test_directory):
+    """A failing batch is split; the halves that work are kept."""
+    ids = [str(i) for i in range(40)]
+
+    def query(taxon_ids):
+        if '0' in taxon_ids:
+            raise RuntimeError('this one is cursed')
+        return [{'inat': {'value': i}, 'common': {'value': f'name {i}'}} for i in taxon_ids]
+
+    found = build.fetch_wikidata(ids, test_directory / 'wikidata.json', query=query, delay=0)
+    # Halved until the batch of 10 holding '0' failed alone; the other 30 were answered.  (Ids sort as text.)
+    failed = sorted(ids)[:10]
+    assert len(found) == 30
+    assert not set(failed) & set(found), 'the failed batch is not cached'
+    assert found['39'] == {'common': 'name 39'}
+
+
+def test_write_manifest(test_directory, west_pack):
+    db_path, _ = west_pack
+    with mock.patch.object(build, 'write_meta4', return_value='abc123') as write_meta4, \
+            mock.patch.object(build, 'sign_manifest') as sign_manifest:
+        manifest_path = build.write_manifest(test_directory, '20261123', 'https://cdn.example/inat',
+                                             {'us-west': db_path})
+    url = 'https://cdn.example/inat/20261123/inat-us-west-20261123.species.db'
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest['version'] == '20261123'
+    assert manifest['regions'] == {'us-west': url}
+    assert manifest['sizes'] == {'us-west': db_path.stat().st_size}
+    assert manifest['sha256'] == {url: 'abc123'}
+    assert manifest['license'] == 'CC BY-NC 4.0'
+    write_meta4.assert_called_once_with(str(db_path), url)
+    sign_manifest.assert_called_once_with(str(manifest_path))
+
+
+def test_main(test_directory, dwca_path, taxa_path):
+    """The whole build, offline: given sources, two regions, no signing."""
+    work_dir, output_dir = test_directory / 'work', test_directory / 'out'
+    argv = ['build_inat_regions.py', str(work_dir), str(output_dir), '--dwca', str(dwca_path), '--taxa',
+            str(taxa_path), '--regions', 'us-west,us-central', '--no-sign']
+    with mock.patch('sys.argv', argv), \
+            mock.patch.object(build, 'query_wikidata', return_value=[]), \
+            mock.patch.object(build, 'download') as download:
+        build.main()
+    download.assert_not_called()
+
+    manifest = json.loads((output_dir / 'manifest.json').read_text())
+    assert set(manifest['regions']) == {'us-west', 'us-central'}
+    assert (output_dir / '20261123' / 'inat-us-central-20261123.species.db').is_file()
+    assert (output_dir / '20261123' / 'inat-us-west-20261123.species.db').is_file()
+    assert json.loads((work_dir / 'wikidata.json').read_text()) == {'12727': {}, '54001': {}, '88': {}, '6000': {}}
+
+
+def test_main_unknown_region(test_directory):
+    argv = ['build_inat_regions.py', str(test_directory), str(test_directory), '--regions', 'atlantis']
+    with mock.patch('sys.argv', argv), pytest.raises(SystemExit):
+        build.main()

@@ -1,6 +1,7 @@
 """Torrents: qBittorrent kept as config/torrents/ says, and the config following qBittorrent's WebUI."""
 import configparser
 import json
+import subprocess
 from pathlib import Path
 from unittest import mock
 
@@ -268,6 +269,26 @@ class TestInstalled:
         upgrade = (REPOSITORY / 'scripts/upgrade.sh').read_text()
         assert '--only-upgrade' in upgrade and "'libtorrent-rasterbar*'" in upgrade
         assert 'docker compose build --pull --no-cache vpn' in (REPOSITORY / 'UPGRADE.md').read_text()
+
+    def test_offline_upgrade_continues(self, tmp_path):
+        """WROLPi is often offline: a failed apt-get update must not end upgrade.sh (set -e) before repair.sh."""
+        upgrade = (REPOSITORY / 'scripts/upgrade.sh').read_text()
+        start = upgrade.index('if command -v qbittorrent-nox')
+        block = upgrade[start:upgrade.index('\nfi\n', start) + 4]
+        bin_ = tmp_path / 'bin'
+        bin_.mkdir()
+        for name, body in (('qbittorrent-nox', 'exit 0'), ('dpkg-query', 'exit 0'),
+                           ('apt-get', f'echo "$@" >> {tmp_path}/apt; [ "$1" != update ]')):
+            (bin_ / name).write_text(f'#!/bin/sh\n{body}\n')
+            (bin_ / name).chmod(0o755)
+        script = tmp_path / 'block.sh'
+        script.write_text(f'set -e\n{block}\necho reached repair\n')
+        result = subprocess.run(['bash', str(script)], capture_output=True, text=True,
+                                env={'PATH': f'{bin_}:/usr/bin:/bin'})
+        assert result.returncode == 0, result.stderr
+        assert 'reached repair' in result.stdout
+        # Nothing is upgraded from stale lists.
+        assert 'install' not in (tmp_path / 'apt').read_text()
 
     def test_docker(self):
         """qBittorrent shares the tunnel's container: a container joined to another's network keeps the old, dead

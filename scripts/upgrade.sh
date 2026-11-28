@@ -328,12 +328,16 @@ fi
 # them, on every upgrade.
 if command -v qbittorrent-nox &>/dev/null; then
   echo "Upgrading qbittorrent-nox and libtorrent..."
-  apt-get update
-  # shellcheck disable=SC2046
-  DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade \
-    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold qbittorrent-nox \
-    $(dpkg-query -W -f='${binary:Package}\n' 'libtorrent-rasterbar*' 2>/dev/null) || \
-    echo "Upgrading qbittorrent-nox failed, continuing..."
+  # Often offline: a failed refresh skips this (a later, online upgrade patches it) rather than ending the upgrade.
+  if apt-get update; then
+    # shellcheck disable=SC2046
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade \
+      -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold qbittorrent-nox \
+      $(dpkg-query -W -f='${binary:Package}\n' 'libtorrent-rasterbar*' 2>/dev/null) || \
+      echo "Upgrading qbittorrent-nox failed, continuing..."
+  else
+    echo "Could not refresh apt (offline?); not upgrading qbittorrent-nox, continuing..."
+  fi
 fi
 
 # Clean up stale landing page (Controller now serves port 80 directly).

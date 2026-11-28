@@ -542,6 +542,28 @@ class TestInstalled:
         assert '--resolv-conf /etc/netns/wrolpi-vpn/resolv.conf' in unit
         assert os.access(REPOSITORY / 'etc/raspberrypios/wrolpi-vpn-netns.sh', os.X_OK)
 
+    def test_namespace_is_closed_before_it_has_a_way_out(self):
+        """The namespace gets a drop-everything kill switch before its route to the host's masquerade, so nothing gets
+        out before (or if) the tunnel installs its own."""
+        script = (REPOSITORY / 'etc/raspberrypios/wrolpi-vpn-netns.sh').read_text()
+        closed = script.index('policy drop')
+        assert 'table inet wrolpi_vpn {' in script[:closed + 200]
+        assert closed < script.index('route replace default')
+        assert closed < script.index('link set "${NAMESPACE_INTERFACE}" up')
+        # Never replaces the tunnel's own (a restart must not open its forwarded port's rules to everything, nor close
+        # a working tunnel).
+        assert 'nft list table inet wrolpi_vpn' in script
+
+    def test_torrents_wait_for_the_kill_switch(self):
+        """Like the Docker entrypoint: qBittorrent starts only once this run of the tunnel has written its status,
+        which it does only after installing its kill switch."""
+        vpn = (REPOSITORY / 'etc/raspberrypios/wrolpi-vpn.service').read_text()
+        assert vpn.index('ExecStartPre=/bin/rm -f /run/wrolpi-vpn/status.json') < vpn.index('wrolpi-vpn-netns.sh up')
+        torrent = (REPOSITORY / 'etc/raspberrypios/wrolpi-torrent.service').read_text()
+        wait = torrent.index('/run/wrolpi-vpn/status.json')
+        assert wait < torrent.index('ExecStart=/usr/bin/qbittorrent-nox')
+        assert 'ExecStartPre=' in torrent[torrent.rindex('\n', 0, wait):wait]
+
     def test_units_installed_and_enabled(self):
         for script in ('repair.sh', 'pi-gen/stage2/04-wrolpi/03-run-chroot.sh',
                        'debian-live-config/config/includes.chroot/usr/local/sbin/wrolpi-bootstrap.sh',

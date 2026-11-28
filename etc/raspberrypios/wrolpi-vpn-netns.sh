@@ -6,7 +6,8 @@
 # everything else in the namespace must use the tunnel.  The host reaches the namespace (the torrent client's WebUI)
 # at 10.211.0.2.
 #
-# Idempotent: `up` is safe to run while the namespace exists.  The namespace (and its kill switch) is left in place
+# The namespace is closed (drop everything) before it is given a route out.  Idempotent: `up` is safe to run while the
+# namespace exists.  The namespace (and its kill switch) is left in place
 # when wrolpi-vpn.service stops or restarts, so a crashed tunnel never opens a way out.
 set -euo pipefail
 
@@ -20,6 +21,26 @@ NETWORK=10.211.0.0/30
 up() {
   if [ ! -e "/run/netns/${NAMESPACE}" ]; then
     ip netns add "${NAMESPACE}"
+  fi
+
+  # Closed before it has any way out: nothing leaves (or reaches) the namespace until the tunnel replaces this with its
+  # kill switch, or ever, if the tunnel fails to start.  A kill switch the tunnel already installed is kept.
+  if ! ip netns exec "${NAMESPACE}" nft list table inet wrolpi_vpn &>/dev/null; then
+    ip netns exec "${NAMESPACE}" nft -f - <<CLOSED
+table inet wrolpi_vpn {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iifname "lo" accept
+	}
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+	}
+	chain output {
+		type filter hook output priority filter; policy drop;
+		oifname "lo" accept
+	}
+}
+CLOSED
   fi
 
   # `ip netns exec` bind-mounts this over /etc/resolv.conf inside the namespace, but only if it exists.  The tunnel

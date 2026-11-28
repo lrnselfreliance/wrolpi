@@ -3,6 +3,7 @@
 import React, {useCallback, useEffect, useRef, useState} from "react";
 import {APIButton, ErrorMessage, humanFileSize, InfoMessage} from "./Common";
 import {Group, Header, Panel, Table} from "./ui";
+import {QRCodeButton} from "./QRCode";
 
 // How often the status is asked for while the tab is open.
 const STATUS_INTERVAL_MS = 5000;
@@ -77,8 +78,14 @@ function MapSourceRow({label, name, url, note}) {
         </Table.Cell>
         <Table.Cell style={{wordBreak: 'break-all'}}><a href={url}>{url}</a></Table.Cell>
         <Table.Cell>
-            <APIButton icon='copy' aria-label={`Copy ${label} map source address`}
-                       onClick={() => navigator.clipboard.writeText(url)}/>
+            <Group gap='xs' wrap='nowrap'>
+                <APIButton icon='copy' aria-label={`Copy ${label} map source address`}
+                           onClick={() => navigator.clipboard.writeText(url)}/>
+                <QRCodeButton value={url} color='violet' label={`Show ${label} map source QR code`}
+                              header={`Scan with the phone to download the ${label} map source`}>
+                    <p style={{wordBreak: 'break-all'}}>{url}</p>
+                </QRCodeButton>
+            </Group>
         </Table.Cell>
     </Table.Row>;
 }
@@ -104,8 +111,8 @@ function HowTo() {
             </Table.Body>
         </Table>
         <ol>
-            <li>On the phone, open a map source address above in its browser; it downloads a small
-                file.
+            <li>On the phone, open a map source address above in its browser (or scan its QR code);
+                it downloads a small file.
             </li>
             <li>Open that file with ATAK or iTAK (or import it with the app's import tool).</li>
             <li>Choose <b>WROLPi Map</b> (or <b>WROLPi Map (HTTPS)</b>) in the app's list of maps.</li>

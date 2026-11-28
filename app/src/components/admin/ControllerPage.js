@@ -46,7 +46,7 @@ import {
     unmountDisk,
     updateHotspotSettings,
 } from "../../api/controller";
-import QRCode from "react-qr-code";
+import {QRCodeButton} from "../QRCode";
 import {RestartButton, ShutdownButton} from "./Settings";
 import {CONTROLLER_URI} from "../Vars";
 import {VpnSection} from "./VpnSection";
@@ -1463,7 +1463,6 @@ function HotspotSettingsForm() {
         {device: '', ssid: '', password: '', protocol: '', captive_portal: true});
     const [loading, setLoading] = React.useState(true);
     const [saving, setSaving] = React.useState(false);
-    const [qrOpen, setQrOpen] = React.useState(false);
     const [hotspotStatus, setHotspotStatus] = React.useState(null);
     const {on: hotspotOn} = useHotspot();
 
@@ -1642,23 +1641,7 @@ function HotspotSettingsForm() {
                 loading={saving}
                 onClick={handleSave}
             >Save</Button>
-            <IconButton
-                icon='qrcode'
-                label='Scan this code to join the hotspot'
-                color='violet'
-                onClick={() => setQrOpen(true)}
-            />
-            <Modal size='small' open={qrOpen} onClose={() => setQrOpen(false)} closeIcon>
-                <Modal.Header>Scan this code to join the hotspot</Modal.Header>
-                <Modal.Content>
-                    {/* `media`: filtered as a unit by night mode; a QR code needs real black-on-white
-                        contrast to scan, so it is exempted the same way DonatePage's and Share's are. */}
-                    <div className='media'
-                         style={{display: 'inline-block', backgroundColor: '#ffffff', padding: '1em'}}>
-                        <QRCode value={qrCodeValue} size={300}/>
-                    </div>
-                </Modal.Content>
-            </Modal>
+            <QRCodeButton value={qrCodeValue} color='violet' label='Scan this code to join the hotspot'/>
         </div>
     </Panel>;
 }

@@ -1,7 +1,7 @@
-import React, {useState} from "react";
+import React from "react";
 import {PageContainer, useTitle} from "./Common";
-import {Button, Header, IconButton, Modal, Panel, Table} from "./ui";
-import QRCode from "react-qr-code";
+import {Button, Header, Panel, Table} from "./ui";
+import {QRCodeButton} from "./QRCode";
 
 const bitcoinAddress = '1mi1ddLSd6LmkuwJd1ttZsKuED724vYjS';
 const bitcoinContent = `bitcoin:${bitcoinAddress}`;
@@ -13,27 +13,8 @@ const moneroAddress = '87jv2NpGb5sbUwk7zYYwEY5RAoh1jRfTo4d1BAewVdJJFKg2bDF2UXtLf
 const moneroContent = `monero:${moneroAddress};`
 
 function CoinQRButton({qrCodeValue, header, buttonColor}) {
-    const [open, setOpen] = useState(false);
-
-    return <>
-        <IconButton icon='qrcode' label={`Show ${header} QR code`} color={buttonColor}
-                    onClick={() => setOpen(true)}/>
-        <Modal size='small' closeIcon
-               open={open}
-               onClose={() => setOpen(false)}
-               onOpen={() => setOpen(true)}
-        >
-            <Modal.Header>{header}</Modal.Header>
-            <Modal.Content>
-                {/* `media`: the white field a scanner needs is filtered as a unit by night mode,
-                    rather than sitting on screen as a lit panel. */}
-                <div className='media'
-                     style={{backgroundColor: '#FFFFFF', display: 'inline-block', padding: '1em'}}>
-                    <QRCode value={qrCodeValue} size={300}/>
-                </div>
-            </Modal.Content>
-        </Modal>
-    </>
+    return <QRCodeButton value={qrCodeValue} label={`Show ${header} QR code`} header={header}
+                         color={buttonColor}/>;
 }
 
 function CoinRow({header, qrCodeValue, address, buttonColor}) {

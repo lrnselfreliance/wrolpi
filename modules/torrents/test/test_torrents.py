@@ -151,7 +151,8 @@ async def test_finished_torrent_is_indexed_once(test_torrents_config, fake_qbitt
 async def test_sync_is_skipped_without_qbittorrent(test_torrents_config):
     client = mock.Mock()
     client.version = mock.AsyncMock(side_effect=lib.QBittorrentUnavailable('down'))
-    assert await lib.sync_torrents(client) is None
+    with mock.patch.object(lib, 'get_vpn_status', mock.AsyncMock(return_value={})):
+        assert await lib.sync_torrents(client) is None
 
 
 async def test_status(test_torrents_config, fake_qbittorrent):

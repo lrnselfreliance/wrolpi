@@ -30,6 +30,8 @@ def attach_shared_contexts(app: Sanic):
     app.shared_ctx.tags_config = manager.dict()
     app.shared_ctx.inventories_config = manager.dict()
     app.shared_ctx.torrents_config = manager.dict()
+    # How many torrents there are and the VPN's state, for /api/status (the torrents worker keeps it).
+    app.shared_ctx.torrents_summary = manager.dict()
     app.shared_ctx.catalog_config = manager.dict()
     app.shared_ctx.channels_config = manager.dict()
     app.shared_ctx.download_manager_config = manager.dict()
@@ -132,6 +134,7 @@ def reset_shared_contexts(app: Sanic):
     app.shared_ctx.tags_config.clear()
     app.shared_ctx.inventories_config.clear()
     app.shared_ctx.torrents_config.clear()
+    app.shared_ctx.torrents_summary.clear()
     app.shared_ctx.catalog_config.clear()
     app.shared_ctx.channels_config.clear()
     app.shared_ctx.download_manager_config.clear()

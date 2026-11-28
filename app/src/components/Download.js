@@ -1,5 +1,5 @@
 import React, {useState} from "react";
-import {fetchVideoDownloadDefaults, getDownloaders, postDownload, putDownload} from "../api";
+import {fetchVideoDownloadDefaults, getDownloaders, getTorrents, postDownload, putDownload, uploadTorrent} from "../api";
 import {
     APIButton,
     DirectorySearch,
@@ -1506,6 +1506,95 @@ export function FilesDownloadForm({
     </form>
 }
 
+// One magnet link or .torrent URL per line.
+export const validTorrentUrls = (value) => {
+    const lines = (value || '').split(/\r?\n/).map(i => i.trim()).filter(Boolean);
+    return lines.length > 0 && lines.every(i => /^magnet:\?/i.test(i) || /^https?:\/\/\S+$/i.test(i));
+};
+
+function TorrentVpnStatus() {
+    const [status, setStatus] = React.useState(null);
+    React.useEffect(() => {
+        let cancelled = false;
+        getTorrents().then(s => !cancelled && setStatus(s)).catch(e => console.error('Failed to get torrents', e));
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    if (!status) {
+        return null;
+    }
+    const vpn = status.vpn || {};
+    if (vpn.state === 'connected') {
+        return <Message kind='success'>
+            VPN connected{vpn.public_ip ? <> · peers see <b>{vpn.public_ip}</b></> : null}
+        </Message>;
+    }
+    return <Message kind='warning' title='The VPN is not connected'>
+        Torrents only use the VPN. This torrent will start once the VPN connects.{' '}
+        <Link to='/admin/controller'>Set up the VPN</Link>
+    </Message>;
+}
+
+export function TorrentDownloadForm({download, onCancel, actions = DownloadFormButtons}) {
+    const [showMessage, setShowMessage] = React.useState(false);
+    const [file, setFile] = React.useState(null);
+    const fileInput = React.useRef(null);
+
+    const submitter = async (formData) => {
+        const urls = (formData.urls || '').split(/\r?\n/).map(i => i.trim()).filter(Boolean);
+        if (!file && !urls.length) {
+            throw new Error('Enter a magnet link or .torrent URL, or choose a .torrent file');
+        }
+        if (file) {
+            await uploadTorrent(file, formData.destination);
+            setFile(null);
+        }
+        if (urls.length) {
+            await postDownload({downloader: Downloaders.Torrent, destination: formData.destination, urls});
+        }
+    };
+
+    const emptyFormData = {destination: null, urls: ''};
+
+    const form = useForm({
+        submitter,
+        defaultFormData: mergeDeep(emptyFormData, download),
+        emptyFormData,
+        clearPathsOnSuccess: URL_PATHS,
+        onSuccess: async () => setShowMessage(true),
+    });
+
+    return <form onSubmit={(e) => e.preventDefault()}>
+        <Header as='h3' icon='share'>Torrent</Header>
+        <p>Download (and share) torrents of open data. Torrents only use the VPN, so peers never see this WROLPi's own
+            address. Saved in the "torrents" directory unless you choose another.</p>
+
+        <Stack gap='md'>
+            <TorrentVpnStatus/>
+            {/* Optional: a .torrent file may be chosen instead.  The submitter asks for one or the other. */}
+            <UrlsField form={form} label='Magnet links or .torrent URLs' placeholder='magnet:?xt=urn:btih:...'
+                       valid={value => !(value || '').trim() || validTorrentUrls(value)}/>
+            <div>
+                <input ref={fileInput} type='file' accept='.torrent,application/x-bittorrent'
+                       style={{display: 'none'}} data-testid='torrent-file'
+                       onChange={e => setFile((e.target.files && e.target.files[0]) || null)}/>
+                <Group gap='sm'>
+                    <Button type='button' role='cancel' icon='file' disabled={form.disabled}
+                            onClick={() => fileInput.current && fileInput.current.click()}>
+                        {file ? 'Choose another .torrent file' : 'Or choose a .torrent file'}
+                    </Button>
+                    {file && <span>{file.name}</span>}
+                </Group>
+            </div>
+            <DestinationForm form={form}/>
+            {showMessage && <SuccessfulDownloadSubmitMessage/>}
+            {actions({onCancel, form})}
+        </Stack>
+    </form>
+}
+
 const suffixValidator = (value) => {
     const error = commaSeparatedValidator(value);
     if (error) {
@@ -1659,11 +1748,12 @@ function UrlField({form, required = true, name = 'url', path = 'url', disabled =
 }
 
 /** Multiline URLs field: one URL per line. */
-function UrlsField({name = 'urls', required, form}) {
+function UrlsField({name = 'urls', required, form, label = 'URLs', placeholder = 'Enter one URL per line',
+                       valid = validURLs}) {
     required = required !== undefined;
 
     const validator = (value) => {
-        if (!validURLs(value)) {
+        if (!valid(value)) {
             return 'Invalid URLs';
         }
     };
@@ -1687,10 +1777,10 @@ function UrlsField({name = 'urls', required, form}) {
     };
 
     return <div>
-        <FieldLabel htmlFor='urls_textarea' label='URLs' required={required}/>
+        <FieldLabel htmlFor='urls_textarea' label={label} required={required}/>
         <Textarea
             id='urls_textarea'
-            placeholder='Enter one URL per line'
+            placeholder={placeholder}
             name='urls'
             minRows={4}
             autosize
@@ -1724,6 +1814,7 @@ export function DownloadMenu({onOpen, disabled, initialDownloader, initialUrls})
         <Button color='blue' disabled={disabled} onClick={() => localOnOpen('video_channel')}>Channel/Playlist</Button>
         <Button disabled={disabled} onClick={() => localOnOpen('rss')}>RSS Feed</Button>
         <Button color='grey' disabled={disabled} onClick={() => localOnOpen('file')}>Files</Button>
+        <Button color='grey' disabled={disabled} onClick={() => localOnOpen('torrent')}>Torrent</Button>
         <Button role='danger' disabled={disabled} onClick={() => localOnOpen('scrape')}>Scrape</Button>
     </Stack>);
 
@@ -1746,6 +1837,7 @@ export function DownloadMenu({onOpen, disabled, initialDownloader, initialUrls})
         video_channel: <ChannelDownloadForm onCancel={clearSelected} download={seed}/>,
         rss: <RSSDownloadForm onCancel={clearSelected} download={seed}/>,
         file: <FilesDownloadForm onCancel={clearSelected} download={seed}/>,
+        torrent: <TorrentDownloadForm onCancel={clearSelected} download={seed}/>,
         scrape: <ScrapeFilesDownloadForm onCancel={clearSelected} download={seed}/>
     };
 

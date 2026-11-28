@@ -69,8 +69,14 @@ class FakeQBittorrent:
 
     async def add(self, save_path, torrent=None, url=None, tags=None, stopped=False):
         self.calls.append(('add', save_path, torrent, url, tags, stopped))
-        hash_ = (torrent or url.encode()).decode()[-40:]
-        self._torrents[hash_] = dict(hash=hash_, name=f'added {hash_[:4]}', save_path=save_path,
+        if torrent and torrent.startswith(b'd'):
+            hash_, name = lib.torrent_identity(torrent)
+        elif torrent:
+            # A stand-in .torrent written by a test: b'torrent <hash>'.
+            hash_ = name = torrent.decode()[-40:]
+        else:
+            hash_, name = lib.magnet_identity(url)
+        self._torrents[hash_] = dict(hash=hash_, name=name, save_path=save_path,
                                      tags=','.join(tags or []), state='stoppedDL' if stopped else 'downloading',
                                      progress=0)
 
@@ -81,6 +87,11 @@ class FakeQBittorrent:
 
     async def export(self, hash_):
         return f'torrent {hash_}'.encode() if self.metadata else None
+
+    async def set_share_limits(self, hashes, ratio_limit, seeding_time_limit):
+        self.calls.append(('set_share_limits', hashes, ratio_limit, seeding_time_limit))
+        for h in hashes:
+            self._torrents[h].update(ratio_limit=ratio_limit, seeding_time_limit=seeding_time_limit)
 
     async def start(self, hashes):
         self.calls.append(('start', hashes))

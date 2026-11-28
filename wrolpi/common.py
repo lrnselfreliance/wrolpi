@@ -1443,6 +1443,8 @@ class WROLPiConfigValidator:
     download_timeout: int = None
     download_wait: int = None
     download_window_start: str = None
+    torrent_download_limit: int = None
+    torrent_upload_limit: int = None
     download_window_end: str = None
     hotspot_device: str = None
     hotspot_on_startup: bool = None
@@ -1777,6 +1779,9 @@ class WROLPiConfig(ConfigFile):
         download_timeout=0,
         download_wait=20,
         download_window_start=None,
+        # Torrents' total speed limits, in KiB/s; 0 is unlimited.
+        torrent_download_limit=0,
+        torrent_upload_limit=0,
         download_window_end=None,
         hotspot_device='wlan0',
         hotspot_on_startup=True,
@@ -1912,6 +1917,22 @@ class WROLPiConfig(ConfigFile):
     @download_timeout.setter
     def download_timeout(self, value: int):
         self.update({'download_timeout': value})
+
+    @property
+    def torrent_download_limit(self) -> int:
+        return self._config.get('torrent_download_limit') or 0
+
+    @torrent_download_limit.setter
+    def torrent_download_limit(self, value: int):
+        self.update({'torrent_download_limit': value})
+
+    @property
+    def torrent_upload_limit(self) -> int:
+        return self._config.get('torrent_upload_limit') or 0
+
+    @torrent_upload_limit.setter
+    def torrent_upload_limit(self, value: int):
+        self.update({'torrent_upload_limit': value})
 
     @property
     def download_wait(self) -> int:

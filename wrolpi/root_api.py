@@ -639,6 +639,8 @@ async def get_status(request: Request):
         sanic_workers=sanic_workers,
         version=__version__,
         wrol_mode=wrol_mode_enabled(),
+        # How many torrents there are, and whether the VPN they use is connected (for the navigation's warning).
+        torrents=dict(getattr(api_app.shared_ctx, 'torrents_summary', None) or {}),
         # Include all stats from status worker (includes upgrade info and git_branch).
         **api_app.shared_ctx.status,
     )

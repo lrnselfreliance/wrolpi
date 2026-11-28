@@ -106,3 +106,9 @@ class QBittorrent:
 
     async def stop(self, hashes: List[str]):
         await self._request('POST', 'torrents/stop', data={'hashes': '|'.join(hashes)})
+
+    async def set_share_limits(self, hashes: List[str], ratio_limit: float, seeding_time_limit: int):
+        """Stop seeding at a ratio / after minutes seeding; -2 is qBittorrent's global setting, -1 is no limit."""
+        await self._request('POST', 'torrents/setShareLimits', data={
+            'hashes': '|'.join(hashes), 'ratioLimit': str(ratio_limit), 'seedingTimeLimit': str(seeding_time_limit),
+            'inactiveSeedingTimeLimit': '-2'})

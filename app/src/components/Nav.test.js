@@ -319,3 +319,31 @@ describe('NavBar bookmarks', () => {
         expect(screen.getByRole('menuitem', {name: 'Edit bookmarks'})).toBeInTheDocument();
     });
 });
+
+describe('NavBar torrents warning', () => {
+    const {statusFixture} = require('../test-fixtures');
+    const renderWithTorrents = (torrents) => render(<NavBar/>, {
+        route: '/',
+        withMedia: true,
+        status: {status: statusFixture({torrents})},
+        contexts: [[FileWorkerStatusContext, fileWorkerStatus]],
+    });
+
+    it('warns when torrents exist but the VPN they use is not connected', () => {
+        renderWithTorrents({count: 2, vpn_state: 'connecting', running: true});
+        expect(screen.getAllByLabelText('Torrents are stopped: the VPN is not connected').length).toBeGreaterThan(0);
+    });
+
+    it('says when WROL Mode stopped them', () => {
+        renderWithTorrents({count: 1, vpn_state: 'wrol_mode', running: true});
+        expect(screen.getAllByLabelText('Torrents are stopped: WROL Mode is on').length).toBeGreaterThan(0);
+    });
+
+    it('is silent while the VPN is connected, or without torrents', () => {
+        const {unmount} = renderWithTorrents({count: 2, vpn_state: 'connected', running: true});
+        expect(screen.queryByTestId('torrentsVpnIcon')).not.toBeInTheDocument();
+        unmount();
+        renderWithTorrents({count: 0, vpn_state: 'stopped', running: false});
+        expect(screen.queryByTestId('torrentsVpnIcon')).not.toBeInTheDocument();
+    });
+});

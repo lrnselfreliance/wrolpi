@@ -222,6 +222,14 @@ class BackupStatusResponse:
 
 
 @dataclass
+class TorrentsSummaryResponse:
+    """What the navigation needs to warn that torrents are stopped; empty until the torrents worker has run."""
+    count: int
+    vpn_state: Optional[str]
+    running: bool
+
+
+@dataclass
 class StatusResponse:
     """The response of GET /api/status.
 
@@ -254,6 +262,7 @@ class StatusResponse:
     version: str
     # `str` here was wrong too; wrol_mode_enabled() returns a bool.
     wrol_mode: bool
+    torrents: TorrentsSummaryResponse
     # Upgrade info, seeded in contexts.py and refreshed by the upgrade check.
     commits_behind: int
     current_commit: Optional[str]

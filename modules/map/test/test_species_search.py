@@ -7,9 +7,9 @@ from modules.map import species_search
 from modules.map.species import HIGH_GRID, LOOKUP_GRID, LOW_GRID, cell_center, cell_id
 from modules.map.species_search import cells_within, fts_query, haversine_km
 
-SLC = (40.76, -111.89)
-OGDEN = (41.22, -111.97)  # ~51 km north of SLC.
-MOAB = (38.57, -109.55)  # ~300 km from SLC.
+BEND = (44.06, -121.31)
+PRINEVILLE = (44.30, -120.83)  # ~47 km east of Bend.
+CRATER_LAKE = (42.94, -122.10)  # ~140 km from Bend.
 DENVER = (39.74, -104.99)  # In us-central.
 
 ASPEN = dict(taxon_id=1, name='Populus tremuloides', common_name='quaking aspen', wiki_title='one', grp=1)
@@ -22,10 +22,10 @@ FLEABANE = dict(taxon_id=4, name='Erigeron speciosus', common_name='aspen', grp=
 @pytest.fixture
 def us_packs(test_directory, make_species_pack):
     make_species_pack('us-west', [
-        {**ASPEN, 'points': [SLC, SLC, SLC, MOAB]},
-        {**GRASS, 'points': [OGDEN] * 5},
-        {**DEER, 'points': [SLC] + [MOAB] * 10},
-        {**FLEABANE, 'points': [OGDEN]},
+        {**ASPEN, 'points': [BEND, BEND, BEND, CRATER_LAKE]},
+        {**GRASS, 'points': [PRINEVILLE] * 5},
+        {**DEER, 'points': [BEND] + [CRATER_LAKE] * 10},
+        {**FLEABANE, 'points': [PRINEVILLE]},
     ])
     make_species_pack('us-central', [
         {**ASPEN, 'points': [DENVER, DENVER]},
@@ -40,15 +40,15 @@ def taxa(results):
 
 
 def test_cells_within():
-    lat, lon = SLC
+    lat, lon = BEND
     cells = cells_within(lat, lon, 30)
     assert cell_id(lat, lon, LOOKUP_GRID) in cells
     # Every cell has some part within the radius: its center is within the radius plus half its diagonal (~7 km).
     assert all(haversine_km(lat, lon, *cell_center(i, LOOKUP_GRID)) < 30 + 8 for i in cells)
-    assert cell_id(lat, lon + 0.2, LOOKUP_GRID) in cells  # ~17 km east.
-    assert cell_id(lat, lon + 0.6, LOOKUP_GRID) not in cells  # ~51 km east.
-    assert cell_id(*OGDEN, LOOKUP_GRID) not in cells
-    assert cell_id(*OGDEN, LOOKUP_GRID) in cells_within(lat, lon, 60)
+    assert cell_id(lat, lon + 0.2, LOOKUP_GRID) in cells  # ~16 km east.
+    assert cell_id(lat, lon + 0.6, LOOKUP_GRID) not in cells  # ~48 km east.
+    assert cell_id(*PRINEVILLE, LOOKUP_GRID) not in cells
+    assert cell_id(*PRINEVILLE, LOOKUP_GRID) in cells_within(lat, lon, 60)
 
     # A tiny radius is still the point's own cell.
     assert cells_within(lat, lon, 0.001) == [cell_id(lat, lon, LOOKUP_GRID)]
@@ -80,7 +80,7 @@ def test_fts_query(q, expected):
 
 def test_search_no_packs(test_directory):
     assert species_search.search_species(q='aspen') == []
-    assert species_search.search_species(lat=SLC[0], lon=SLC[1]) == []
+    assert species_search.search_species(lat=BEND[0], lon=BEND[1]) == []
 
 
 def test_search_by_name(us_packs):
@@ -90,7 +90,7 @@ def test_search_by_name(us_packs):
     aspen, grass = results
     assert aspen['obs_count'] == 6  # 4 in us-west + 2 in us-central.
     assert aspen['regions'] == ['us-central', 'us-west']
-    assert aspen['bbox'] == [SLC[1], MOAB[0], DENVER[1], SLC[0]]
+    assert aspen['bbox'] == [CRATER_LAKE[1], DENVER[0], DENVER[1], BEND[0]]
     assert aspen['near_count'] is None
     assert aspen['group'] == 'Plants'
     assert aspen['common_name'] == 'quaking aspen'
@@ -109,13 +109,13 @@ def test_search_exact_name_first(us_packs):
 
 def test_search_near(us_packs):
     """Without a name: only species seen within the radius, the most seen nearby first."""
-    lat, lon = SLC
+    lat, lon = BEND
     results = species_search.search_species(lat=lat, lon=lon, radius_km=30)
     assert [(i['taxon_id'], i['near_count']) for i in results] == [(1, 3), (3, 1)]
     # Near counts are only nearby observations; totals are every region's.
     assert results[1]['obs_count'] == 11
 
-    # Ogden is within 60 km.  Equal near counts are ordered by total observations.
+    # Prineville is within 60 km.  Equal near counts are ordered by total observations.
     results = species_search.search_species(lat=lat, lon=lon, radius_km=60)
     assert [(i['taxon_id'], i['near_count']) for i in results] == [(2, 5), (1, 3), (3, 1), (4, 1)]
 
@@ -125,13 +125,13 @@ def test_search_near(us_packs):
 
 def test_search_name_and_near(us_packs):
     """With a name and a place, matching species seen nearby come first; the others are still listed."""
-    lat, lon = SLC
+    lat, lon = BEND
     results = species_search.search_species(q='quak', lat=lat, lon=lon, radius_km=30)
     assert [(i['taxon_id'], i['near_count']) for i in results] == [(1, 3), (2, 0)]
 
 
 def test_search_group_and_limit(us_packs):
-    lat, lon = SLC
+    lat, lon = BEND
     assert taxa(species_search.search_species(lat=lat, lon=lon, radius_km=60, group=3)) == [3]
     assert taxa(species_search.search_species(lat=lat, lon=lon, radius_km=60, group=1)) == [2, 1, 4]
     assert taxa(species_search.search_species(lat=lat, lon=lon, radius_km=60, limit=2)) == [2, 1]
@@ -158,7 +158,7 @@ def test_get_species_range(us_packs, grid, size):
     dots = sorted(tuple(i['geometry']['coordinates']) for i in geojson['features'])
     expected = sorted(
         (round(cell_center(cell_id(*point, size), size)[1], 3), round(cell_center(cell_id(*point, size), size)[0], 3))
-        for point in (SLC, MOAB, DENVER))
+        for point in (BEND, CRATER_LAKE, DENVER))
     assert dots == expected
     assert species_search.get_species_range(999, grid) is None
 
@@ -205,7 +205,7 @@ async def test_species_search_api(async_client, us_packs):
     assert response.json['packs'] == 2
     assert {'code': 1, 'name': 'Plants'} in response.json['groups']
 
-    params = {'lat': SLC[0], 'lon': SLC[1], 'radius_km': 60, 'group': 1, 'limit': 2}
+    params = {'lat': BEND[0], 'lon': BEND[1], 'radius_km': 60, 'group': 1, 'limit': 2}
     request, response = await async_client.get('/api/map/species', params=params)
     assert [(i['taxon_id'], i['near_count']) for i in response.json['species']] == [(2, 5), (1, 3)]
 

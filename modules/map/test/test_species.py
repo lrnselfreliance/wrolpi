@@ -5,7 +5,7 @@ from modules.map.species import HIGH_GRID, LOW_GRID, cell_center, cell_id, decod
 
 @pytest.mark.parametrize('grid', [LOW_GRID, HIGH_GRID])
 @pytest.mark.parametrize('lat,lon', [
-    (40.76, -111.89),
+    (44.06, -121.31),
     (-33.86, 151.21),
     (0.0, 0.0),
     (-90.0, -180.0),

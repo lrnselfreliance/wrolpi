@@ -31,7 +31,7 @@ function fakeMap() {
     const sources = {}, layers = {};
     return {
         sources, layers, handlers,
-        getCenter: () => ({lat: 40.76, lng: -111.89, wrap: () => ({lng: -111.89})}),
+        getCenter: () => ({lat: 44.06, lng: -121.31, wrap: () => ({lng: -121.31})}),
         on: jest.fn((event, fn) => {
             (handlers[event] = handlers[event] || []).push(fn);
         }),
@@ -104,7 +104,7 @@ describe('MapSpeciesPanel', () => {
         expect(screen.getByText('585 nearby')).toBeInTheDocument();
         expect(screen.getByText('Not nearby')).toBeInTheDocument();
         expect(api.searchSpecies).toHaveBeenCalledWith(
-            {q: '', group: null, radius_km: 30, lat: '40.7600', lon: '-111.8900'});
+            {q: '', group: null, radius_km: 30, lat: '44.0600', lon: '-121.3100'});
     });
 
     test('nothing downloaded: says where to subscribe', async () => {

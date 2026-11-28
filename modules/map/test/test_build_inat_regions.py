@@ -23,27 +23,27 @@ TAXA = [
     (6000, '48460/1', 'species', 'Animalia incertae'),
     (47126, '48460', 'kingdom', 'Plantae'),
     (54000, '48460/47126', 'genus', 'Acer'),
-    (54001, '48460/47126/54000', 'species', 'Acer grandidentatum'),
+    (54001, '48460/47126/54000', 'species', 'Acer macrophyllum'),
 ]
 
-SLC = (40.76, -111.89)
-OGDEN = (41.22, -111.97)
+BEND = (44.06, -121.31)
+PRINEVILLE = (44.30, -120.83)
 BOUNDARY = (39.74, -104.0)  # On the edge of us-west and us-central: in both.
 
 # (lat, lon, taxon_id, uncertainty, withheld)
 OBSERVATIONS = [
-    (*SLC, 12727, '10', ''),
-    (*SLC, 12727, '', ''),
-    (*OGDEN, 999001, '', ''),  # A subspecies: counted as its species.
+    (*BEND, 12727, '10', ''),
+    (*BEND, 12727, '', ''),
+    (*PRINEVILLE, 999001, '', ''),  # A subspecies: counted as its species.
     (*BOUNDARY, 12727, '', ''),
-    (*SLC, 54001, '', 'Coordinate uncertainty increased to 26807m at the request of the observer'),
-    (*OGDEN, 54001, '30000', ''),  # Imprecise.
-    (*SLC, 54000, '', ''),  # Genus only: skipped.
-    (*SLC, 424242, '', ''),  # Unknown taxon: skipped.
+    (*BEND, 54001, '', 'Coordinate uncertainty increased to 26807m at the request of the observer'),
+    (*PRINEVILLE, 54001, '30000', ''),  # Imprecise.
+    (*BEND, 54000, '', ''),  # Genus only: skipped.
+    (*BEND, 424242, '', ''),  # Unknown taxon: skipped.
     ('', '', 12727, '', 'Coordinates hidden at the request of the observer'),  # No coordinates: skipped.
     (-50.0, -30.0, 88, '', ''),  # In no region: skipped.
-    (*SLC, 88, '', ''),
-    (*SLC, 6000, '', ''),
+    (*BEND, 88, '', ''),
+    (*BEND, 6000, '', ''),
 ]
 
 COLUMNS = ['id', 'informationWithheld', 'decimalLatitude', 'decimalLongitude', 'coordinateUncertaintyInMeters',
@@ -61,14 +61,14 @@ VERNACULAR = [
     (12727, 'Robin', 'United Kingdom'),
     (12727, 'American Robin', ''),
     (12727, 'Robin Redbreast', ''),
-    (54001, 'bigtooth maple', 'Utah, US'),  # Only a local name: still used.
+    (54001, 'bigleaf maple', 'Oregon, US'),  # Only a local name: still used.
     (54001, '', ''),
     (999001, 'Eastern American Robin', ''),
 ]
 
 WIKIDATA = {
     '12727': {'title': 'American_robin', 'common': 'American robin'},
-    '54001': {'title': 'Acer_grandidentatum', 'common': 'bigtooth maple'},
+    '54001': {'title': 'Acer_macrophyllum', 'common': 'bigleaf maple'},
     '88': {},
 }
 
@@ -127,9 +127,9 @@ def test_read_observations(dwca_path):
     # Only the observation without coordinates is dropped here.
     assert len(observations) == len(OBSERVATIONS) - 1
     precise = {(lat, lon, taxon_id): p for lat, lon, taxon_id, p in observations}
-    assert precise[(*SLC, 12727)] is True
-    assert precise[(*SLC, 54001)] is False, 'withheld'
-    assert precise[(*OGDEN, 54001)] is False, 'uncertainty over 5 km'
+    assert precise[(*BEND, 12727)] is True
+    assert precise[(*BEND, 54001)] is False, 'withheld'
+    assert precise[(*PRINEVILLE, 54001)] is False, 'uncertainty over 5 km'
 
 
 def test_taxa(taxa):
@@ -159,10 +159,10 @@ def test_split_by_region(test_directory, dwca_path, taxa):
 
     west = [line.split('\t') for line in paths['us-west'].read_text().splitlines()]
     central = [line.split('\t') for line in paths['us-central'].read_text().splitlines()]
-    # SLC robin x2, Ogden subspecies, boundary robin, 2 maples, ladybug, other.
+    # Bend robin x2, Prineville subspecies, boundary robin, 2 maples, ladybug, other.
     assert len(west) == 8
     assert central == [['39.74', '-104.0', '12727', '1']], 'the boundary is in both regions'
-    assert ['41.22', '-111.97', '12727', '1'] in west, 'the subspecies became its species'
+    assert ['44.3', '-120.83', '12727', '1'] in west, 'the subspecies became its species'
     assert build.species_in(paths['us-west']) == {12727, 54001, 88, 6000}
 
 
@@ -177,7 +177,7 @@ def west_pack(test_directory, dwca_path, taxa):
 
 def test_load_common_names(taxonomy_path):
     assert build.load_common_names(taxonomy_path) == {
-        12727: 'American Robin', 54001: 'bigtooth maple', 999001: 'Eastern American Robin'}
+        12727: 'American Robin', 54001: 'bigleaf maple', 999001: 'Eastern American Robin'}
 
 
 def test_build_pack_common_names(test_directory, dwca_path, taxa, taxonomy_path):
@@ -190,7 +190,7 @@ def test_build_pack_common_names(test_directory, dwca_path, taxa, taxonomy_path)
                      build.load_common_names(taxonomy_path))
     with sqlite3.connect(db_path) as db:
         names = dict(db.execute('SELECT taxon_id, common_name FROM species'))
-    assert names == {12727: 'American Robin', 54001: 'bigtooth maple', 88: 'seven-spot ladybird', 6000: None}
+    assert names == {12727: 'American Robin', 54001: 'bigleaf maple', 88: 'seven-spot ladybird', 6000: None}
 
 
 def test_build_pack(west_pack):
@@ -213,28 +213,28 @@ def test_build_pack(west_pack):
         ' range_low, range_high FROM species')}
     robin = species[12727]
     assert robin[1:6] == ('Turdus migratorius', 'American robin', 'American_robin', 2, 4)
-    assert robin[6:10] == (BOUNDARY[0], OGDEN[1], OGDEN[0], BOUNDARY[1])
-    assert decode_cells(robin[10]) == sorted({cell_id(*p, LOW_GRID) for p in (SLC, OGDEN, BOUNDARY)})
-    assert decode_cells(robin[11]) == sorted({cell_id(*p, HIGH_GRID) for p in (SLC, OGDEN, BOUNDARY)})
+    assert robin[6:10] == (BOUNDARY[0], BEND[1], PRINEVILLE[0], BOUNDARY[1])
+    assert decode_cells(robin[10]) == sorted({cell_id(*p, LOW_GRID) for p in (BEND, PRINEVILLE, BOUNDARY)})
+    assert decode_cells(robin[11]) == sorted({cell_id(*p, HIGH_GRID) for p in (BEND, PRINEVILLE, BOUNDARY)})
 
     maple = species[54001]
-    assert maple[2:6] == ('bigtooth maple', 'Acer_grandidentatum', 1, 2)
+    assert maple[2:6] == ('bigleaf maple', 'Acer_macrophyllum', 1, 2)
     assert maple[6:10] == (None, None, None, None), 'no precise observation, no bbox'
-    assert decode_cells(maple[10]) == sorted({cell_id(*p, LOW_GRID) for p in (SLC, OGDEN)}), 'blurred still count'
+    assert decode_cells(maple[10]) == sorted({cell_id(*p, LOW_GRID) for p in (BEND, PRINEVILLE)}), 'blurred still count'
     assert maple[11] is None, 'blurred observations make no precise dots'
 
     assert species[88][2:4] == (None, None), 'Wikidata had nothing'
     assert species[6000][4] == 0
 
-    # The lookup cells add up to every observation, and find the species around Salt Lake City.
+    # The lookup cells add up to every observation, and find the species around Bend.
     assert db.execute('SELECT SUM(obs_count) FROM cell_species').fetchone()[0] == 8
-    slc = cell_id(*SLC, LOOKUP_GRID)
-    assert dict(db.execute('SELECT taxon_id, obs_count FROM cell_species WHERE cell = ?', (slc,))) == {
+    bend = cell_id(*BEND, LOOKUP_GRID)
+    assert dict(db.execute('SELECT taxon_id, obs_count FROM cell_species WHERE cell = ?', (bend,))) == {
         12727: 2, 54001: 1, 88: 1, 6000: 1}
 
     # Names are searchable.
     match = 'SELECT rowid FROM species_fts WHERE species_fts MATCH ?'
-    assert db.execute(match, ('bigtooth',)).fetchall() == [(54001,)]
+    assert db.execute(match, ('bigleaf',)).fetchall() == [(54001,)]
     assert db.execute(match, ('turdus',)).fetchall() == [(12727,)]
 
 

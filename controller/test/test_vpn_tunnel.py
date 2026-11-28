@@ -533,12 +533,12 @@ class TestTunnel:
         assert t.public_ip is None
 
         t.plan.settings['public_ip_url'] = 'https://ip.example.com'
-        t.public_ip_checked = 0.0
+        t.public_ip_checked = tunnel.NEVER
         urlopen.return_value.__enter__.return_value.read.return_value = b'<html>not an address</html>'
         t.check_public_ip()
         assert t.public_ip is None
 
-        t.public_ip_checked = 0.0
+        t.public_ip_checked = tunnel.NEVER
         urlopen.return_value.__enter__.return_value.read.return_value = b'203.0.113.99\n'
         t.check_public_ip()
         assert t.public_ip == '203.0.113.99'

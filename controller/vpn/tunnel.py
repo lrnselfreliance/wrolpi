@@ -1138,7 +1138,7 @@ def main(argv=None):
     run_parser.add_argument('--run-dir', type=pathlib.Path, default=RUN_DIR)
     args = parser.parse_args(argv)
 
-    def stop(signum, frame):
+    def stop(*_):
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, stop)

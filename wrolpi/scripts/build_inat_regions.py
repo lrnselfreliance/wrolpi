@@ -53,7 +53,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from modules.map.catalog import MAP_REGIONS
 from modules.map.species import (GROUPS, HIGH_GRID, LOOKUP_GRID, LOW_GRID, SCHEMA, cell_id, encode_cells,
-                                 pack_name)
+                                 encode_months, month_bit, pack_name)
 from wrolpi.scripts.build_map_regions import format_size, sign_manifest, write_meta4
 
 DWCA_URL = 'https://static.inaturalist.org/observations/gbif-observations-dwca.zip'
@@ -105,24 +105,22 @@ def dwca_version(dwca_path: Path) -> str:
     return ''.join(match.groups())
 
 
-def load_common_names(taxonomy_path: Path) -> Dict[int, str]:
-    """Each taxon's English common name from iNaturalist's taxonomy archive: the first of its names that is not tied to
-    a place (e.g. "quaking aspen", not Canada's "trembling aspen"), else its first name."""
-    names, general = dict(), set()
+def load_english_names(taxonomy_path: Path) -> Dict[int, List[str]]:
+    """Each taxon's English names from iNaturalist's taxonomy archive, in the order it lists them.
+
+    The archive has no "preferred" column, and its order is not by preference among the names without a place; but
+    the first listed is the name iNaturalist shows for the birds and butterflies checked (American Robin, not the later
+    alias "Robin Redbreast"; Monarch Butterfly, not "Wanderer"), so it is the common name.  Every name is searchable."""
+    names = collections.defaultdict(list)
     with zipfile.ZipFile(taxonomy_path) as zf, zf.open('VernacularNames-english.csv') as fh:
         for row in csv.DictReader(io.TextIOWrapper(fh, encoding='utf-8', newline='')):
             name = row['vernacularName'].strip()
             if not name or not row['id'].isdigit():
                 continue
-            taxon_id = int(row['id'])
-            if taxon_id in general:
-                continue
-            if not row['locality'].strip():
-                names[taxon_id] = name
-                general.add(taxon_id)
-            elif taxon_id not in names:
-                names[taxon_id] = name
-    return names
+            listed = names[int(row['id'])]
+            if name.lower() not in (i.lower() for i in listed):
+                listed.append(name)
+    return dict(names)
 
 
 class Taxa:
@@ -187,8 +185,16 @@ def regions_containing(lat: float, lon: float, regions) -> Iterator[str]:
             yield name
 
 
-def read_observations(dwca_path: Path) -> Iterator[Tuple[float, float, int, bool]]:
-    """(lat, lon, taxon_id, precise) of each observation in the archive which has coordinates."""
+def observation_month(event_date: str) -> int:
+    """The month (1-12) of an observation's `eventDate` (ISO 8601, e.g. 2025-09-04T14:22:00+02:00), else 0."""
+    month = event_date[5:7]
+    if event_date[4:5] == '-' and month.isdigit() and 1 <= int(month) <= 12:
+        return int(month)
+    return 0
+
+
+def read_observations(dwca_path: Path) -> Iterator[Tuple[float, float, int, bool, int]]:
+    """(lat, lon, taxon_id, precise, month) of each observation in the archive which has coordinates."""
     csv.field_size_limit(16 * 1024 * 1024)
     with zipfile.ZipFile(dwca_path) as zf, zf.open('observations.csv') as raw:
         reader = csv.reader(io.TextIOWrapper(raw, encoding='utf-8', newline=''))
@@ -196,6 +202,7 @@ def read_observations(dwca_path: Path) -> Iterator[Tuple[float, float, int, bool
         i_lat, i_lon = index['decimalLatitude'], index['decimalLongitude']
         i_uncertainty, i_taxon, i_withheld = (index['coordinateUncertaintyInMeters'], index['taxonID'],
                                               index['informationWithheld'])
+        i_date = index['eventDate']
         for row in reader:
             if not row[i_lat] or not row[i_lon] or not row[i_taxon]:
                 continue
@@ -205,10 +212,10 @@ def read_observations(dwca_path: Path) -> Iterator[Tuple[float, float, int, bool
             except ValueError:
                 continue
             precise = not row[i_withheld] and uncertainty <= PRECISE_METERS
-            yield lat, lon, taxon_id, precise
+            yield lat, lon, taxon_id, precise, observation_month(row[i_date])
 
 
-def split_by_region(observations: Iterable[Tuple[float, float, int, bool]], taxa: Taxa, regions,
+def split_by_region(observations: Iterable[Tuple[float, float, int, bool, int]], taxa: Taxa, regions,
                     work_dir: Path) -> Dict[str, Path]:
     """Append each observation, as its species, to the work file of each region containing it.
 
@@ -219,7 +226,7 @@ def split_by_region(observations: Iterable[Tuple[float, float, int, bool]], taxa
     start = time.time()
     total = kept = 0
     try:
-        for lat, lon, taxon_id, precise in observations:
+        for lat, lon, taxon_id, precise, month in observations:
             total += 1
             if total % 10_000_000 == 0:
                 print(f'  {total:,} observations, {kept:,} kept, {time.time() - start:.0f}s', flush=True)
@@ -229,7 +236,7 @@ def split_by_region(observations: Iterable[Tuple[float, float, int, bool]], taxa
             line = None
             for name in regions_containing(lat, lon, regions):
                 if line is None:
-                    line = f'{lat}\t{lon}\t{species}\t{1 if precise else 0}\n'
+                    line = f'{lat}\t{lon}\t{species}\t{1 if precise else 0}\t{month}\n'
                     kept += 1
                 files[name].write(line)
                 used.add(name)
@@ -327,24 +334,33 @@ def species_in(region_path: Path) -> set:
 
 
 def build_pack(region_path: Path, region: str, bbox, taxa: Taxa, wikidata: Dict[str, dict], version: str,
-               db_path: Path, common_names: Dict[int, str] = None) -> dict:
+               db_path: Path, english_names: Dict[int, List[str]] = None) -> dict:
     """Write a region's species.db from its work file.  Returns its statistics.
 
-    A species' common name is iNaturalist's (`common_names`), else Wikidata's."""
-    common_names = common_names or dict()
+    A species' common name is the first of iNaturalist's (`english_names`), else Wikidata's; its other names are
+    searchable."""
+    english_names = english_names or dict()
     counts = collections.Counter()
     low, high = set(), set()
     lookup = collections.Counter()
+    # Months: of each species (twelve counts), and of each lookup cell of each species (a bit per month).
+    months = collections.defaultdict(lambda: [0] * 12)
+    lookup_months = collections.Counter()
     bboxes = dict()
     precise_count = 0
     with open(region_path) as fh:
         for line in fh:
-            lat, lon, species, precise = line.rstrip('\n').split('\t')
-            lat, lon, species = float(lat), float(lon), int(species)
+            # Work files written before months were kept have no month.
+            lat, lon, species, precise, month = (line.rstrip('\n').split('\t') + ['0'])[:5]
+            lat, lon, species, month = float(lat), float(lon), int(species), int(month)
             counts[species] += 1
             key = species * KEY_SPAN
             low.add(key + cell_id(lat, lon, LOW_GRID))
-            lookup[key + cell_id(lat, lon, LOOKUP_GRID)] += 1
+            lookup_key = key + cell_id(lat, lon, LOOKUP_GRID)
+            lookup[lookup_key] += 1
+            if month:
+                months[species][month - 1] += 1
+                lookup_months[lookup_key] |= month_bit(month)
             if precise == '1':
                 precise_count += 1
                 high.add(key + cell_id(lat, lon, HIGH_GRID))
@@ -382,13 +398,17 @@ def build_pack(region_path: Path, region: str, bbox, taxa: Taxa, wikidata: Dict[
         for species, count in counts.items():
             wiki = wikidata.get(str(species)) or dict()
             high_blob = encode_cells(high_cells[species]) if species in high_cells else None
-            common_name = common_names.get(species) or wiki.get('common')
-            rows.append((species, taxa.name_of(species), common_name, wiki.get('title'),
+            names = list(english_names.get(species) or [])
+            if wiki.get('common') and wiki['common'].lower() not in (i.lower() for i in names):
+                names.append(wiki['common'])
+            rows.append((species, taxa.name_of(species), names[0] if names else None, wiki.get('title'),
                          taxa.group_of(species), count, *(bboxes.get(species) or (None, None, None, None)),
-                         encode_cells(low_cells[species]), high_blob))
-        db.executemany('INSERT INTO species VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', rows)
-        db.executemany('INSERT INTO cell_species (cell, taxon_id, obs_count) VALUES (?, ?, ?)',
-                       ((key % KEY_SPAN, key // KEY_SPAN, n) for key, n in lookup.items()))
+                         encode_cells(low_cells[species]), high_blob,
+                         encode_months(months[species]) if species in months else None,
+                         '; '.join(names[1:]) or None))
+        db.executemany('INSERT INTO species VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', rows)
+        db.executemany('INSERT INTO cell_species (cell, taxon_id, obs_count, months) VALUES (?, ?, ?, ?)',
+                       ((key % KEY_SPAN, key // KEY_SPAN, n, lookup_months.get(key, 0)) for key, n in lookup.items()))
         db.execute("INSERT INTO species_fts (species_fts) VALUES ('rebuild')")
         db.commit()
         db.execute('VACUUM')
@@ -470,8 +490,8 @@ def main():
         print(f'Reusing the work files of {len(region_paths)} regions')
     else:
         region_paths = split_by_region(read_observations(dwca_path), taxa, regions, region_dir)
-    common_names = load_common_names(taxonomy_path)
-    print(f'{len(common_names):,} English common names')
+    english_names = load_english_names(taxonomy_path)
+    print(f'{len(english_names):,} taxa with English names')
 
     all_species = set()
     for path in region_paths.values():
@@ -483,7 +503,7 @@ def main():
     for region, path in region_paths.items():
         start = time.time()
         db_path = pack_dir / pack_name(region, version)
-        stats = build_pack(path, region, bboxes[region], taxa, wikidata, version, db_path, common_names)
+        stats = build_pack(path, region, bboxes[region], taxa, wikidata, version, db_path, english_names)
         packs[region] = db_path
         print(f'{region}: {stats["species"]:,} species, {stats["observations"]:,} observations, '
               f'{format_size(stats["size"])}, {time.time() - start:.0f}s', flush=True)

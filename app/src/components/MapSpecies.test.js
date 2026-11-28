@@ -1,8 +1,8 @@
 import React from 'react';
-import {screen, waitFor, within} from '@testing-library/react';
+import {act, screen, waitFor, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {renderWithProviders as render} from '../test-utils';
-import {packDate, SpeciesSection} from './MapSpecies';
+import {packDate, REFRESH_MS, SpeciesSection} from './MapSpecies';
 
 jest.mock('../api', () => ({
     ...jest.requireActual('../api'),
@@ -87,4 +87,49 @@ test('a failed fetch is an error, not an empty table', async () => {
     api.fetchSpeciesSubscriptions.mockResolvedValue(undefined);
     render(<SpeciesSection/>);
     expect(await screen.findByText('Could not fetch species subscriptions')).toBeInTheDocument();
+});
+
+test('Unsubscribe is a danger button; Subscribe is not', async () => {
+    render(<SpeciesSection/>);
+    const unsubscribe = within(await rowOf('United States (West)')).getByRole('button', {name: 'Unsubscribe'});
+    const subscribe = within(await rowOf('Alaska')).getByRole('button', {name: 'Subscribe'});
+    expect(unsubscribe.className).toContain('wrolpi-button-danger');
+    // The danger role's red is not replaced by a color.
+    expect(unsubscribe.getAttribute('style') || '').not.toContain('violet');
+    expect(subscribe.className).not.toContain('wrolpi-button-danger');
+});
+
+test('asked again while a subscribed region has no pack yet', async () => {
+    jest.useFakeTimers();
+    try {
+        api.fetchSpeciesSubscriptions.mockResolvedValue({
+            catalog: CATALOG, subscriptions: [{region: 'us-alaska'}], files: [],
+        });
+        render(<SpeciesSection/>);
+        await rowOf('Alaska');
+        const calls = api.fetchSpeciesSubscriptions.mock.calls.length;
+        await act(async () => jest.advanceTimersByTime(REFRESH_MS));
+        expect(api.fetchSpeciesSubscriptions.mock.calls.length).toBe(calls + 1);
+
+        // Once the pack is here, it stops.
+        api.fetchSpeciesSubscriptions.mockResolvedValue({
+            catalog: CATALOG, subscriptions: [{region: 'us-alaska'}],
+            files: [{name: 'inat-us-alaska-20261123.species.db', region: 'us-alaska', version: '20261123', size: 1}],
+        });
+        await act(async () => jest.advanceTimersByTime(REFRESH_MS));
+        const settled = api.fetchSpeciesSubscriptions.mock.calls.length;
+        await act(async () => jest.advanceTimersByTime(REFRESH_MS * 3));
+        expect(api.fetchSpeciesSubscriptions.mock.calls.length).toBe(settled);
+    } finally {
+        jest.useRealTimers();
+    }
+});
+
+test('a refused delete still refreshes the table', async () => {
+    api.deleteSpeciesFiles.mockRejectedValue(new Error('WROL Mode is enabled'));
+    render(<SpeciesSection/>);
+    await userEvent.click(within(await rowOf('United States (West)')).getByText('Delete'));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', {name: 'Delete'}));
+    await waitFor(() => expect(api.deleteSpeciesFiles).toHaveBeenCalled());
+    await waitFor(() => expect(api.fetchSpeciesSubscriptions).toHaveBeenCalledTimes(2));
 });

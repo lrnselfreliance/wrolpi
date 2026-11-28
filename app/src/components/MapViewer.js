@@ -55,7 +55,7 @@ import {
 import {addMissingOverlayIcon, loadOverlayStyles, OVERLAY_ICONS_SPRITE_ID} from "./mapOverlayStyle";
 import MapQuadPicker, {QUAD_LAYER_PREFIX} from "./MapQuadPicker";
 import FalloutPanel, {targetsUnsaved, WeaponPicker, withSavedTargets, withWeapon} from "./FalloutPanel";
-import MapSpeciesPanel from "./MapSpeciesPanel";
+import MapSpeciesPanel, {RANGE_LAYERS, SPECIES_LAYER_PREFIX} from "./MapSpeciesPanel";
 import {DEFAULT_WEAPON} from "../map-shared/fallout/targets.js";
 import {contourInterval, contourThresholds, DEFAULT_TERRAIN_MAX_ZOOM, terrainMaxZoom} from "../map-shared/terrain.js";
 import {quadAt} from "./mapQuads";
@@ -101,6 +101,8 @@ maplibregl.addProtocol("pmtiles", protocol.tile);
 
 // Planet overview blob — provides global basemap at zoom 0-6.
 const MAP_OVERVIEW_URL = "/blobs/map-overview.pmtiles";
+// Layers the app draws over the map (a quadrangle being chosen, a species' range), which an exported map leaves out.
+const APP_LAYER_PREFIXES = [QUAD_LAYER_PREFIX, SPECIES_LAYER_PREFIX];
 
 // Layers to skip from non-primary sources (they would paint over the primary source's content).
 const SKIP_SECONDARY = new Set(["background", "earth"]);
@@ -1013,6 +1015,9 @@ export default function MapViewer() {
                     layers.length ? map.queryRenderedFeatures(point, {layers}) : [];
                 map.on("click", (e) => {
                     if (destroyed || pickingQuadRef.current || placingTargetRef.current) return;
+                    // A species' range dot has its own popup (the Species panel's).
+                    const speciesLayers = Object.values(RANGE_LAYERS).filter(id => map.getLayer(id));
+                    if (featuresAt(e.point, speciesLayers).length) return;
                     const html = overlayPopupHtml(featuresAt(e.point, overlayLayerIds()))
                         || poiPopupHtml(featuresAt(e.point, poiLayerIds()), e.lngLat);
                     if (!html) return;
@@ -1230,8 +1235,10 @@ export default function MapViewer() {
             // A map file which is of somewhere else is not drawn.
             const outside = await sourcesOutside(
                 style, [quad.west, quad.south, quad.east, quad.north], readTileBounds);
+            // The quadrangle's outline and a species' range are of the app: they are not exported.
+            const appLayer = id => APP_LAYER_PREFIXES.some(prefix => id.startsWith(prefix));
             const groups = exportGroups(
-                style.layers.filter(layer => !layer.id.startsWith(QUAD_LAYER_PREFIX) && !outside.has(layer.source)),
+                style.layers.filter(layer => !appLayer(layer.id) && !outside.has(layer.source)),
                 {layerGroups: LAYER_GROUPS, overlayLabels});
             if (!groups.length) throw new Error("No layer of the map is turned on");
             // How sharp the map may be depends on how many images it is, which is not known until
@@ -1245,7 +1252,7 @@ export default function MapViewer() {
                 style,
                 frameFor,
                 groups,
-                ignoredPrefixes: [QUAD_LAYER_PREFIX],
+                ignoredPrefixes: APP_LAYER_PREFIXES,
                 readTile: readVectorTile,
                 setup: exportMap => exportMap.on("styleimagemissing", e => addMissingOverlayIcon(exportMap, e.id)),
                 // Stopped between two layers, as soon as the person exporting asks.

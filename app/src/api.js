@@ -1739,6 +1739,22 @@ export async function speciesUnsubscribe(region) {
     }
 }
 
+// GET a species endpoint: its JSON, or undefined when it failed (a response that was not OK, or no response at
+// all), after an error was shown.
+async function getSpeciesJson(url, failure) {
+    try {
+        const response = await apiGet(url);
+        if (response.ok) {
+            return await response.json();
+        }
+        const message = await getErrorMessage(response, failure);
+        toast({type: 'error', title: 'Species Error', description: message, time: 5000});
+    } catch (e) {
+        console.error(e);
+        toast({type: 'error', title: 'Species Error', description: failure, time: 5000});
+    }
+}
+
 // Search the downloaded species: {q, lat, lon, radius_km, group, limit} (any may be omitted).
 // Returns {species, packs, groups}, or undefined (an error was shown).
 export async function searchSpecies(params) {
@@ -1746,39 +1762,35 @@ export async function searchSpecies(params) {
     Object.entries(params).forEach(([key, value]) => {
         if (value !== null && value !== undefined && value !== '') query.set(key, value);
     });
-    const response = await apiGet(`${API_URI}/map/species?${query}`);
-    if (response.ok) {
-        return await response.json();
-    }
-    const message = await getErrorMessage(response, 'Could not search species');
-    toast({type: 'error', title: 'Species Error', description: message, time: 5000});
+    return await getSpeciesJson(`${API_URI}/map/species?${query}`, 'Could not search species');
 }
 
 // A species' details and its Wikipedia article: {taxon_id, name, ..., wikipedia}, or undefined.
 export async function getSpecies(taxonId) {
-    const response = await apiGet(`${API_URI}/map/species/${encodeURIComponent(taxonId)}`);
-    if (response.ok) {
-        return await response.json();
-    }
-    const message = await getErrorMessage(response, 'Could not get the species');
-    toast({type: 'error', title: 'Species Error', description: message, time: 5000});
+    return await getSpeciesJson(`${API_URI}/map/species/${encodeURIComponent(taxonId)}`,
+        'Could not get the species');
+}
+
+// What was seen in the ~11 km square of a point: {bbox, species_count, species: [{..., here_count, here_months}]}.
+export async function getSpeciesHere(lat, lon, limit) {
+    const query = new URLSearchParams({lat, lon});
+    if (limit) query.set('limit', limit);
+    return await getSpeciesJson(`${API_URI}/map/species/here?${query}`, 'Could not get the species seen here');
 }
 
 // A species' range dots as GeoJSON: grid 'low' (0.1°, every observation) or 'high' (0.02°, precise).
 export async function getSpeciesRange(taxonId, grid) {
-    const response = await apiGet(`${API_URI}/map/species/${encodeURIComponent(taxonId)}/range?grid=${grid}`);
-    if (response.ok) {
-        return await response.json();
-    }
-    const message = await getErrorMessage(response, "Could not get the species' range");
-    toast({type: 'error', title: 'Species Error', description: message, time: 5000});
+    return await getSpeciesJson(`${API_URI}/map/species/${encodeURIComponent(taxonId)}/range?grid=${grid}`,
+        "Could not get the species' range");
 }
 
+// Throws (after showing why) when the pack was not deleted, so the button that asked shows it failed.
 export async function deleteSpeciesFiles(region) {
     const response = await apiDelete(`${API_URI}/map/species/files/${encodeURIComponent(region)}`);
     if (!response.ok) {
         const message = await getErrorMessage(response, 'Could not delete species pack');
         toast({type: 'error', title: 'Species Error', description: message, time: 5000});
+        throw new Error(message);
     }
 }
 

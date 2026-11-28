@@ -7,6 +7,9 @@ import {SortableTable} from "./SortableTable";
 // The Manage tab's section for the iNaturalist species packs: one per map region, built monthly from
 // iNaturalist's research-grade observations.  A subscription downloads a region's pack and keeps it up to date.
 
+// How often (ms) the table is asked again while a subscribed region has no pack yet.
+export const REFRESH_MS = 10000;
+
 // A pack's version is the date of iNaturalist's export: 20261123 -> 2026-11-23.
 export const packDate = (version) => version && version.length === 8
     ? `${version.slice(0, 4)}-${version.slice(4, 6)}-${version.slice(6)}`
@@ -24,9 +27,13 @@ function SpeciesRow({item, subscribed, file, fetchData}) {
         await fetchData();
     };
 
+    // A refused delete throws, so the button shows it failed; the table is refreshed either way.
     const handleDelete = async () => {
-        await deleteSpeciesFiles(region);
-        await fetchData();
+        try {
+            await deleteSpeciesFiles(region);
+        } finally {
+            await fetchData();
+        }
     };
 
     return <Table.Row>
@@ -37,10 +44,10 @@ function SpeciesRow({item, subscribed, file, fetchData}) {
         <Table.Cell>
             <Group gap='xs' wrap='nowrap'>
                 {/* The same button as a map region's subscription. */}
+                {/* A `color` would replace the danger role's red, so only Subscribe has one. */}
                 <Button
                     size='xs'
-                    color={subscribed ? undefined : 'violet'}
-                    role={subscribed ? 'danger' : undefined}
+                    {...(subscribed ? {role: 'danger'} : {color: 'violet'})}
                     onClick={toggleSubscription}
                 >
                     {subscribed ? 'Unsubscribe' : 'Subscribe'}
@@ -81,6 +88,15 @@ export function SpeciesSection() {
     useEffect(() => {
         fetchData();
     }, []);
+
+    // A subscribed region's pack arrives later (see Downloads): asked again until every one is here.
+    const waiting = !!data && (data.subscriptions || []).some(
+        (subscription) => !(data.files || []).some((file) => file.region === subscription.region));
+    useEffect(() => {
+        if (!waiting) return;
+        const timer = setInterval(fetchData, REFRESH_MS);
+        return () => clearInterval(timer);
+    }, [waiting]);
 
     const headers = [
         {key: 'name', text: 'Region', sortBy: i => i.name.toLowerCase()},

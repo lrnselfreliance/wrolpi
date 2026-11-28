@@ -3,9 +3,12 @@
 A pack is one SQLite file per map region, `inat-<region>-<version>.species.db`:
 
   meta          key/value: version, region, bbox, source, license, attribution, grids
-  species       one row per species; `range_low`/`range_high` are its range dots, see `encode_cells`
-  cell_species  (lookup grid cell, taxon) -> observation count; answers "what lives near this point"
-  species_fts   full text search of species names
+  species       one row per species; `range_low`/`range_high` are its range dots, see `encode_cells`; `months` is
+                how many observations were made in each month, see `encode_months`; `other_names` its other English
+                names ("; " between them)
+  cell_species  (lookup grid cell, taxon) -> observation count and the months it was seen in (a bit per month);
+                answers "what lives near this point"
+  species_fts   full text search of species names, common names and other names
 
 A species' range is drawn as dots, one per grid cell it was observed in.  Cells are numbered row by row from the
 south-west corner of the world: `row * columns + column`.
@@ -16,7 +19,8 @@ from typing import Iterable, List, Optional, Tuple
 import zlib
 
 __all__ = ['GROUPS', 'GROUP_NAMES', 'LOW_GRID', 'HIGH_GRID', 'LOOKUP_GRID', 'SPECIES_DB_SUFFIX', 'SCHEMA',
-           'cell_id', 'cell_center', 'encode_cells', 'decode_cells', 'pack_name', 'parse_pack_name']
+           'cell_id', 'cell_center', 'encode_cells', 'decode_cells', 'pack_name', 'parse_pack_name',
+           'month_bit', 'mask_months', 'encode_months', 'decode_months']
 
 SPECIES_DB_SUFFIX = '.species.db'
 # A region is lowercase words joined by hyphens; a version is the export's date.
@@ -56,15 +60,19 @@ CREATE TABLE species (
     obs_count INTEGER NOT NULL,
     min_lat REAL, min_lon REAL, max_lat REAL, max_lon REAL,
     range_low BLOB,
-    range_high BLOB
+    range_high BLOB,
+    months TEXT,
+    other_names TEXT
 );
 CREATE TABLE cell_species (
     cell INTEGER NOT NULL,
     taxon_id INTEGER NOT NULL,
     obs_count INTEGER NOT NULL,
+    months INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (cell, taxon_id)
 ) WITHOUT ROWID;
-CREATE VIRTUAL TABLE species_fts USING fts5(name, common_name, content='species', content_rowid='taxon_id');
+CREATE VIRTUAL TABLE species_fts USING fts5(name, common_name, other_names, content='species',
+                                             content_rowid='taxon_id');
 '''
 
 
@@ -128,3 +136,30 @@ def decode_cells(blob: bytes) -> List[int]:
         cells.append(last)
         shift = value = 0
     return cells
+
+
+# Months are 1 (January) to 12; 0 is an observation without a date.  Packs built before months were kept have no
+# `months` columns.
+
+
+def month_bit(month: int) -> int:
+    """The bit of a month in a mask of months (January is bit 0); 0 for no month."""
+    return 1 << (month - 1) if 1 <= month <= 12 else 0
+
+
+def mask_months(mask: int) -> List[int]:
+    """The months (1-12) in a mask of months."""
+    return [month for month in range(1, 13) if mask & month_bit(month)]
+
+
+def encode_months(counts: List[int]) -> Optional[str]:
+    """Twelve monthly counts (January first) as text, or None when every one is 0."""
+    return ','.join(str(i) for i in counts) if any(counts) else None
+
+
+def decode_months(text: Optional[str]) -> List[int]:
+    """The twelve monthly counts of `encode_months`; all 0 for none."""
+    if not text:
+        return [0] * 12
+    counts = [int(i) for i in text.split(',')]
+    return counts if len(counts) == 12 else [0] * 12

@@ -8,7 +8,7 @@ from unittest import mock
 
 import pytest
 
-from modules.map.species import HIGH_GRID, LOW_GRID, LOOKUP_GRID, cell_id, decode_cells
+from modules.map.species import HIGH_GRID, LOW_GRID, LOOKUP_GRID, cell_id, decode_cells, decode_months, mask_months
 from wrolpi.scripts import build_inat_regions as build
 
 # A tiny taxonomy: (taxon_id, ancestry, rank, name).
@@ -30,24 +30,24 @@ BEND = (44.06, -121.31)
 PRINEVILLE = (44.30, -120.83)
 BOUNDARY = (39.74, -104.0)  # On the edge of us-west and us-central: in both.
 
-# (lat, lon, taxon_id, uncertainty, withheld)
+# (lat, lon, taxon_id, uncertainty, withheld, eventDate)
 OBSERVATIONS = [
-    (*BEND, 12727, '10', ''),
-    (*BEND, 12727, '', ''),
-    (*PRINEVILLE, 999001, '', ''),  # A subspecies: counted as its species.
-    (*BOUNDARY, 12727, '', ''),
-    (*BEND, 54001, '', 'Coordinate uncertainty increased to 26807m at the request of the observer'),
-    (*PRINEVILLE, 54001, '30000', ''),  # Imprecise.
-    (*BEND, 54000, '', ''),  # Genus only: skipped.
-    (*BEND, 424242, '', ''),  # Unknown taxon: skipped.
-    ('', '', 12727, '', 'Coordinates hidden at the request of the observer'),  # No coordinates: skipped.
-    (-50.0, -30.0, 88, '', ''),  # In no region: skipped.
-    (*BEND, 88, '', ''),
-    (*BEND, 6000, '', ''),
+    (*BEND, 12727, '10', '', '2026-05-01T08:00:00-07:00'),
+    (*BEND, 12727, '', '', '2026-05-20'),
+    (*PRINEVILLE, 999001, '', '', '2025-06-10T09:30:00Z'),  # A subspecies: counted as its species.
+    (*BOUNDARY, 12727, '', '', '2026-07-04'),
+    (*BEND, 54001, '', 'Coordinate uncertainty increased to 26807m at the request of the observer', '2024-10-01'),
+    (*PRINEVILLE, 54001, '30000', '', ''),  # Imprecise, and no date.
+    (*BEND, 54000, '', '', '2026-01-01'),  # Genus only: skipped.
+    (*BEND, 424242, '', '', '2026-01-01'),  # Unknown taxon: skipped.
+    ('', '', 12727, '', 'Coordinates hidden at the request of the observer', '2026-01-01'),  # No coordinates: skipped.
+    (-50.0, -30.0, 88, '', '', '2026-01-01'),  # In no region: skipped.
+    (*BEND, 88, '', '', '2026-06-15'),
+    (*BEND, 6000, '', '', 'spring 2026'),  # Not a date.
 ]
 
 COLUMNS = ['id', 'informationWithheld', 'decimalLatitude', 'decimalLongitude', 'coordinateUncertaintyInMeters',
-           'taxonID', 'scientificName']
+           'taxonID', 'scientificName', 'eventDate']
 
 US_REGIONS = [
     {'region': 'us-west', 'bbox': '-125.0,24.4,-104.0,49.4'},
@@ -56,12 +56,14 @@ US_REGIONS = [
     {'region': 'terrain-z0-8', 'bbox': None},
 ]
 
-# iNaturalist's English names: (taxon_id, name, locality).  The first name not tied to a place wins.
+# iNaturalist's English names: (taxon_id, name, locality), in the archive's order.  As in the real archive, the name
+# iNaturalist shows is listed first and is tied to a place; aliases without a place come after it.  The first wins.
 VERNACULAR = [
-    (12727, 'Robin', 'United Kingdom'),
-    (12727, 'American Robin', ''),
+    (12727, 'American Robin', 'United States'),
     (12727, 'Robin Redbreast', ''),
-    (54001, 'bigleaf maple', 'Oregon, US'),  # Only a local name: still used.
+    (12727, 'robin redbreast', ''),  # The same name again.
+    (12727, 'Migratory Thrush', ''),
+    (54001, 'bigleaf maple', 'Oregon, US'),
     (54001, '', ''),
     (999001, 'Eastern American Robin', ''),
 ]
@@ -110,8 +112,8 @@ def dwca_path(test_directory):
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     writer.writerow(COLUMNS)
-    for i, (lat, lon, taxon_id, uncertainty, withheld) in enumerate(OBSERVATIONS):
-        writer.writerow([i, withheld, lat, lon, uncertainty, taxon_id, 'name, with a comma'])
+    for i, (lat, lon, taxon_id, uncertainty, withheld, event_date) in enumerate(OBSERVATIONS):
+        writer.writerow([i, withheld, lat, lon, uncertainty, taxon_id, 'name, with a comma', event_date])
     with zipfile.ZipFile(path, 'w') as zf:
         zf.writestr('eml.xml', '<eml><dataset><pubDate>\n  2026-11-23\n</pubDate></dataset></eml>')
         zf.writestr('observations.csv', buffer.getvalue())
@@ -126,10 +128,28 @@ def test_read_observations(dwca_path):
     observations = list(build.read_observations(dwca_path))
     # Only the observation without coordinates is dropped here.
     assert len(observations) == len(OBSERVATIONS) - 1
-    precise = {(lat, lon, taxon_id): p for lat, lon, taxon_id, p in observations}
+    precise = {(lat, lon, taxon_id): p for lat, lon, taxon_id, p, _ in observations}
     assert precise[(*BEND, 12727)] is True
     assert precise[(*BEND, 54001)] is False, 'withheld'
     assert precise[(*PRINEVILLE, 54001)] is False, 'uncertainty over 5 km'
+    months = {(lat, lon, taxon_id): month for lat, lon, taxon_id, _, month in observations}
+    assert months[(*PRINEVILLE, 999001)] == 6
+    assert months[(*PRINEVILLE, 54001)] == 0, 'no date'
+    assert months[(*BEND, 6000)] == 0, 'not a date'
+
+
+@pytest.mark.parametrize('event_date,month', [
+    ('2025-09-04T14:22:00+02:00', 9),
+    ('2025-12-31', 12),
+    ('2025-01', 1),
+    ('2025', 0),
+    ('2025-13-01', 0),
+    ('2025-00-01', 0),
+    ('', 0),
+    ('spring 2026', 0),
+])
+def test_observation_month(event_date, month):
+    assert build.observation_month(event_date) == month
 
 
 def test_taxa(taxa):
@@ -161,8 +181,8 @@ def test_split_by_region(test_directory, dwca_path, taxa):
     central = [line.split('\t') for line in paths['us-central'].read_text().splitlines()]
     # Bend robin x2, Prineville subspecies, boundary robin, 2 maples, ladybug, other.
     assert len(west) == 8
-    assert central == [['39.74', '-104.0', '12727', '1']], 'the boundary is in both regions'
-    assert ['44.3', '-120.83', '12727', '1'] in west, 'the subspecies became its species'
+    assert central == [['39.74', '-104.0', '12727', '1', '7']], 'the boundary is in both regions'
+    assert ['44.3', '-120.83', '12727', '1', '6'] in west, 'the subspecies became its species'
     assert build.species_in(paths['us-west']) == {12727, 54001, 88, 6000}
 
 
@@ -175,22 +195,35 @@ def west_pack(test_directory, dwca_path, taxa):
     return db_path, stats
 
 
-def test_load_common_names(taxonomy_path):
-    assert build.load_common_names(taxonomy_path) == {
-        12727: 'American Robin', 54001: 'bigleaf maple', 999001: 'Eastern American Robin'}
+def test_load_english_names(taxonomy_path):
+    assert build.load_english_names(taxonomy_path) == {
+        12727: ['American Robin', 'Robin Redbreast', 'Migratory Thrush'],
+        54001: ['bigleaf maple'],
+        999001: ['Eastern American Robin'],
+    }
 
 
 def test_build_pack_common_names(test_directory, dwca_path, taxa, taxonomy_path):
-    """iNaturalist's common name is used before Wikidata's."""
+    """iNaturalist's first name is the common name, before Wikidata's; every other name is searchable."""
     regions = build.bbox_regions(US_REGIONS)
     paths = build.split_by_region(build.read_observations(dwca_path), taxa, regions, test_directory)
     db_path = test_directory / build.pack_name('us-west', '20261123')
     wikidata = {**WIKIDATA, '88': {'title': 'Coccinella_septempunctata', 'common': 'seven-spot ladybird'}}
     build.build_pack(paths['us-west'], 'us-west', regions[0][1], taxa, wikidata, '20261123', db_path,
-                     build.load_common_names(taxonomy_path))
+                     build.load_english_names(taxonomy_path))
     with sqlite3.connect(db_path) as db:
-        names = dict(db.execute('SELECT taxon_id, common_name FROM species'))
-    assert names == {12727: 'American Robin', 54001: 'bigleaf maple', 88: 'seven-spot ladybird', 6000: None}
+        names = {taxon: (common, other) for taxon, common, other in
+                 db.execute('SELECT taxon_id, common_name, other_names FROM species')}
+        match = 'SELECT rowid FROM species_fts WHERE species_fts MATCH ?'
+        assert db.execute(match, ('"redbreast"*',)).fetchall() == [(12727,)], 'an alias finds its species'
+        assert db.execute(match, ('"american"* "robin"*',)).fetchall() == [(12727,)]
+    assert names == {
+        # Wikidata's name ("American robin") is the same name; it is not repeated.
+        12727: ('American Robin', 'Robin Redbreast; Migratory Thrush'),
+        54001: ('bigleaf maple', None),
+        88: ('seven-spot ladybird', None),
+        6000: (None, None),
+    }
 
 
 def test_build_pack(west_pack):
@@ -231,6 +264,14 @@ def test_build_pack(west_pack):
     bend = cell_id(*BEND, LOOKUP_GRID)
     assert dict(db.execute('SELECT taxon_id, obs_count FROM cell_species WHERE cell = ?', (bend,))) == {
         12727: 2, 54001: 1, 88: 1, 6000: 1}
+
+    # Months: how many each month of the year, and the months seen in each lookup cell.
+    months = dict(db.execute('SELECT taxon_id, months FROM species'))
+    assert decode_months(months[12727]) == [0, 0, 0, 0, 2, 1, 1, 0, 0, 0, 0, 0], 'May, May, June (Prineville), July'
+    assert decode_months(months[54001]) == [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0], 'the undated maple is not a month'
+    assert months[6000] is None, 'never dated'
+    in_bend = dict(db.execute('SELECT taxon_id, months FROM cell_species WHERE cell = ?', (bend,)))
+    assert {taxon: mask_months(mask) for taxon, mask in in_bend.items()} == {12727: [5], 54001: [10], 88: [6], 6000: []}
 
     # Names are searchable.
     match = 'SELECT rowid FROM species_fts WHERE species_fts MATCH ?'

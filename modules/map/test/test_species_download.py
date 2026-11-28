@@ -342,3 +342,14 @@ async def test_species_api(async_client, test_session, test_directory):
     request, response = await async_client.get('/api/map/species/subscribe')
     assert response.json['subscriptions'] == []
     assert response.json['files'] == []
+
+
+def test_pack_already_done_removes_old_versions(test_session, test_directory):
+    """A download that stopped before deleting the older versions is finished on the next run."""
+    old = make_pack('us-west', '20261023', b'old')
+    make_pack('us-west', '20261123', b'new')
+    download = Download(url=f'{CDN}/20261123/inat-us-west-20261123.species.db', downloader='species_pack',
+                        settings={'region': 'us-west', 'version': '20261123', 'sha256': SHA256})
+    prepared = species_pack_downloader.prepare_download(test_session, download)
+    assert prepared.already_done is True
+    assert not old.exists()

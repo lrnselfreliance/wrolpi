@@ -1,16 +1,55 @@
 import React from 'react';
-import {act, screen, waitFor} from '@testing-library/react';
+import {act, screen, waitFor, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {renderWithProviders as render} from '../test-utils';
 import MapSpeciesPanel, {
-    HIGH_ZOOM, RANGE_LAYERS, RANGE_SOURCES, rangeBounds, rangeLayers, WikipediaLink,
+    HIGH_ZOOM, MonthsBar, MonthsSeen, RANGE_LAYERS, RANGE_SOURCES, rangeBounds, rangeLayers, SPECIES_LAYER_PREFIX,
+    SpeciesHerePopup, WikipediaLink,
 } from './MapSpeciesPanel';
+import {exportStyle} from './mapExport';
+
+// The popups opened: their content, where they are, and whether they were closed.
+const popups = [];
+jest.mock('maplibre-gl', () => ({
+    __esModule: true,
+    default: {
+        Popup: class {
+            constructor() {
+                this.removed = false;
+                popups.push(this);
+            }
+
+            setLngLat(lngLat) {
+                this.lngLat = lngLat;
+                return this;
+            }
+
+            setDOMContent(node) {
+                this.node = node;
+                return this;
+            }
+
+            addTo() {
+                return this;
+            }
+
+            on() {
+                return this;
+            }
+
+            remove() {
+                this.removed = true;
+            }
+        },
+    },
+}));
 
 jest.mock('../api', () => ({
     ...jest.requireActual('../api'),
     searchSpecies: jest.fn(),
     getSpecies: jest.fn(),
     getSpeciesRange: jest.fn(),
+    getSpeciesHere: jest.fn(),
 }));
 
 const api = require('../api');
@@ -34,12 +73,16 @@ function fakeMap() {
     return {
         sources, layers, handlers,
         getCenter: () => ({lat: 44.06, lng: -121.31, wrap: () => ({lng: -121.31})}),
-        on: jest.fn((event, fn) => {
-            (handlers[event] = handlers[event] || []).push(fn);
+        // A handler of one layer's events is kept as "event:layer".
+        on: jest.fn((event, layer, fn) => {
+            const key = fn ? `${event}:${layer}` : event;
+            (handlers[key] = handlers[key] || []).push(fn || layer);
         }),
-        off: jest.fn((event, fn) => {
-            handlers[event] = (handlers[event] || []).filter((i) => i !== fn);
+        off: jest.fn((event, layer, fn) => {
+            const key = fn ? `${event}:${layer}` : event;
+            handlers[key] = (handlers[key] || []).filter((i) => i !== (fn || layer));
         }),
+        getCanvas: () => ({style: {}}),
         addSource: jest.fn((id, source) => {
             sources[id] = source;
         }),
@@ -51,14 +94,24 @@ function fakeMap() {
         removeSource: jest.fn((id) => delete sources[id]),
         removeLayer: jest.fn((id) => delete layers[id]),
         fitBounds: jest.fn(),
-        fire: (event) => (handlers[event] || []).forEach((fn) => fn()),
+        fire: (event, arg) => (handlers[event] || []).forEach((fn) => fn(arg)),
     };
 }
 
+const HERE = {
+    bbox: [-121.4, 44.0, -121.3, 44.1], species_count: 12,
+    species: [
+        {...DEER, here_count: 40, here_months: [6, 7, 8]},
+        {...ASPEN, here_count: 25, here_months: [5, 9, 10]},
+    ],
+};
+
 beforeEach(() => {
     jest.clearAllMocks();
+    popups.length = 0;
+    api.getSpeciesHere.mockResolvedValue(HERE);
     api.searchSpecies.mockResolvedValue({species: [ASPEN, DEER], packs: 1, groups: GROUPS});
-    api.getSpecies.mockResolvedValue({...ASPEN, wikipedia: {zim_id: 3, path: 'Populus_tremuloides',
+    api.getSpecies.mockResolvedValue({...ASPEN, other_names: 'trembling aspen; popple', wikipedia: {zim_id: 3, path: 'Populus_tremuloides',
             title: 'Populus tremuloides', url: '/api/zim/3/entry/Populus_tremuloides'}});
     api.getSpeciesRange.mockImplementation(async (id, grid) => dots(grid === 'low' ? 3 : 5));
 });
@@ -93,9 +146,49 @@ describe('rangeBounds', () => {
         expect(bounds[0][0]).toBeGreaterThan(-122.3);
     });
 
+    test('from 20 dots, at least one is dropped on each side', () => {
+        // 29 dots in a row, and one planted 5° east: 30 dots, of which 2% is less than one.
+        const row = Array.from({length: 29}, (_, i) => [-120 + i * 0.1, 37]);
+        const [[west], [east]] = rangeBounds(at([...row, [-110, 37]]));
+        expect(east).toBeLessThan(-110);
+        expect(west).toBeGreaterThan(-120);
+    });
+
+    test('across the antimeridian: the short way, with its east past 180', () => {
+        const fiji = [[178.5, -18], [179.5, -17], [-179.5, -16], [-178.5, -17]];
+        expect(rangeBounds(at(fiji))).toEqual([[178.5, -18], [181.5, -16]]);
+    });
+
     test('no dots: none', () => {
         expect(rangeBounds([])).toBeNull();
         expect(rangeBounds(undefined)).toBeNull();
+    });
+});
+
+describe('months', () => {
+    test('a bar per month, or nothing without any', () => {
+        const {rerender} = render(<MonthsBar counts={[0, 0, 3, 10, 0, 0, 0, 0, 0, 0, 1, 0]}/>);
+        expect(screen.getByRole('img', {name: 'Seen by month'})).toBeInTheDocument();
+        expect(screen.getByTitle('April: 10')).toBeInTheDocument();
+        rerender(<MonthsBar counts={Array(12).fill(0)}/>);
+        expect(screen.queryByRole('img', {name: 'Seen by month'})).not.toBeInTheDocument();
+    });
+
+    test('the months seen, named', () => {
+        render(<MonthsSeen months={[5, 10]}/>);
+        expect(screen.getByLabelText('Seen in May, October')).toBeInTheDocument();
+    });
+});
+
+describe('SpeciesHerePopup', () => {
+    test("the species' count in the square, and the others seen there", async () => {
+        const onSelect = jest.fn();
+        render(<SpeciesHerePopup species={ASPEN} here={HERE} onSelect={onSelect}/>);
+        expect(screen.getByText('Seen 25 times in this square (about 11 km).')).toBeInTheDocument();
+        expect(screen.getByLabelText('Seen in May, September, October')).toBeInTheDocument();
+        expect(screen.getByText('and 10 more species')).toBeInTheDocument();
+        await userEvent.click(screen.getByRole('button', {name: /Mule Deer/}));
+        expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({taxon_id: DEER.taxon_id}));
     });
 });
 
@@ -162,6 +255,7 @@ describe('MapSpeciesPanel', () => {
 
         expect(await screen.findByText(/3 places on the map/)).toBeInTheDocument();
         expect(screen.getByRole('link', {name: 'Read in Wikipedia'})).toBeInTheDocument();
+        expect(screen.getByText('Also called trembling aspen, popple.')).toBeInTheDocument();
         expect(Object.keys(map.layers).sort()).toEqual([RANGE_LAYERS.high, RANGE_LAYERS.low].sort());
         expect(map.sources[RANGE_SOURCES.low].data.features).toHaveLength(3);
         expect(map.sources[RANGE_SOURCES.high].data.features).toHaveLength(5);
@@ -190,4 +284,93 @@ describe('MapSpeciesPanel', () => {
         unmount();
         expect(Object.keys(map.layers)).toHaveLength(0);
     });
+});
+
+describe('when requests fail', () => {
+    test('a failed search keeps the last list and says so', async () => {
+        const map = fakeMap();
+        render(<MapSpeciesPanel map={map}/>);
+        await screen.findByText('quaking aspen');
+        api.searchSpecies.mockResolvedValue(undefined);
+        act(() => map.fire('moveend'));
+        expect(await screen.findByRole('alert')).toHaveTextContent('Could not search the species. This is the last list');
+        expect(screen.getByText('quaking aspen')).toBeInTheDocument();
+        expect(screen.queryByText(/No species have been seen here/)).not.toBeInTheDocument();
+    });
+
+    test('a failed first search can be tried again', async () => {
+        api.searchSpecies.mockResolvedValue(undefined);
+        render(<MapSpeciesPanel map={fakeMap()}/>);
+        expect(await screen.findByRole('alert')).toHaveTextContent('Could not search the species.');
+        expect(screen.queryByText('Searching…')).not.toBeInTheDocument();
+        api.searchSpecies.mockResolvedValue({species: [ASPEN], packs: 1, groups: GROUPS});
+        await userEvent.type(screen.getByLabelText('Search species'), 'a');
+        expect(await screen.findByText('quaking aspen')).toBeInTheDocument();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    test('failed details: no Wikipedia suggestion, and the range is still drawn', async () => {
+        api.getSpecies.mockResolvedValue(undefined);
+        const map = fakeMap();
+        render(<MapSpeciesPanel map={map}/>);
+        await userEvent.click(await screen.findByRole('button', {name: 'quaking aspen'}));
+        expect(await screen.findByText(/3 places on the map/)).toBeInTheDocument();
+        expect(screen.queryByText('Download Wikipedia')).not.toBeInTheDocument();
+        expect(Object.keys(map.layers)).toHaveLength(2);
+    });
+
+    test('Zoom to range waits for the dots', async () => {
+        // Both grids are asked for; neither answers until the test says.
+        const answers = [];
+        api.getSpeciesRange.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+        render(<MapSpeciesPanel map={fakeMap()}/>);
+        await userEvent.click(await screen.findByRole('button', {name: 'quaking aspen'}));
+        expect(screen.getByRole('button', {name: 'Zoom to range'})).toBeDisabled();
+        await act(async () => answers.forEach((resolve) => resolve(dots(3))));
+        await waitFor(() => expect(screen.getByRole('button', {name: 'Zoom to range'})).toBeEnabled());
+    });
+});
+
+describe('clicking a dot', () => {
+    test("opens a popup of what was seen in its square; choosing one shows that species", async () => {
+        const map = fakeMap();
+        render(<MapSpeciesPanel map={map}/>);
+        await userEvent.click(await screen.findByRole('button', {name: 'quaking aspen'}));
+        await screen.findByText(/3 places on the map/);
+
+        const dot = {features: [{geometry: {coordinates: [-121.35, 44.05]}}]};
+        await act(async () => map.fire(`click:${RANGE_LAYERS.low}`, dot));
+        expect(api.getSpeciesHere).toHaveBeenCalledWith(44.05, -121.35, 9);
+        expect(popups).toHaveLength(1);
+        expect(popups[0].lngLat).toEqual([-121.35, 44.05]);
+        const popup = within(popups[0].node);
+        // The stand-in Popup never puts its content in the page, so it is read where it was rendered.
+        await waitFor(() => expect(popups[0].node.textContent).toContain('Seen 25 times in this square (about 11 km).'));
+
+        // Choosing the deer closes the popup and shows the deer.
+        await act(async () => popup.getByRole('button', {name: /Mule Deer/}).click());
+        expect(popups[0].removed).toBe(true);
+        await waitFor(() => expect(api.getSpecies).toHaveBeenLastCalledWith(DEER.taxon_id));
+    });
+
+    test('Back closes the popup and stops listening', async () => {
+        const map = fakeMap();
+        render(<MapSpeciesPanel map={map}/>);
+        await userEvent.click(await screen.findByRole('button', {name: 'quaking aspen'}));
+        await screen.findByText(/3 places on the map/);
+        await act(async () => map.fire(`click:${RANGE_LAYERS.high}`, {features: [{geometry: {coordinates: [-121.3, 44]}}]}));
+        await userEvent.click(screen.getByRole('button', {name: 'Back'}));
+        expect(popups[0].removed).toBe(true);
+        expect(map.handlers[`click:${RANGE_LAYERS.low}`]).toHaveLength(0);
+    });
+});
+
+test('an exported map leaves out the range', () => {
+    const style = {
+        version: 8, sources: {basemap: {type: 'vector'}, [RANGE_SOURCES.low]: {type: 'geojson', data: dots(1)}},
+        layers: [{id: 'water', type: 'fill', source: 'basemap'}, ...rangeLayers(false)],
+    };
+    const exported = exportStyle(style, [SPECIES_LAYER_PREFIX]);
+    expect(exported.layers.map((layer) => layer.id)).toEqual(['water']);
+    expect(Object.keys(exported.sources)).toEqual(['basemap']);
 });

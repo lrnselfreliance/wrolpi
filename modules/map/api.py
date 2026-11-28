@@ -167,6 +167,19 @@ async def get_species_search(request: Request):
     ), HTTPStatus.OK)
 
 
+@map_bp.get('/species/here')
+@openapi.description('What was seen in the ~11 km square containing lat, lon: the species most seen there first')
+async def get_species_here(request: Request):
+    try:
+        lat, lon = float(request.args['lat'][0]), float(request.args['lon'][0])
+        limit = int(request.args.get('limit', species_search.DEFAULT_LIMIT))
+    except (KeyError, ValueError, TypeError):
+        return json_response({'error': 'lat and lon are required'}, HTTPStatus.BAD_REQUEST)
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180) or not 0 < limit <= 500:
+        return json_response({'error': 'Invalid query parameters'}, HTTPStatus.BAD_REQUEST)
+    return json_response(await asyncio.to_thread(species_search.species_here, lat, lon, limit), HTTPStatus.OK)
+
+
 @map_bp.get('/species/<taxon_id:int>')
 @openapi.description("A species' details, and where to read about it in Wikipedia")
 async def get_species(request: Request, taxon_id: int):

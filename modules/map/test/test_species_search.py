@@ -1,9 +1,10 @@
 """Reading the species packs: search by name and place, details, range dots, and the Wikipedia article."""
 from http import HTTPStatus
+from unittest import mock
 
 import pytest
 
-from modules.map import species_search
+from modules.map import lib, species_search
 from modules.map.species import HIGH_GRID, LOOKUP_GRID, LOW_GRID, cell_center, cell_id
 from modules.map.species_search import cells_within, fts_query, haversine_km
 
@@ -254,3 +255,123 @@ async def test_species_range_api(async_client, us_packs):
     assert response.status_code == HTTPStatus.BAD_REQUEST
     request, response = await async_client.get('/api/map/species/999/range')
     assert response.status_code == HTTPStatus.NOT_FOUND
+
+
+# --- Months and what was seen here -------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def dated_packs(test_directory, make_species_pack):
+    """Aspen seen around Bend in May and October, and in us-central in October; deer at Bend in July."""
+    make_species_pack('us-west', [
+        {**ASPEN, 'points': [(*BEND, 5), (*BEND, 5), (*BEND, 10), CRATER_LAKE]},  # Crater Lake is undated.
+        {**DEER, 'points': [(*BEND, 7)]},
+        {**GRASS, 'points': [(*PRINEVILLE, 4)]},
+    ])
+    make_species_pack('us-central', [{**ASPEN, 'points': [(*DENVER, 10)]}])
+
+
+def test_species_months(dated_packs):
+    """A species' months are summed over every region."""
+    aspen = species_search.get_species(1)
+    assert aspen['months'] == [0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0]
+    assert species_search.search_species(q='mule')[0]['months'][6] == 1
+
+
+def test_species_here(dated_packs):
+    """The species seen in the square of a point, the most seen first, with the months seen there."""
+    here = species_search.species_here(*BEND)
+    assert here['species_count'] == 2
+    assert [(i['taxon_id'], i['here_count'], i['here_months']) for i in here['species']] == [(1, 3, [5, 10]), (3, 1, [7])]
+    # The square holds the point, and is 0.1° wide.
+    west, south, east, north = here['bbox']
+    assert west <= BEND[1] <= east and south <= BEND[0] <= north
+    assert (east - west, north - south) == pytest.approx((LOOKUP_GRID, LOOKUP_GRID))
+
+    assert [i['taxon_id'] for i in species_search.species_here(*BEND, limit=1)['species']] == [1]
+    assert species_search.species_here(30.0, -140.0) == {
+        'bbox': pytest.approx([-140.0, 30.0, -139.9, 30.1]), 'species_count': 0, 'species': []}
+
+
+def test_old_packs_have_no_months(test_directory, make_species_pack):
+    """Packs built before months were kept still work, without months."""
+    make_species_pack('us-west', [{**ASPEN, 'points': [(*BEND, 5)]}], months=False)
+    assert species_search.get_species(1)['months'] == [0] * 12
+    assert species_search.search_species(q='aspen')[0]['obs_count'] == 1
+    here = species_search.species_here(*BEND)
+    assert [(i['taxon_id'], i['here_count'], i['here_months']) for i in here['species']] == [(1, 1, [])]
+
+
+@pytest.mark.asyncio
+async def test_species_here_api(async_client, dated_packs):
+    request, response = await async_client.get('/api/map/species/here', params={'lat': BEND[0], 'lon': BEND[1]})
+    assert response.status_code == HTTPStatus.OK
+    assert response.json['species'][0]['common_name'] == 'quaking aspen'
+    assert response.json['species'][0]['here_months'] == [5, 10]
+
+    for params in ({}, {'lat': BEND[0]}, {'lat': 'x', 'lon': 0}, {'lat': 91, 'lon': 0}, {'lat': 0, 'lon': 0, 'limit': 0}):
+        request, response = await async_client.get('/api/map/species/here', params=params)
+        assert response.status_code == HTTPStatus.BAD_REQUEST, params
+
+
+# --- Review fixes --------------------------------------------------------------------------------------------------
+
+
+def test_only_newest_version_counted(test_directory, make_species_pack):
+    """An older version of a region left beside the newer one is not counted again."""
+    make_species_pack('us-west', [{**ASPEN, 'points': [BEND] * 3}], version='20261023')
+    make_species_pack('us-west', [{**ASPEN, 'points': [BEND] * 5}], version='20261123')
+    assert [i['version'] for i in lib.get_species_files()] == ['20261123']
+    aspen = species_search.get_species(1)
+    assert aspen['obs_count'] == 5
+    assert aspen['regions'] == ['us-west']
+    assert species_search.search_species(lat=BEND[0], lon=BEND[1])[0]['near_count'] == 5
+
+
+def test_names_from_any_pack(test_directory, make_species_pack):
+    """A name one region's pack lacks is taken from another's; the newest pack's name wins."""
+    make_species_pack('us-west', [{**ASPEN, 'common_name': None, 'wiki_title': None, 'points': [BEND]}],
+                      version='20261123')
+    make_species_pack('us-central', [{**ASPEN, 'common_name': 'quaking aspen', 'points': [DENVER]}],
+                      version='20261023')
+    aspen = species_search.get_species(1)
+    assert (aspen['common_name'], aspen['wiki_title']) == ('quaking aspen', 'one')
+
+
+def test_other_names_searchable(test_directory, make_species_pack):
+    make_species_pack('us-west', [{**ASPEN, 'other_names': 'trembling aspen; popple', 'points': [BEND]}])
+    found, = species_search.search_species(q='popple')
+    assert found['taxon_id'] == 1
+    assert found['other_names'] == 'trembling aspen; popple'
+
+
+def test_bbox_across_antimeridian(test_directory, make_species_pack):
+    """A species in packs on both sides of the antimeridian has no bbox, not one the long way around the world."""
+    make_species_pack('russia-east', [{**DEER, 'points': [(60.0, 179.5)]}])
+    make_species_pack('us-alaska', [{**DEER, 'points': [(60.0, -179.5)]}])
+    deer = species_search.get_species(DEER['taxon_id'])
+    assert deer['bbox'] is None
+    assert len(species_search.get_species_range(DEER['taxon_id'])['features']) == 2
+
+
+def test_wikipedia_zims_prefer_all(test_session, test_directory, zim_factory):
+    """Within a flavor, all of Wikipedia comes before a newer selection of it."""
+    top = zim_factory('wikipedia_en_top_maxi_2026-06.zim')
+    everything = zim_factory('wikipedia_en_all_maxi_2026-01.zim')
+    nopic = zim_factory('wikipedia_en_all_nopic_2026-06.zim')
+    test_session.commit()
+    assert species_search.wikipedia_zims(test_session) == [everything, top, nopic]
+
+
+@pytest.mark.asyncio
+async def test_wikipedia_stops_at_first_article(test_session, test_directory, zim_factory):
+    """Zims are opened one at a time, best first, until one has the article."""
+    zim_factory('wikipedia_en_all_maxi_2026-01.zim')
+    zim_factory('wikipedia_en_all_mini_2026-01.zim')
+    test_session.commit()
+    with mock.patch('modules.map.species_search.run_libzim_jobs',
+                    mock.AsyncMock(return_value=[{'found': 'one', 'title': 'One'}])) as run:
+        article = await species_search.find_wikipedia_article(test_session, 'one', 'Populus tremuloides')
+    assert article['path'] == 'one'
+    run.assert_called_once()
+    assert run.call_args[0][0][0]['path'].endswith('wikipedia_en_all_maxi_2026-01.zim')

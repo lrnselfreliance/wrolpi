@@ -1,13 +1,17 @@
 import React, {useCallback, useEffect, useRef, useState} from "react";
+import {createRoot} from "react-dom/client";
 import {Link} from "react-router";
-import {getSpecies, getSpeciesRange, searchSpecies} from "../api";
+import maplibregl from "maplibre-gl";
+import {getSpecies, getSpeciesHere, getSpeciesRange, searchSpecies} from "../api";
 import {Button, Select, TextInput} from "./ui";
 
 // The map's species view: what plants and animals have been seen around the middle of the map (or are named
 // what was searched), from the downloaded iNaturalist packs; and a species' range, drawn as dots.
 
-export const RANGE_SOURCES = {low: "species-range-low", high: "species-range-high"};
-export const RANGE_LAYERS = {low: "species-range-low", high: "species-range-high"};
+// The range is of the app, not of the map: an exported map (PDF) leaves out what starts with this.
+export const SPECIES_LAYER_PREFIX = "species-range-";
+export const RANGE_SOURCES = {low: `${SPECIES_LAYER_PREFIX}low`, high: `${SPECIES_LAYER_PREFIX}high`};
+export const RANGE_LAYERS = {low: `${SPECIES_LAYER_PREFIX}low`, high: `${SPECIES_LAYER_PREFIX}high`};
 // Below this zoom the range is the 0.1° grid of every observation; from it, the 0.02° grid of the precise ones.
 export const HIGH_ZOOM = 7;
 // Map data, not app chrome: one strong color that reads on every basemap.
@@ -20,6 +24,70 @@ const MOVE_DELAY_MS = 400;
 const DROPDOWN = {zIndex: 1100};
 
 const number = (n) => (n || 0).toLocaleString();
+
+export const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+    "October", "November", "December"];
+// How many other species a dot's popup lists.
+const HERE_LIMIT = 8;
+
+// How often a species was seen in each month of the year: a bar per month, January first.
+export function MonthsBar({counts}) {
+    const most = Math.max(...(counts || []));
+    if (!counts || most <= 0) return null;
+    return <div role="img" aria-label="Seen by month" style={{display: "flex", gap: "2px", alignItems: "flex-end"}}>
+        {counts.map((count, i) => <div key={i} title={`${MONTHS[i]}: ${number(count)}`}
+                                        style={{flex: 1, textAlign: "center"}}>
+            <div style={{height: "1.5rem", display: "flex", alignItems: "flex-end"}}>
+                <div style={{width: "100%", height: `${Math.max(count ? 8 : 0, (count / most) * 100)}%`,
+                    background: "var(--primary)", borderRadius: "1px"}}/>
+            </div>
+            <div style={{fontSize: "0.625rem", color: "var(--muted)"}}>{MONTHS[i][0]}</div>
+        </div>)}
+    </div>;
+}
+
+// The months (1-12) a species was seen in, as the year's letters with those months marked.
+export function MonthsSeen({months}) {
+    if (!months || months.length === 0) return null;
+    const seen = new Set(months);
+    return <div aria-label={`Seen in ${months.map((m) => MONTHS[m - 1]).join(", ")}`}
+                style={{display: "flex", gap: "2px"}}>
+        {MONTHS.map((name, i) => <span key={name} title={name} style={{
+            flex: 1, textAlign: "center", fontSize: "0.6875rem", borderRadius: "2px", padding: "1px 0",
+            background: seen.has(i + 1) ? "var(--primary)" : "transparent",
+            color: seen.has(i + 1) ? "var(--btn-text)" : "var(--muted)",
+        }}>{name[0]}</span>)}
+    </div>;
+}
+
+// A dot's popup: the species seen in its square (about 11 km), and the others seen there; one of those can be chosen.
+export function SpeciesHerePopup({species, here, onSelect}) {
+    const self = here.species.find((i) => i.taxon_id === species.taxon_id);
+    const others = here.species.filter((i) => i.taxon_id !== species.taxon_id);
+    const more = here.species_count - here.species.length;
+    return <div style={{fontSize: "0.8125rem", minWidth: "13rem"}}>
+        <div style={{fontWeight: 600}}>{species.common_name || species.name}</div>
+        <div style={{color: "var(--muted)", fontSize: "0.75rem", marginBottom: "0.25rem"}}>
+            {self ? `Seen ${number(self.here_count)} times in this square (about 11 km).`
+                : "Seen in this square (about 11 km)."}
+        </div>
+        {self && <MonthsSeen months={self.here_months}/>}
+        {others.length > 0 && <>
+            <div style={{marginTop: "0.5rem", fontWeight: 600}}>Also seen here</div>
+            {others.map((i) => <button key={i.taxon_id} type="button" onClick={() => onSelect(i)} style={{
+                display: "flex", width: "100%", justifyContent: "space-between", gap: "0.5rem", padding: "0.125rem 0",
+                border: "none", background: "transparent", color: "inherit", font: "inherit", cursor: "pointer",
+                textAlign: "left",
+            }}>
+                <span style={{textDecoration: "underline"}}>{i.common_name || i.name}</span>
+                <span style={{color: "var(--muted)"}}>{number(i.here_count)}</span>
+            </button>)}
+            {more > 0 && <div style={{color: "var(--muted)", fontSize: "0.75rem"}}>
+                and {number(more)} more species
+            </div>}
+        </>}
+    </div>;
+}
 
 // The circle layers of a range.  A species with no precise observation has no high grid: its low grid is drawn at
 // every zoom.
@@ -43,16 +111,31 @@ export function rangeLayers(hasHigh) {
 // zoom the map out to a continent.  They are still drawn.
 const OUTLIERS = 0.02;
 const MIN_DOTS_TO_TRIM = 20;
+// The least room (pixels) "Zoom to range" leaves for the range beside or above the panel.
+const MIN_FIT = 80;
 
-// [[west, south], [east, north]] of a range's dots, without its outliers; null when it has none.
+// [[west, south], [east, north]] of a range's dots, without its outliers (at least one on each side, from
+// MIN_DOTS_TO_TRIM dots); null when it has none.  A range across the antimeridian is the short way around: its east
+// is past 180 (west 170, east 190), which MapLibre fits as one span.
 export function rangeBounds(features) {
     const points = (features || []).map((f) => f.geometry.coordinates);
-    if (points.length === 0) return null;
-    const lons = points.map((p) => p[0]).sort((a, b) => a - b);
+    const count = points.length;
+    if (count === 0) return null;
+    const trim = count >= MIN_DOTS_TO_TRIM ? Math.max(1, Math.floor(count * OUTLIERS)) : 0;
     const lats = points.map((p) => p[1]).sort((a, b) => a - b);
-    const trim = points.length >= MIN_DOTS_TO_TRIM ? Math.floor(points.length * OUTLIERS) : 0;
-    const last = points.length - 1 - trim;
-    return [[lons[trim], lats[trim]], [lons[last], lats[last]]];
+    const lons = points.map((p) => p[0]).sort((a, b) => a - b);
+    // The range is the circle of longitudes less its largest empty gap; the gap across ±180 is the usual one.
+    let start = 0;
+    let largest = lons[0] + 360 - lons[count - 1];
+    for (let i = 1; i < count; i++) {
+        if (lons[i] - lons[i - 1] > largest) {
+            largest = lons[i] - lons[i - 1];
+            start = i;
+        }
+    }
+    const arc = [...lons.slice(start), ...lons.slice(0, start).map((lon) => lon + 360)];
+    const last = count - 1 - trim;
+    return [[arc[trim], lats[trim]], [arc[last], lats[last]]];
 }
 
 function eraseRange(map) {
@@ -128,23 +211,18 @@ export function WikipediaLink({wikipedia, name}) {
     return <Link to={wikipedia.url}>Search for {name}</Link>;
 }
 
-function SpeciesDetails({map, species, onBack, panelRef}) {
+function SpeciesDetails({map, species, onBack, onSelect, panelRef}) {
+    // undefined while loading, null when it could not be had (the request said why).
     const [details, setDetails] = useState(undefined);
-    const [range, setRange] = useState(null);
+    const [range, setRange] = useState(undefined);
     const rangeRef = useRef(null);
 
     useEffect(() => {
         let current = true;
-        (async () => {
-            const [found, low, high] = await Promise.all([
-                getSpecies(species.taxon_id),
-                getSpeciesRange(species.taxon_id, "low"),
-                getSpeciesRange(species.taxon_id, "high"),
-            ]);
-            if (!current) return;
-            setDetails(found || null);
-            setRange(low ? {low, high} : null);
-        })();
+        // Each is used as it comes: a range is drawn even if the details failed.
+        getSpecies(species.taxon_id).then((found) => current && setDetails(found || null));
+        Promise.all([getSpeciesRange(species.taxon_id, "low"), getSpeciesRange(species.taxon_id, "high")])
+            .then(([low, high]) => current && setRange(low ? {low, high} : null));
         return () => {
             current = false;
         };
@@ -166,19 +244,72 @@ function SpeciesDetails({map, species, onBack, panelRef}) {
         };
     }, [map]);
 
+    // Clicking a dot opens a popup of what was seen in its square.
+    useEffect(() => {
+        if (!map) return;
+        let popup = null;
+        let root = null;
+        let clicked = 0;
+        const close = () => {
+            if (popup) popup.remove();
+            popup = null;
+        };
+        const onClick = async (e) => {
+            const feature = e.features?.[0];
+            if (!feature) return;
+            const [lon, lat] = feature.geometry.coordinates;
+            const click = ++clicked;
+            const here = await getSpeciesHere(lat, lon, HERE_LIMIT + 1);
+            if (!here || click !== clicked) return;
+            close();
+            const node = document.createElement("div");
+            root = createRoot(node);
+            const current = root;
+            root.render(<SpeciesHerePopup species={species} here={here} onSelect={(other) => {
+                close();
+                onSelect(other);
+            }}/>);
+            popup = new maplibregl.Popup({offset: 6, maxWidth: "18rem"})
+                .setLngLat([lon, lat]).setDOMContent(node).addTo(map);
+            // Unmounted after the popup's own event, not during it.
+            popup.on("close", () => setTimeout(() => current.unmount()));
+        };
+        const pointer = () => map.getCanvas().style.cursor = "pointer";
+        const plain = () => map.getCanvas().style.cursor = "";
+        const layers = Object.values(RANGE_LAYERS);
+        layers.forEach((layer) => {
+            map.on("click", layer, onClick);
+            map.on("mouseenter", layer, pointer);
+            map.on("mouseleave", layer, plain);
+        });
+        return () => {
+            clicked++;
+            layers.forEach((layer) => {
+                map.off("click", layer, onClick);
+                map.off("mouseenter", layer, pointer);
+                map.off("mouseleave", layer, plain);
+            });
+            close();
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [map, species.taxon_id]);
+
+    // The range's dots once they are here; the species' bbox only when it has no dots (or they could not be had).
     const bbox = details?.bbox || species.bbox;
-    const bounds = rangeBounds(range?.low?.features) || (bbox && [[bbox[0], bbox[1]], [bbox[2], bbox[3]]]);
+    const bounds = range === undefined ? null
+        : rangeBounds(range?.low?.features) || (bbox && [[bbox[0], bbox[1]], [bbox[2], bbox[3]]]);
     const zoomToRange = () => {
         if (!bounds) return;
-        // Not behind the panel: beside it on a wide map, above it on a narrow one.
+        // Not behind the panel: beside it on a wide map, above it on a narrow one.  What is left to fit the range
+        // in is never less than MIN_FIT pixels across, or MapLibre would not move at all.
         const padding = {top: 40, right: 60, bottom: 40, left: 40};
         const panel = panelRef?.current?.getBoundingClientRect();
         const canvas = map.getContainer?.()?.getBoundingClientRect();
         if (panel && canvas) {
             if (canvas.width > panel.width * 2) {
-                padding.left = panel.width + 40;
+                padding.left = Math.min(panel.right - canvas.left + 20, canvas.width - padding.right - MIN_FIT);
             } else {
-                padding.bottom = Math.min(panel.height + 40, canvas.height / 2);
+                padding.bottom = Math.min(canvas.bottom - panel.top + 20, canvas.height - padding.top - MIN_FIT);
             }
         }
         map.fitBounds(bounds, {padding, maxZoom: 12});
@@ -188,10 +319,14 @@ function SpeciesDetails({map, species, onBack, panelRef}) {
     return <div style={{display: "flex", flexDirection: "column", gap: "0.5rem"}}>
         <div><Button size="xs" icon="arrow left" onClick={onBack}>Back</Button></div>
         <SpeciesName species={species}/>
+        {details?.other_names && <div style={{color: "var(--muted)", fontSize: "0.75rem"}}>
+            Also called {details.other_names.split("; ").join(", ")}.
+        </div>}
         <div style={{display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap"}}>
             <span>{species.group}</span>
             <NearBadge species={species}/>
         </div>
+        <MonthsBar counts={details?.months}/>
         <div style={{color: "var(--muted)", fontSize: "0.75rem"}}>
             Seen {number(details?.obs_count ?? species.obs_count)} times
             {details?.regions?.length ? ` in ${details.regions.join(", ")}` : ""}.
@@ -199,11 +334,12 @@ function SpeciesDetails({map, species, onBack, panelRef}) {
         </div>
         <div style={{display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap"}}>
             <Button size="xs" icon="expand arrows alternate" disabled={!bounds} onClick={zoomToRange}>Zoom to range</Button>
-            <WikipediaLink wikipedia={details === undefined ? undefined : (details?.wikipedia ?? null)}
-                           name={species.name}/>
+            {/* Nothing while loading or when the details failed; null `wikipedia` is "no Wikipedia Zim". */}
+            {details && <WikipediaLink wikipedia={details.wikipedia ?? null} name={species.name}/>}
         </div>
         <div style={{color: "var(--muted)", fontSize: "0.6875rem"}}>
-            Dots are approximate; iNaturalist blurs some locations on purpose.
+            Dots are approximate; iNaturalist blurs some locations on purpose. Click a dot to see what else was seen
+            there.
         </div>
     </div>;
 }
@@ -212,8 +348,9 @@ export default function MapSpeciesPanel({map, onClose}) {
     const [q, setQ] = useState("");
     const [group, setGroup] = useState(null);
     const [radius, setRadius] = useState(DEFAULT_RADIUS);
-    // null while the first search is pending.
+    // null while the first search is pending.  A failed search keeps the last result, and says it failed.
     const [result, setResult] = useState(null);
+    const [failed, setFailed] = useState(false);
     const [selected, setSelected] = useState(null);
     const generation = useRef(0);
     const panelRef = useRef(null);
@@ -226,7 +363,9 @@ export default function MapSpeciesPanel({map, onClose}) {
             q: q.trim(), group, radius_km: radius,
             lat: center.lat.toFixed(4), lon: center.wrap().lng.toFixed(4),
         });
-        if (gen === generation.current) setResult(found || {species: [], packs: null, groups: []});
+        if (gen !== generation.current) return;
+        setFailed(!found);
+        if (found) setResult(found);
     }, [map, q, group, radius]);
 
     // Asked again when the search changes (typing waits a moment), and when the map stops moving.
@@ -254,10 +393,11 @@ export default function MapSpeciesPanel({map, onClose}) {
 
     let body;
     if (selected) {
-        body = <SpeciesDetails map={map} species={selected} onBack={() => setSelected(null)} panelRef={panelRef}/>;
-    } else if (result === null) {
+        body = <SpeciesDetails key={selected.taxon_id} map={map} species={selected} onBack={() => setSelected(null)}
+                               onSelect={setSelected} panelRef={panelRef}/>;
+    } else if (result === null && !failed) {
         body = <div style={{color: "var(--muted)"}}>Searching…</div>;
-    } else if (result.packs === 0) {
+    } else if (result?.packs === 0) {
         body = <div>
             No species have been downloaded. Subscribe to a region's species on the{" "}
             <Link to="/map/manage">Manage</Link> page.
@@ -277,7 +417,10 @@ export default function MapSpeciesPanel({map, onClose}) {
                 </div>
             </div>
             <div style={{marginTop: "0.5rem"}}>
-                {species.length === 0
+                {failed && <div role="alert" style={{color: "var(--danger)", marginBottom: "0.25rem"}}>
+                    Could not search the species.{result ? " This is the last list found." : ""}
+                </div>}
+                {!result ? null : species.length === 0
                     ? <div style={{color: "var(--muted)"}}>
                         {q.trim() ? "No species have that name" : "No species have been seen here"} in the regions
                         downloaded on the <Link to="/map/manage">Manage</Link> page.

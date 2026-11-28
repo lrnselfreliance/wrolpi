@@ -16,7 +16,8 @@ from typing import Dict, Iterable, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
 from modules.map import lib
-from modules.map.species import GROUP_NAMES, HIGH_GRID, LOOKUP_GRID, LOW_GRID, cell_center, decode_cells
+from modules.map.species import (GROUP_NAMES, HIGH_GRID, LOOKUP_GRID, LOW_GRID, cell_center, cell_id, decode_cells,
+                                 decode_months, mask_months)
 from modules.zim.lib import parse_name, run_libzim_jobs
 from modules.zim.models import Zim
 from wrolpi.common import logger
@@ -24,7 +25,7 @@ from wrolpi.common import logger
 logger = logger.getChild(__name__)
 
 __all__ = ['DEFAULT_RADIUS_KM', 'MAX_RADIUS_KM', 'cells_within', 'search_species', 'get_species', 'get_species_range',
-           'wikipedia_zims', 'find_wikipedia_article']
+           'species_here', 'wikipedia_zims', 'find_wikipedia_article']
 
 DEFAULT_RADIUS_KM = 30
 MAX_RADIUS_KM = 200
@@ -32,6 +33,8 @@ DEFAULT_LIMIT = 50
 EARTH_RADIUS_KM = 6371.0
 
 SPECIES_COLUMNS = 'taxon_id, name, common_name, wiki_title, grp, obs_count, min_lat, min_lon, max_lat, max_lon'
+# Columns added to packs later: older packs do not have them.
+OPTIONAL_COLUMNS = ('months', 'other_names')
 
 # Wikipedia Zims, best first: kiwix names them wikipedia_en_<selection>_<flavor>_<YYYY-MM>.zim.
 WIKIPEDIA_PREFIX = 'wikipedia_en_'
@@ -80,9 +83,19 @@ def fts_query(q: str) -> Optional[str]:
 
 
 def species_packs() -> List[Path]:
-    """The downloaded species packs."""
+    """The downloaded species packs, one per region, the newest versions first (their names are preferred)."""
     directory = lib.get_species_directory()
-    return [directory / i['name'] for i in lib.get_species_files()]
+    files = sorted(lib.get_species_files(), key=lambda i: i['version'], reverse=True)
+    return [directory / i['name'] for i in files]
+
+
+def has_column(db: sqlite3.Connection, table: str, column: str) -> bool:
+    """Whether a pack's table has a column: packs built before months were kept have no `months`."""
+    return any(row[1] == column for row in db.execute(f'PRAGMA table_info({table})'))
+
+
+def species_columns(db: sqlite3.Connection) -> str:
+    return ', '.join([SPECIES_COLUMNS] + [i for i in OPTIONAL_COLUMNS if has_column(db, 'species', i)])
 
 
 def open_pack(path: Path) -> sqlite3.Connection:
@@ -103,22 +116,37 @@ class Species:
     near_count: Optional[int] = None
     bbox: Optional[List[float]] = None  # [min_lon, min_lat, max_lon, max_lat]
     regions: List[str] = field(default_factory=list)
+    # Observations in each month, January first; all 0 when the packs have no months.
+    months: List[int] = field(default_factory=lambda: [0] * 12)
+    other_names: Optional[str] = None
+    # Packs on both sides of the antimeridian: a min/max bbox would be the long way around the world.
+    bbox_wraps: bool = False
 
     def add(self, row: sqlite3.Row, region: str):
         self.obs_count += row['obs_count']
         self.regions.append(region)
+        keys = row.keys()
+        # A name a pack lacks is taken from another (packs are read newest first, so the newest name wins).
+        self.common_name = self.common_name or row['common_name']
+        self.wiki_title = self.wiki_title or row['wiki_title']
+        if 'other_names' in keys:
+            self.other_names = self.other_names or row['other_names']
+        if 'months' in keys:
+            self.months = [a + b for a, b in zip(self.months, decode_months(row['months']))]
         if row['min_lat'] is not None:
             bbox = [row['min_lon'], row['min_lat'], row['max_lon'], row['max_lat']]
             self.bbox = bbox if self.bbox is None else [
                 min(self.bbox[0], bbox[0]), min(self.bbox[1], bbox[1]),
                 max(self.bbox[2], bbox[2]), max(self.bbox[3], bbox[3]),
             ]
+            self.bbox_wraps = self.bbox_wraps or self.bbox[2] - self.bbox[0] > 180
 
     def __json__(self) -> dict:
         return dict(
             taxon_id=self.taxon_id, name=self.name, common_name=self.common_name, wiki_title=self.wiki_title,
             group=GROUP_NAMES.get(self.group_code, GROUP_NAMES[0]), group_code=self.group_code,
-            obs_count=self.obs_count, near_count=self.near_count, bbox=self.bbox, regions=self.regions,
+            obs_count=self.obs_count, near_count=self.near_count, bbox=None if self.bbox_wraps else self.bbox,
+            regions=self.regions, months=self.months, other_names=self.other_names,
         )
 
 
@@ -178,7 +206,7 @@ def search_species(q: str = None, lat: float = None, lon: float = None, radius_k
                         where.append('taxon_id IN (SELECT value FROM json_each(?))')
                         params.append(str(list(pack_near)))
 
-                sql = f'SELECT {SPECIES_COLUMNS} FROM species'
+                sql = f'SELECT {species_columns(db)} FROM species'
                 if where:
                     sql += ' WHERE ' + ' AND '.join(where)
                 _merge(merged, db.execute(sql, params), region)
@@ -207,14 +235,53 @@ def _species_rows(taxon_id: int) -> Tuple[Optional[Species], List[sqlite3.Row]]:
     for path in species_packs():
         try:
             with closing(open_pack(path)) as db:
-                row = db.execute(f'SELECT {SPECIES_COLUMNS}, range_low, range_high FROM species WHERE taxon_id = ?',
-                                 (taxon_id,)).fetchone()
+                row = db.execute(f'SELECT {species_columns(db)}, range_low, range_high FROM species'
+                                 f' WHERE taxon_id = ?', (taxon_id,)).fetchone()
                 if row:
                     _merge(merged, [row], _region(db, path))
                     rows.append(row)
         except sqlite3.Error as e:
             logger.error(f'Could not read species pack {path}', exc_info=e)
     return merged.get(taxon_id), rows
+
+
+def species_here(lat: float, lon: float, limit: int = DEFAULT_LIMIT) -> dict:
+    """What was seen in the lookup cell (about 11 km) containing a point: the cell's bounds, how many species, and the
+    species most seen there first, each with `here_count` (its observations in the cell) and `here_months` (the months
+    it was seen in there; empty when the packs have no months)."""
+    cell = cell_id(lat, lon, LOOKUP_GRID)
+    south_lat, west_lon = (i - LOOKUP_GRID / 2 for i in cell_center(cell, LOOKUP_GRID))
+    merged: Dict[int, Species] = dict()
+    here: Dict[int, List[int]] = dict()  # taxon_id -> [count, mask of months]
+    for path in species_packs():
+        try:
+            with closing(open_pack(path)) as db:
+                months = 'months' if has_column(db, 'cell_species', 'months') else '0'
+                rows = db.execute(f'SELECT taxon_id, obs_count, {months} FROM cell_species WHERE cell = ?',
+                                  (cell,)).fetchall()
+                if not rows:
+                    continue
+                for taxon_id, count, mask in rows:
+                    entry = here.setdefault(taxon_id, [0, 0])
+                    entry[0] += count
+                    entry[1] |= mask
+                _merge(merged, db.execute(
+                    f'SELECT {species_columns(db)} FROM species WHERE taxon_id IN (SELECT value FROM json_each(?))',
+                    (str([row[0] for row in rows]),)), _region(db, path))
+        except sqlite3.Error as e:
+            logger.error(f'Could not read species pack {path}', exc_info=e)
+
+    found = sorted(merged.values(), key=lambda i: (-here[i.taxon_id][0], i.name))
+    species = []
+    for i in found[:limit]:
+        count, mask = here[i.taxon_id]
+        species.append({**i.__json__(), 'here_count': count, 'here_months': mask_months(mask)})
+    return dict(
+        bbox=[round(west_lon, 4), round(south_lat, 4), round(west_lon + LOOKUP_GRID, 4),
+              round(south_lat + LOOKUP_GRID, 4)],
+        species_count=len(found),
+        species=species,
+    )
 
 
 def get_species(taxon_id: int) -> Optional[dict]:
@@ -246,7 +313,8 @@ def get_species_range(taxon_id: int, grid: str = 'low') -> Optional[dict]:
 
 
 def wikipedia_zims(session: Session) -> list:
-    """The English Wikipedia Zims, best first: maxi, nopic, mini, then any other; newest first within each."""
+    """The English Wikipedia Zims, best first: maxi, nopic, mini, then any other; within each, all of Wikipedia
+    (`wikipedia_en_all_*`) before a selection of it (`top`, `medicine`, ...), then the newest."""
     zims = []
     for zim in session.query(Zim).all():
         try:
@@ -257,8 +325,9 @@ def wikipedia_zims(session: Session) -> list:
             continue
         flavor = name.rsplit('_', 1)[-1]
         rank = WIKIPEDIA_FLAVORS.index(flavor) if flavor in WIKIPEDIA_FLAVORS else len(WIKIPEDIA_FLAVORS)
-        zims.append((rank, -date.timestamp(), zim))
-    return [zim for *_, zim in sorted(zims, key=lambda i: i[:2])]
+        everything = name.startswith(f'{WIKIPEDIA_PREFIX}all_')
+        zims.append((rank, not everything, -date.timestamp(), zim))
+    return [zim for *_, zim in sorted(zims, key=lambda i: i[:3])]
 
 
 def article_paths(wiki_title: str) -> List[str]:
@@ -275,13 +344,13 @@ async def find_wikipedia_article(session: Session, wiki_title: Optional[str], na
         return None
 
     if wiki_title:
-        jobs = [dict(op='find', path=str(zim.path), paths=article_paths(wiki_title)) for zim in zims]
-        try:
-            results = await run_libzim_jobs(jobs)
-        except Exception as e:
-            logger.error(f'Could not look for {wiki_title!r} in Wikipedia', exc_info=e)
-            results = []
-        for zim, result in zip(zims, results):
+        # One Zim at a time, best first: opening a large Zim cold takes seconds, and the best usually has the article.
+        for zim in zims:
+            try:
+                result, = await run_libzim_jobs([dict(op='find', path=str(zim.path), paths=article_paths(wiki_title))])
+            except Exception as e:
+                logger.error(f'Could not look for {wiki_title!r} in {zim.path}', exc_info=e)
+                continue
             if path := result.get('found'):
                 return dict(zim_id=zim.id, path=path, title=result.get('title'),
                             url=f'/api/zim/{zim.id}/entry/{urllib.parse.quote(path)}')

@@ -704,6 +704,8 @@ class SpeciesPackDownloader(Downloader):
         prepared = PreparedSpeciesPack(region=region, output_path=output_path, sha256=settings.get('sha256'))
         if output_path.is_file():
             logger.info(f'{name} already exists, skipping download')
+            # An earlier download may have stopped before it deleted the older versions.
+            remove_old_species_packs(output_path)
             prepared.already_done = True
         return prepared
 

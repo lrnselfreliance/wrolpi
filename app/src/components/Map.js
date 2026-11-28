@@ -269,9 +269,9 @@ function MapCatalogRow({item, subscribedRegions, fetchData}) {
                     aria-label={`Preview ${name}`}
                     onClick={() => setPreviewOpen(true)}
                 />}
+                {/* A `color` would replace the danger role's red, so only Subscribe has one. */}
                 <Button
-                    role={isSubscribed ? 'danger' : undefined}
-                    color={isSubscribed ? undefined : 'violet'}
+                    {...(isSubscribed ? {role: 'danger'} : {color: 'violet'})}
                     size='xs'
                     onClick={handleButton}
                 >

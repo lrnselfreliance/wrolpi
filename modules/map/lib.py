@@ -222,13 +222,17 @@ def get_species_catalog() -> List[dict]:
 
 
 def get_species_files() -> List[dict]:
-    """The species packs in the species directory."""
-    files = []
+    """The species packs in the species directory: the newest version of each region.
+
+    An older version left beside a newer one (a download cut short before it deleted the old) is ignored, so its
+    observations are never counted twice."""
+    newest = dict()
     for path in sorted(get_species_directory().glob(f'*{SPECIES_DB_SUFFIX}')):
         if path.is_file() and (parsed := parse_pack_name(path.name)):
             region, version = parsed
-            files.append(dict(name=path.name, region=region, version=version, size=path.stat().st_size))
-    return files
+            if region not in newest or version > newest[region]['version']:
+                newest[region] = dict(name=path.name, region=region, version=version, size=path.stat().st_size)
+    return sorted(newest.values(), key=lambda i: i['region'])
 
 
 def delete_species_files(region: str) -> bool:

@@ -27,6 +27,7 @@ jest.mock('../api', () => ({
     ...jest.requireActual('../api'),
     getMapFiles: jest.fn(),
     fetchMapSubscriptions: jest.fn(),
+    fetchSpeciesSubscriptions: jest.fn(),
     getMapPins: jest.fn(),
     getMapTargets: jest.fn(),
     getWeather: jest.fn(),
@@ -64,6 +65,10 @@ beforeEach(() => {
     }));
     api.getMapFiles.mockResolvedValue({files: []});
     api.fetchMapSubscriptions.mockResolvedValue({catalog: [], subscriptions: []});
+    // A species catalog with a region, so "No results" can only come from the map's table.
+    api.fetchSpeciesSubscriptions.mockResolvedValue({
+        catalog: [{name: 'Alaska', region: 'us-alaska', size_estimate: 5000000}], subscriptions: [], files: [],
+    });
     api.getMapPins.mockResolvedValue({pins: []});
     api.getMapTargets.mockResolvedValue([]);
     api.deleteMapTarget.mockResolvedValue(true);

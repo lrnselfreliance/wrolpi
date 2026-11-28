@@ -105,6 +105,7 @@ jest.mock('../api', () => ({
     getWeather: async () => ({enabled: false, download: null, targets: 0, field: null}),
     getMapFiles: jest.fn(),
     fetchMapSubscriptions: jest.fn(),
+    fetchSpeciesSubscriptions: jest.fn(),
     getMapPins: jest.fn(),
     deleteMapFile: jest.fn(),
     deleteMapPin: jest.fn(),
@@ -120,6 +121,7 @@ const api = require('../api');
 const renderManage = async ({files = []} = {}) => {
     api.getMapFiles.mockResolvedValue({files});
     api.fetchMapSubscriptions.mockResolvedValue({catalog: CATALOG, subscriptions: []});
+    api.fetchSpeciesSubscriptions.mockResolvedValue({catalog: [], subscriptions: [], files: []});
     api.getMapPins.mockResolvedValue({pins: []});
     /*
      * Mounted under `/map/*` as App.js does, not bare.  MapRoute's own `<Route path='manage'>`

@@ -11,13 +11,16 @@ A species' range is drawn as dots, one per grid cell it was observed in.  Cells 
 south-west corner of the world: `row * columns + column`.
 """
 import math
-from typing import Iterable, List, Tuple
+import re
+from typing import Iterable, List, Optional, Tuple
 import zlib
 
 __all__ = ['GROUPS', 'GROUP_NAMES', 'LOW_GRID', 'HIGH_GRID', 'LOOKUP_GRID', 'SPECIES_DB_SUFFIX', 'SCHEMA',
-           'cell_id', 'cell_center', 'encode_cells', 'decode_cells']
+           'cell_id', 'cell_center', 'encode_cells', 'decode_cells', 'pack_name', 'parse_pack_name']
 
 SPECIES_DB_SUFFIX = '.species.db'
+# A region is lowercase words joined by hyphens; a version is the export's date.
+PACK_NAME_PATTERN = re.compile(r'inat-([a-z0-9]+(?:-[a-z0-9]+)*)-(\d{8})' + re.escape(SPECIES_DB_SUFFIX))
 
 # Degrees.  LOW: every observation, for the zoomed-out range.  HIGH: precise observations only, for zoomed in.
 LOW_GRID = 0.1
@@ -63,6 +66,18 @@ CREATE TABLE cell_species (
 ) WITHOUT ROWID;
 CREATE VIRTUAL TABLE species_fts USING fts5(name, common_name, content='species', content_rowid='taxon_id');
 '''
+
+
+def pack_name(region: str, version: str) -> str:
+    """The file name of a region's pack."""
+    return f'inat-{region}-{version}{SPECIES_DB_SUFFIX}'
+
+
+def parse_pack_name(name: str) -> Optional[Tuple[str, str]]:
+    """(region, version) of a pack's file name, or None if it is not one."""
+    if match := PACK_NAME_PATTERN.fullmatch(name):
+        return match.group(1), match.group(2)
+    return None
 
 
 def _dimensions(grid: float) -> Tuple[int, int]:

@@ -49,8 +49,8 @@ import requests
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from modules.map.catalog import MAP_REGIONS
-from modules.map.species import (GROUPS, HIGH_GRID, LOOKUP_GRID, LOW_GRID, SCHEMA, SPECIES_DB_SUFFIX, cell_id,
-                                 encode_cells)
+from modules.map.species import (GROUPS, HIGH_GRID, LOOKUP_GRID, LOW_GRID, SCHEMA, cell_id, encode_cells,
+                                 pack_name)
 from wrolpi.scripts.build_map_regions import format_size, sign_manifest, write_meta4
 
 DWCA_URL = 'https://static.inaturalist.org/observations/gbif-observations-dwca.zip'
@@ -369,10 +369,6 @@ def build_pack(region_path: Path, region: str, bbox, taxa: Taxa, wikidata: Dict[
 
     return dict(species=len(counts), observations=sum(counts.values()), precise=precise_count,
                 low_dots=len(low), high_dots=len(high), lookup_rows=len(lookup), size=db_path.stat().st_size)
-
-
-def pack_name(region: str, version: str) -> str:
-    return f'inat-{region}-{version}{SPECIES_DB_SUFFIX}'
 
 
 def write_manifest(output_dir: Path, version: str, cdn_base: str, packs: Dict[str, Path], sign: bool = True) -> Path:

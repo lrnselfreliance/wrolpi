@@ -12,6 +12,7 @@ Reads `{"jobs": [...]}` from stdin and writes one result per job, in order, to s
     {"op": "search", "search_str": ..., "offset": ..., "limit": ...}
                                                       -> {"estimate": int, "entries": [{"path", "title", "content"}]}
     {"op": "entries", "paths": [...]}                 -> {"entries": [{"path", "title", "content"}]}
+    {"op": "find", "paths": [...]}                    -> {"found": path or None, "title": str or None}
     {"op": "metadata"}                                -> {} (with the metadata below)
 
 Any job may add `"metadata": true` to also get the Zim's metadata.  A job that fails returns `{"error": str}`
@@ -74,6 +75,18 @@ def run_job(job: dict) -> dict:
         result['entries'] = [entry_dict(archive, i) for i in paths]
     elif op == 'entries':
         result['entries'] = [entry_dict(archive, i) for i in job['paths']]
+    elif op == 'find':
+        # The first of `paths` that is an entry, following a redirect.
+        result['found'] = result['title'] = None
+        for path in job['paths']:
+            try:
+                entry = archive.get_entry_by_path(path)
+            except KeyError:
+                continue
+            if entry.is_redirect:
+                entry = entry.get_redirect_entry()
+            result['found'], result['title'] = entry.path, entry.title
+            break
     elif op == 'metadata':
         job['metadata'] = True
     else:

@@ -1,0 +1,289 @@
+"""Read the downloaded iNaturalist species packs (see `modules/map/species.py`): search species by name and by what
+lives near a point, a species' details and range dots, and its Wikipedia article in a Zim.
+
+Packs are read directly and read-only, like the map's `.search.db` files; nothing is copied into WROLPi's database.
+A species may be in several packs (regions) at once: its counts are summed, its bbox and range are unions.
+"""
+import math
+import re
+import sqlite3
+import urllib.parse
+from contextlib import closing
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Tuple
+
+from sqlalchemy.orm import Session
+
+from modules.map import lib
+from modules.map.species import GROUP_NAMES, HIGH_GRID, LOOKUP_GRID, LOW_GRID, cell_center, decode_cells
+from modules.zim.lib import parse_name, run_libzim_jobs
+from modules.zim.models import Zim
+from wrolpi.common import logger
+
+logger = logger.getChild(__name__)
+
+__all__ = ['DEFAULT_RADIUS_KM', 'MAX_RADIUS_KM', 'cells_within', 'search_species', 'get_species', 'get_species_range',
+           'wikipedia_zims', 'find_wikipedia_article']
+
+DEFAULT_RADIUS_KM = 30
+MAX_RADIUS_KM = 200
+DEFAULT_LIMIT = 50
+EARTH_RADIUS_KM = 6371.0
+
+SPECIES_COLUMNS = 'taxon_id, name, common_name, wiki_title, grp, obs_count, min_lat, min_lon, max_lat, max_lon'
+
+# Wikipedia Zims, best first: kiwix names them wikipedia_en_<selection>_<flavor>_<YYYY-MM>.zim.
+WIKIPEDIA_PREFIX = 'wikipedia_en_'
+WIKIPEDIA_FLAVORS = ('maxi', 'nopic', 'mini')
+
+
+def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    lat1, lon1, lat2, lon2 = map(math.radians, (lat1, lon1, lat2, lon2))
+    a = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    return 2 * EARTH_RADIUS_KM * math.asin(min(1.0, math.sqrt(a)))
+
+
+def cells_within(lat: float, lon: float, radius_km: float, grid: float = LOOKUP_GRID) -> List[int]:
+    """The cells of a grid any part of which is within `radius_km` of a point (always including the point's own)."""
+    rows, columns = round(180 / grid), round(360 / grid)
+    delta_lat = math.degrees(radius_km / EARTH_RADIUS_KM)
+    cos_lat = math.cos(math.radians(lat))
+    delta_lon = 180 if cos_lat < 1e-9 else min(180.0, delta_lat / cos_lat)
+
+    row_min = max(0, math.floor((lat - delta_lat + 90) / grid))
+    row_max = min(rows - 1, math.floor((lat + delta_lat + 90) / grid))
+    # Columns are not wrapped yet, so a cell's edges are on the same side of the antimeridian as `lon`.
+    column_min = math.floor((lon - delta_lon + 180) / grid)
+    column_max = math.floor((lon + delta_lon + 180) / grid)
+    if column_max - column_min + 1 >= columns:
+        column_min, column_max = 0, columns - 1
+
+    cells = set()
+    for row in range(row_min, row_max + 1):
+        south = row * grid - 90
+        nearest_lat = min(max(lat, south), south + grid)
+        for column in range(column_min, column_max + 1):
+            west = column * grid - 180
+            nearest_lon = min(max(lon, west), west + grid)
+            if haversine_km(lat, lon, nearest_lat, nearest_lon) <= radius_km:
+                cells.add(row * columns + column % columns)
+    row = min(max(math.floor((lat + 90) / grid), 0), rows - 1)
+    cells.add(row * columns + min(max(math.floor((lon + 180) / grid), 0), columns - 1))
+    return sorted(cells)
+
+
+def fts_query(q: str) -> Optional[str]:
+    """An FTS5 query matching every word of `q` as a prefix, or None if `q` has no words."""
+    words = re.findall(r'\w+', q)
+    return ' '.join(f'"{word}"*' for word in words) or None
+
+
+def species_packs() -> List[Path]:
+    """The downloaded species packs."""
+    directory = lib.get_species_directory()
+    return [directory / i['name'] for i in lib.get_species_files()]
+
+
+def open_pack(path: Path) -> sqlite3.Connection:
+    db = sqlite3.connect(f'{path.as_uri()}?mode=ro', uri=True)
+    db.row_factory = sqlite3.Row
+    return db
+
+
+@dataclass
+class Species:
+    """A species merged from every pack it is in."""
+    taxon_id: int
+    name: str
+    common_name: Optional[str]
+    wiki_title: Optional[str]
+    group_code: int
+    obs_count: int = 0
+    near_count: Optional[int] = None
+    bbox: Optional[List[float]] = None  # [min_lon, min_lat, max_lon, max_lat]
+    regions: List[str] = field(default_factory=list)
+
+    def add(self, row: sqlite3.Row, region: str):
+        self.obs_count += row['obs_count']
+        self.regions.append(region)
+        if row['min_lat'] is not None:
+            bbox = [row['min_lon'], row['min_lat'], row['max_lon'], row['max_lat']]
+            self.bbox = bbox if self.bbox is None else [
+                min(self.bbox[0], bbox[0]), min(self.bbox[1], bbox[1]),
+                max(self.bbox[2], bbox[2]), max(self.bbox[3], bbox[3]),
+            ]
+
+    def __json__(self) -> dict:
+        return dict(
+            taxon_id=self.taxon_id, name=self.name, common_name=self.common_name, wiki_title=self.wiki_title,
+            group=GROUP_NAMES.get(self.group_code, GROUP_NAMES[0]), group_code=self.group_code,
+            obs_count=self.obs_count, near_count=self.near_count, bbox=self.bbox, regions=self.regions,
+        )
+
+
+def _merge(merged: Dict[int, Species], rows: Iterable[sqlite3.Row], region: str):
+    for row in rows:
+        if not (species := merged.get(row['taxon_id'])):
+            species = merged[row['taxon_id']] = Species(
+                taxon_id=row['taxon_id'], name=row['name'], common_name=row['common_name'],
+                wiki_title=row['wiki_title'], group_code=row['grp'])
+        species.add(row, region)
+
+
+def _region(db: sqlite3.Connection, path: Path) -> str:
+    row = db.execute("SELECT value FROM meta WHERE key = 'region'").fetchone()
+    return row['value'] if row else path.stem
+
+
+def search_species(q: str = None, lat: float = None, lon: float = None, radius_km: float = DEFAULT_RADIUS_KM,
+                   group: int = None, limit: int = DEFAULT_LIMIT) -> List[dict]:
+    """Species whose names match `q` (every word, as a prefix), or with a location and no `q`, the species seen within
+    `radius_km` of it.
+
+    With a location each species has a `near_count` (its observations within the radius), and those seen nearby come
+    first, most observed nearby first; then the rest by their total observations.  An exact name match comes first."""
+    located = lat is not None and lon is not None
+    match = fts_query(q) if q else None
+    if q and not match:
+        return []
+    cells = cells_within(lat, lon, radius_km) if located else None
+
+    merged: Dict[int, Species] = dict()
+    near: Dict[int, int] = dict()
+    for path in species_packs():
+        try:
+            with closing(open_pack(path)) as db:
+                region = _region(db, path)
+                where, params = [], []
+                if match:
+                    where.append('taxon_id IN (SELECT rowid FROM species_fts WHERE species_fts MATCH ?)')
+                    params.append(match)
+                if group is not None:
+                    where.append('grp = ?')
+                    params.append(group)
+
+                if located:
+                    near_rows = db.execute(
+                        'SELECT taxon_id, SUM(obs_count) FROM cell_species'
+                        ' WHERE cell IN (SELECT value FROM json_each(?)) GROUP BY taxon_id',
+                        (str(cells),)).fetchall()
+                    pack_near = {taxon_id: count for taxon_id, count in near_rows}
+                    for taxon_id, count in pack_near.items():
+                        near[taxon_id] = near.get(taxon_id, 0) + count
+                    if not match:
+                        # What lives here: only the species seen nearby.
+                        if not pack_near:
+                            continue
+                        where.append('taxon_id IN (SELECT value FROM json_each(?))')
+                        params.append(str(list(pack_near)))
+
+                sql = f'SELECT {SPECIES_COLUMNS} FROM species'
+                if where:
+                    sql += ' WHERE ' + ' AND '.join(where)
+                _merge(merged, db.execute(sql, params), region)
+        except sqlite3.Error as e:
+            logger.error(f'Could not read species pack {path}', exc_info=e)
+
+    species = list(merged.values())
+    if located:
+        for i in species:
+            i.near_count = near.get(i.taxon_id, 0)
+
+    q_lower = (q or '').strip().lower()
+
+    def sort_key(i: Species):
+        exact = bool(q_lower) and q_lower in ((i.name or '').lower(), (i.common_name or '').lower())
+        return not exact, -(i.near_count or 0), -i.obs_count, i.name
+
+    species.sort(key=sort_key)
+    return [i.__json__() for i in species[:limit]]
+
+
+def _species_rows(taxon_id: int) -> Tuple[Optional[Species], List[sqlite3.Row]]:
+    """A species merged from every pack, and its row in each (which hold its range dots)."""
+    merged: Dict[int, Species] = dict()
+    rows = []
+    for path in species_packs():
+        try:
+            with closing(open_pack(path)) as db:
+                row = db.execute(f'SELECT {SPECIES_COLUMNS}, range_low, range_high FROM species WHERE taxon_id = ?',
+                                 (taxon_id,)).fetchone()
+                if row:
+                    _merge(merged, [row], _region(db, path))
+                    rows.append(row)
+        except sqlite3.Error as e:
+            logger.error(f'Could not read species pack {path}', exc_info=e)
+    return merged.get(taxon_id), rows
+
+
+def get_species(taxon_id: int) -> Optional[dict]:
+    species, _ = _species_rows(taxon_id)
+    return species.__json__() if species else None
+
+
+def get_species_range(taxon_id: int, grid: str = 'low') -> Optional[dict]:
+    """A species' range as a GeoJSON FeatureCollection of points, one at the center of each cell it was observed in.
+
+    `low` is a 0.1° grid of every observation, `high` a 0.02° grid of the precise ones only."""
+    column, size = ('range_high', HIGH_GRID) if grid == 'high' else ('range_low', LOW_GRID)
+    species, rows = _species_rows(taxon_id)
+    if not species:
+        return None
+    cells = set()
+    for row in rows:
+        if row[column]:
+            cells.update(decode_cells(row[column]))
+    features = []
+    for cell in sorted(cells):
+        lat, lon = cell_center(cell, size)
+        features.append({'type': 'Feature', 'properties': {},
+                         'geometry': {'type': 'Point', 'coordinates': [round(lon, 3), round(lat, 3)]}})
+    return {'type': 'FeatureCollection', 'features': features}
+
+
+# --- Wikipedia --------------------------------------------------------------------------------------------------------
+
+
+def wikipedia_zims(session: Session) -> list:
+    """The English Wikipedia Zims, best first: maxi, nopic, mini, then any other; newest first within each."""
+    zims = []
+    for zim in session.query(Zim).all():
+        try:
+            name, date = parse_name(zim.path)
+        except ValueError:
+            continue
+        if not name.startswith(WIKIPEDIA_PREFIX):
+            continue
+        flavor = name.rsplit('_', 1)[-1]
+        rank = WIKIPEDIA_FLAVORS.index(flavor) if flavor in WIKIPEDIA_FLAVORS else len(WIKIPEDIA_FLAVORS)
+        zims.append((rank, -date.timestamp(), zim))
+    return [zim for *_, zim in sorted(zims, key=lambda i: i[:2])]
+
+
+def article_paths(wiki_title: str) -> List[str]:
+    """The paths a Wikipedia article may have in a Zim: the title, then the old `A/` namespace."""
+    title = wiki_title.replace(' ', '_')
+    return [title, f'A/{title}']
+
+
+async def find_wikipedia_article(session: Session, wiki_title: Optional[str], name: str) -> Optional[dict]:
+    """Where to read about a species: its article in the best Wikipedia Zim that has it, else a search for its name.
+    None when there is no Wikipedia Zim."""
+    zims = wikipedia_zims(session)
+    if not zims:
+        return None
+
+    if wiki_title:
+        jobs = [dict(op='find', path=str(zim.path), paths=article_paths(wiki_title)) for zim in zims]
+        try:
+            results = await run_libzim_jobs(jobs)
+        except Exception as e:
+            logger.error(f'Could not look for {wiki_title!r} in Wikipedia', exc_info=e)
+            results = []
+        for zim, result in zip(zims, results):
+            if path := result.get('found'):
+                return dict(zim_id=zim.id, path=path, title=result.get('title'),
+                            url=f'/api/zim/{zim.id}/entry/{urllib.parse.quote(path)}')
+
+    return dict(zim_id=None, path=None, title=None, url=f'/search?q={urllib.parse.quote(name)}')

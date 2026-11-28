@@ -1,10 +1,15 @@
 import gzip
 import json
+import sqlite3
 import struct
+from collections import Counter
 from pathlib import Path
 from typing import Callable
 
 import pytest
+
+from modules.map import lib
+from modules.map.species import HIGH_GRID, LOOKUP_GRID, LOW_GRID, SCHEMA, cell_id, encode_cells, pack_name
 
 PROTOMAPS_LAYERS = ('boundaries', 'buildings', 'earth', 'landcover', 'landuse', 'places', 'pois', 'roads', 'water')
 
@@ -69,3 +74,33 @@ def test_nuclear_config(test_directory, monkeypatch):
     config.initialize()
     monkeypatch.setattr(nuclear, 'TEST_MAP_NUCLEAR_CONFIG', config)
     yield config
+
+
+@pytest.fixture
+def make_species_pack(test_directory) -> Callable:
+    """Write a species pack to the species directory, the way the build script lays one out.
+
+    `species` is a list of dicts: taxon_id, name, common_name, wiki_title, grp, and `points`, the (lat, lon) of each
+    observation (all precise)."""
+    def _(region: str, species: list, version: str = '20261123') -> Path:
+        path = lib.get_species_directory() / pack_name(region, version)
+        with sqlite3.connect(path) as db:
+            db.executescript(SCHEMA)
+            db.executemany('INSERT INTO meta (key, value) VALUES (?, ?)',
+                           [('region', region), ('version', version)])
+            for i in species:
+                points = i['points']
+                lats, lons = [p[0] for p in points], [p[1] for p in points]
+                db.execute('INSERT INTO species VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', (
+                    i['taxon_id'], i['name'], i.get('common_name'), i.get('wiki_title'), i.get('grp', 0),
+                    len(points), min(lats), min(lons), max(lats), max(lons),
+                    encode_cells(cell_id(*p, LOW_GRID) for p in points),
+                    encode_cells(cell_id(*p, HIGH_GRID) for p in points),
+                ))
+                counts = Counter(cell_id(*p, LOOKUP_GRID) for p in points)
+                db.executemany('INSERT INTO cell_species VALUES (?, ?, ?)',
+                               [(cell, i['taxon_id'], count) for cell, count in counts.items()])
+            db.execute("INSERT INTO species_fts(species_fts) VALUES ('rebuild')")
+        return path
+
+    return _

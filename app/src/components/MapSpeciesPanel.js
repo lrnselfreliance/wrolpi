@@ -39,6 +39,22 @@ export function rangeLayers(hasHigh) {
     ];
 }
 
+// "Zoom to range" leaves out this share of the dots on each side, so a few planted or misplaced outliers do not
+// zoom the map out to a continent.  They are still drawn.
+const OUTLIERS = 0.02;
+const MIN_DOTS_TO_TRIM = 20;
+
+// [[west, south], [east, north]] of a range's dots, without its outliers; null when it has none.
+export function rangeBounds(features) {
+    const points = (features || []).map((f) => f.geometry.coordinates);
+    if (points.length === 0) return null;
+    const lons = points.map((p) => p[0]).sort((a, b) => a - b);
+    const lats = points.map((p) => p[1]).sort((a, b) => a - b);
+    const trim = points.length >= MIN_DOTS_TO_TRIM ? Math.floor(points.length * OUTLIERS) : 0;
+    const last = points.length - 1 - trim;
+    return [[lons[trim], lats[trim]], [lons[last], lats[last]]];
+}
+
 function eraseRange(map) {
     try {
         Object.values(RANGE_LAYERS).forEach((id) => map.getLayer(id) && map.removeLayer(id));
@@ -112,7 +128,7 @@ export function WikipediaLink({wikipedia, name}) {
     return <Link to={wikipedia.url}>Search for {name}</Link>;
 }
 
-function SpeciesDetails({map, species, onBack}) {
+function SpeciesDetails({map, species, onBack, panelRef}) {
     const [details, setDetails] = useState(undefined);
     const [range, setRange] = useState(null);
     const rangeRef = useRef(null);
@@ -151,9 +167,21 @@ function SpeciesDetails({map, species, onBack}) {
     }, [map]);
 
     const bbox = details?.bbox || species.bbox;
+    const bounds = rangeBounds(range?.low?.features) || (bbox && [[bbox[0], bbox[1]], [bbox[2], bbox[3]]]);
     const zoomToRange = () => {
-        if (!bbox) return;
-        map.fitBounds([[bbox[0], bbox[1]], [bbox[2], bbox[3]]], {padding: 40, maxZoom: 12});
+        if (!bounds) return;
+        // Not behind the panel: beside it on a wide map, above it on a narrow one.
+        const padding = {top: 40, right: 60, bottom: 40, left: 40};
+        const panel = panelRef?.current?.getBoundingClientRect();
+        const canvas = map.getContainer?.()?.getBoundingClientRect();
+        if (panel && canvas) {
+            if (canvas.width > panel.width * 2) {
+                padding.left = panel.width + 40;
+            } else {
+                padding.bottom = Math.min(panel.height + 40, canvas.height / 2);
+            }
+        }
+        map.fitBounds(bounds, {padding, maxZoom: 12});
     };
     const dots = range ? (range.low?.features?.length || 0) : null;
 
@@ -170,7 +198,7 @@ function SpeciesDetails({map, species, onBack}) {
             {dots !== null && ` ${number(dots)} places on the map.`}
         </div>
         <div style={{display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap"}}>
-            <Button size="xs" icon="expand arrows alternate" disabled={!bbox} onClick={zoomToRange}>Zoom to range</Button>
+            <Button size="xs" icon="expand arrows alternate" disabled={!bounds} onClick={zoomToRange}>Zoom to range</Button>
             <WikipediaLink wikipedia={details === undefined ? undefined : (details?.wikipedia ?? null)}
                            name={species.name}/>
         </div>
@@ -188,6 +216,7 @@ export default function MapSpeciesPanel({map, onClose}) {
     const [result, setResult] = useState(null);
     const [selected, setSelected] = useState(null);
     const generation = useRef(0);
+    const panelRef = useRef(null);
 
     const search = useCallback(async () => {
         if (!map) return;
@@ -225,7 +254,7 @@ export default function MapSpeciesPanel({map, onClose}) {
 
     let body;
     if (selected) {
-        body = <SpeciesDetails map={map} species={selected} onBack={() => setSelected(null)}/>;
+        body = <SpeciesDetails map={map} species={selected} onBack={() => setSelected(null)} panelRef={panelRef}/>;
     } else if (result === null) {
         body = <div style={{color: "var(--muted)"}}>Searching…</div>;
     } else if (result.packs === 0) {
@@ -258,7 +287,7 @@ export default function MapSpeciesPanel({map, onClose}) {
         </>;
     }
 
-    return <div role="dialog" aria-label="Species" style={{
+    return <div ref={panelRef} role="dialog" aria-label="Species" style={{
         position: "absolute", left: "0.75rem", bottom: "2.5rem", zIndex: 1002,
         // Half the screen at most, so the range stays in sight above it; never under the map's buttons on the right.
         width: "20rem", maxWidth: "calc(100% - 4.5rem)", maxHeight: "min(calc(100% - 7rem), 50vh)", overflowY: "auto",

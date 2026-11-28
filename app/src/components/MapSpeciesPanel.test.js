@@ -2,7 +2,9 @@ import React from 'react';
 import {act, screen, waitFor} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {renderWithProviders as render} from '../test-utils';
-import MapSpeciesPanel, {HIGH_ZOOM, RANGE_LAYERS, RANGE_SOURCES, rangeLayers, WikipediaLink} from './MapSpeciesPanel';
+import MapSpeciesPanel, {
+    HIGH_ZOOM, RANGE_LAYERS, RANGE_SOURCES, rangeBounds, rangeLayers, WikipediaLink,
+} from './MapSpeciesPanel';
 
 jest.mock('../api', () => ({
     ...jest.requireActual('../api'),
@@ -72,6 +74,28 @@ describe('rangeLayers', () => {
         const layers = rangeLayers(false);
         expect(layers).toHaveLength(1);
         expect(layers[0].maxzoom).toBeUndefined();
+    });
+});
+
+describe('rangeBounds', () => {
+    const at = (points) => points.map(([lon, lat]) => ({geometry: {coordinates: [lon, lat]}}));
+
+    test('a few dots: all of them', () => {
+        expect(rangeBounds(at([[-120, 37], [-118, 36], [-119, 38]]))).toEqual([[-120, 36], [-118, 38]]);
+    });
+
+    test('many dots: without the outliers on each side', () => {
+        // 98 dots in the Sierra Nevada, one planted far north and one far south.
+        const sierra = Array.from({length: 98}, (_, i) => [-120 + i * 0.02, 36 + i * 0.02]);
+        const bounds = rangeBounds(at([...sierra, [-122.3, 47.6], [-118.2, 34.0]]));
+        expect(bounds[0][1]).toBeGreaterThan(34.0);
+        expect(bounds[1][1]).toBeLessThan(47.6);
+        expect(bounds[0][0]).toBeGreaterThan(-122.3);
+    });
+
+    test('no dots: none', () => {
+        expect(rangeBounds([])).toBeNull();
+        expect(rangeBounds(undefined)).toBeNull();
     });
 });
 
@@ -149,7 +173,8 @@ describe('MapSpeciesPanel', () => {
         expect(Object.keys(map.layers)).toHaveLength(2);
 
         await userEvent.click(screen.getByRole('button', {name: 'Zoom to range'}));
-        expect(map.fitBounds).toHaveBeenCalledWith([[-124.9, 25.9], [-104.0, 49.4]], {padding: 40, maxZoom: 12});
+        // The bounds of the dots drawn.
+        expect(map.fitBounds).toHaveBeenCalledWith([[-111, 40], [-110.8, 40]], expect.objectContaining({maxZoom: 12}));
 
         await userEvent.click(screen.getByRole('button', {name: 'Back'}));
         expect(Object.keys(map.layers)).toHaveLength(0);

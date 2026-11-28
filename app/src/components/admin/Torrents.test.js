@@ -1,5 +1,5 @@
 import React from 'react';
-import {fireEvent, screen, waitFor, within} from '@testing-library/react';
+import {act, fireEvent, screen, waitFor, within} from '@testing-library/react';
 import {render} from '../../test-utils';
 import {TorrentsPage} from './Torrents';
 import {
@@ -71,7 +71,70 @@ describe('TorrentsPage', () => {
         getTorrents.mockResolvedValue(status({running: false, error: 'Cannot reach qBittorrent', torrents: []}));
         render(<TorrentsPage/>);
         expect(await screen.findByText('qBittorrent is not running')).toBeInTheDocument();
-        expect(screen.getByText(/No torrents yet/)).toBeInTheDocument();
+        // Its torrents are still in the config; the list is unknown, not empty.
+        expect(screen.queryByText(/No torrents yet/)).not.toBeInTheDocument();
+        expect(screen.getByText(/cannot be shown while qBittorrent is not running/)).toBeInTheDocument();
+    });
+
+    test('says there are no torrents only when qBittorrent says so', async () => {
+        getTorrents.mockResolvedValue(status({torrents: []}));
+        render(<TorrentsPage/>);
+        expect(await screen.findByText(/No torrents yet/)).toBeInTheDocument();
+    });
+
+    test('peers cannot connect while the VPN is down', async () => {
+        // qBittorrent's own flag is not the VPN.
+        getTorrents.mockResolvedValue(status({vpn: {state: 'stopped'}}));
+        render(<TorrentsPage/>);
+        await screen.findByText('planet.pmtiles');
+        expect(screen.getByTestId('torrents-transfer')).not.toHaveTextContent('Peers can connect');
+    });
+
+    test('WROL Mode is named, not "until it connects"', async () => {
+        getTorrents.mockResolvedValue(status({vpn: {state: 'wrol_mode'}}));
+        render(<TorrentsPage/>);
+        expect(await screen.findByText(/Torrents are stopped: WROL Mode is on/)).toBeInTheDocument();
+        expect(screen.queryByText(/until it connects/)).not.toBeInTheDocument();
+    });
+
+    test('a failed refresh is shown, and the last VPN state is not presented as current', async () => {
+        jest.useFakeTimers();
+        try {
+            render(<TorrentsPage/>);
+            await waitFor(() => expect(screen.getByTestId('torrents-vpn')).toHaveTextContent('Connected'));
+            getTorrents.mockRejectedValue(new Error('The API is not responding'));
+            await act(async () => {
+                jest.advanceTimersByTime(5000);
+            });
+            expect(await screen.findByText(/The API is not responding/)).toBeInTheDocument();
+            expect(screen.getByTestId('torrents-vpn')).not.toHaveTextContent('Connected');
+            expect(screen.getByTestId('torrents-vpn')).toHaveTextContent('Unknown');
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    test('an older response does not replace a newer one', async () => {
+        jest.useFakeTimers();
+        try {
+            const resolvers = [];
+            getTorrents.mockImplementation(() => new Promise(resolve => resolvers.push(resolve)));
+            render(<TorrentsPage/>);
+            await waitFor(() => expect(resolvers.length).toBe(1));
+            await act(async () => {
+                jest.advanceTimersByTime(5000);
+            });
+            await waitFor(() => expect(resolvers.length).toBe(2));
+            await act(async () => {
+                resolvers[1](status());
+            });
+            await act(async () => {
+                resolvers[0](status({vpn: {state: 'error'}}));
+            });
+            expect(screen.getByTestId('torrents-vpn')).toHaveTextContent('Connected');
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     test('pause and resume', async () => {
@@ -107,6 +170,17 @@ describe('TorrentsPage', () => {
         fireEvent.change(within(dialog).getByLabelText('After hours seeding'), {target: {value: '24'}});
         fireEvent.click(within(dialog).getByText('Save'));
         await waitFor(() => expect(setTorrentShareLimits).toHaveBeenCalledWith(HASH, 2, 1440));
+    });
+
+    test('seeding hours keep what was saved', async () => {
+        // 90 minutes is 1.5 hours, not 2; saving without a change keeps 90.
+        getTorrents.mockResolvedValue(status({torrents: [{...planet, seed_time_limit: 90}]}));
+        render(<TorrentsPage/>);
+        fireEvent.click(await screen.findByLabelText('Seeding limits'));
+        const dialog = await screen.findByRole('dialog');
+        expect(within(dialog).getByLabelText('After hours seeding')).toHaveValue('1.5');
+        fireEvent.click(within(dialog).getByText('Save'));
+        await waitFor(() => expect(setTorrentShareLimits).toHaveBeenCalledWith(HASH, null, 90));
     });
 
     test('speed limits', async () => {

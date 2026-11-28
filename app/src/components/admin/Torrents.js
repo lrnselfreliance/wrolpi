@@ -90,17 +90,24 @@ function SpeedLimitsModal({limits, open, onClose, onSaved}) {
     </Modal>;
 }
 
+// Seeding time is saved in minutes, and edited in hours (to 2 decimals, so every whole minute comes back the same).
+const minutesToHours = (minutes) => minutes == null ? '' : Math.round(minutes / 60 * 100) / 100;
+
 function ShareLimitsModal({torrent, onClose, onSaved}) {
     const [ratio, setRatio] = React.useState(torrent.seed_ratio_limit ?? '');
-    const [hours, setHours] = React.useState(
-        torrent.seed_time_limit == null ? '' : Math.round(torrent.seed_time_limit / 60));
+    const savedHours = minutesToHours(torrent.seed_time_limit);
+    const [hours, setHours] = React.useState(savedHours);
     const [saving, setSaving] = React.useState(false);
 
     const save = async () => {
         setSaving(true);
         try {
-            await setTorrentShareLimits(torrent.hash, ratio === '' ? null : Number(ratio),
-                hours === '' ? null : Math.round(Number(hours) * 60));
+            let minutes = hours === '' ? null : Math.round(Number(hours) * 60);
+            if (hours === savedHours) {
+                // Unchanged: what was saved, exactly.
+                minutes = torrent.seed_time_limit ?? null;
+            }
+            await setTorrentShareLimits(torrent.hash, ratio === '' ? null : Number(ratio), minutes);
             onSaved();
             onClose();
         } catch (e) {
@@ -117,7 +124,7 @@ function ShareLimitsModal({torrent, onClose, onSaved}) {
             <Group grow>
                 <NumberInput label='At ratio (uploaded ÷ size)' min={0} step={0.1} decimalScale={2} value={ratio}
                              onChange={setRatio}/>
-                <NumberInput label='After hours seeding' min={0} value={hours} onChange={setHours}/>
+                <NumberInput label='After hours seeding' min={0} decimalScale={2} value={hours} onChange={setHours}/>
             </Group>
         </Modal.Content>
         <Modal.Actions>
@@ -228,20 +235,31 @@ export function TorrentsPage() {
     const [error, setError] = React.useState(null);
     const [limitsOpen, setLimitsOpen] = React.useState(false);
     const [navColor] = useLocalStorage('nav_color', 'violet');
+    // Only the newest request may be shown; an older one can answer last.
+    const generation = React.useRef(0);
 
     const fetchTorrents = React.useCallback(async () => {
+        const current = ++generation.current;
         try {
-            setStatus(await getTorrents());
-            setError(null);
+            const newStatus = await getTorrents();
+            if (current === generation.current) {
+                setStatus(newStatus);
+                setError(null);
+            }
         } catch (e) {
-            setError(e.message);
+            if (current === generation.current) {
+                setError(e.message);
+            }
         }
     }, []);
 
     React.useEffect(() => {
         fetchTorrents();
         const interval = setInterval(fetchTorrents, REFRESH_MS);
-        return () => clearInterval(interval);
+        return () => {
+            generation.current++;
+            clearInterval(interval);
+        };
     }, [fetchTorrents]);
 
     if (!status) {
@@ -251,8 +269,10 @@ export function TorrentsPage() {
         </Panel>;
     }
 
-    const vpn = status.vpn || {};
-    const vpnState = vpnStates[vpn.state] || vpnStates.stopped;
+    // After a failed refresh, the last VPN state is not presented as current.
+    const vpn = error ? {} : (status.vpn || {});
+    const vpnState = error ? {label: 'Unknown', kind: 'pending'} : (vpnStates[vpn.state] || vpnStates.stopped);
+    const vpnConnected = vpn.state === 'connected';
     const limits = status.limits || {};
     const webUiUrl = `https://${window.location.hostname}:8091`;
     const torrents = status.torrents || [];
@@ -266,13 +286,20 @@ export function TorrentsPage() {
                 {vpn.forwarded_port && <> · Port <b>{vpn.forwarded_port}</b></>}
                 {' · '}<Link to={VPN_SETTINGS_PATH}>VPN settings</Link>
             </p>
-            {vpn.state !== 'connected' && <Message kind='warning'>
+            {error && <Message kind='error' title='Could not refresh torrents'>
+                {error}. What is shown may be out of date.
+            </Message>}
+            {!error && vpn.state === 'wrol_mode' && <Message kind='warning'>
+                Torrents are stopped: WROL Mode is on. They start again when WROL Mode is turned off.
+            </Message>}
+            {!error && !vpnConnected && vpn.state !== 'wrol_mode' && <Message kind='warning'>
                 Torrents only use the VPN, so they are stopped until it connects.
             </Message>}
             {!status.running && <Message kind='error' title='qBittorrent is not running'>{status.error}</Message>}
             {status.running && <p data-testid='torrents-transfer'>
-                {connectionText(status.connection_status)}
-                {connectionText(status.connection_status) && ' · '}
+                {/* qBittorrent's own connection flag is not the VPN: peers reach it only through a connected VPN. */}
+                {vpnConnected && connectionText(status.connection_status)}
+                {vpnConnected && connectionText(status.connection_status) && ' · '}
                 ▲ {humanBandwidth(status.upload_speed || 0)} ▼ {humanBandwidth(status.download_speed || 0)}
                 {' · '}Limits: ▲ {limits.upload ? `${limits.upload} KiB/s` : 'unlimited'}
                 {' '}▼ {limits.download ? `${limits.download} KiB/s` : 'unlimited'}
@@ -289,7 +316,9 @@ export function TorrentsPage() {
         </Panel>
 
         <Panel>
-            {torrents.length === 0
+            {!status.running
+                ? <p>The torrents cannot be shown while qBittorrent is not running.</p>
+                : torrents.length === 0
                 ? <p>No torrents yet. Add one from the <Link to='/'>Download menu</Link>.</p>
                 : <Table>
                     <Table.Header>

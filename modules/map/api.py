@@ -194,7 +194,8 @@ async def get_species(request: Request, taxon_id: int):
 
 
 @map_bp.get('/species/<taxon_id:int>/range')
-@openapi.description("A species' range: the cells (as differences) of grid=low (0.1°, all) or high (0.02°, precise only)")
+@openapi.description("A species' range: the cells (as differences) of grid=low (0.1°, every observation) or high "
+                     "(0.02°, precise ones)")
 async def get_species_range(request: Request, taxon_id: int):
     grid = request.args.get('grid', 'low')
     if grid not in ('low', 'high'):

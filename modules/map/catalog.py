@@ -233,8 +233,10 @@ MAP_REGIONS = [
 
 MAP_REGIONS_BY_NAME = {r['name']: r for r in MAP_REGIONS}
 
-# Species pack sizes, measured from the 20261123 packs.  Regions without a pack (terrain) are not listed.
+# Species pack sizes, measured from the 20261123 packs.  Regions without a pack (terrain) are not listed.  `planet` is
+# every region in one pack.
 SPECIES_SIZE_ESTIMATES = {
+    'planet': 1200 * MB,
     'us-west': 78 * MB,
     'us-central': 83 * MB,
     'us-east': 154 * MB,

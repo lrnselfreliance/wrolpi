@@ -401,3 +401,53 @@ def test_main_unknown_region(test_directory):
     argv = ['build_inat_regions.py', str(test_directory), str(test_directory), '--regions', 'atlantis']
     with mock.patch('sys.argv', argv), pytest.raises(SystemExit):
         build.main()
+
+
+def test_merge_packs(test_directory, dwca_path, taxa, taxonomy_path):
+    """The planet pack is every region's pack merged: counts and months summed, ranges and bboxes joined."""
+    regions = build.bbox_regions(US_REGIONS)
+    paths = build.split_by_region(build.read_observations(dwca_path), taxa, regions, test_directory)
+    names = build.load_english_names(taxonomy_path)
+    packs = []
+    for region, bbox in regions:
+        if region in paths:
+            packs.append(test_directory / build.pack_name(region, '20261123'))
+            build.build_pack(paths[region], region, bbox, taxa, WIKIDATA, '20261123', packs[-1], names)
+    planet = test_directory / build.pack_name('planet', '20261123')
+    stats = build.merge_packs(packs, planet, '20261123')
+    assert stats['species'] == 4
+
+    db = sqlite3.connect(planet)
+    meta = dict(db.execute('SELECT key, value FROM meta'))
+    assert (meta['region'], meta['version'], meta['bbox']) == ('planet', '20261123', '-180.0,-90.0,180.0,90.0')
+    # The boundary robin is in both regions' packs, so it is counted twice: 4 in us-west, 1 in us-central.
+    robin = db.execute('SELECT common_name, obs_count, min_lat, max_lon, range_low, months, other_names FROM species'
+                       ' WHERE taxon_id = 12727').fetchone()
+    assert robin[:4] == ('American Robin', 5, BOUNDARY[0], BOUNDARY[1])
+    assert decode_cells(robin[4]) == sorted({cell_id(*p, LOW_GRID) for p in (BEND, PRINEVILLE, BOUNDARY)})
+    assert decode_months(robin[5]) == [0, 0, 0, 0, 2, 1, 2, 0, 0, 0, 0, 0]
+    assert robin[6] == 'Robin Redbreast; Migratory Thrush'
+    boundary = cell_id(*BOUNDARY, LOOKUP_GRID)
+    assert db.execute('SELECT obs_count, months FROM cell_species WHERE cell = ? AND taxon_id = 12727',
+                      (boundary,)).fetchone() == (2, 1 << 6)
+    assert db.execute("SELECT rowid FROM species_fts WHERE species_fts MATCH '\"redbreast\"*'").fetchall() == [(12727,)]
+
+
+def test_main_planet_merge_only(test_directory, dwca_path, taxa_path, taxonomy_path):
+    """--planet --merge-only makes the planet pack from the region packs of a finished build, and adds it to the
+    manifest."""
+    work_dir, output_dir = test_directory / 'work', test_directory / 'out'
+    argv = ['build_inat_regions.py', str(work_dir), str(output_dir), '--dwca', str(dwca_path), '--taxa',
+            str(taxa_path), '--taxonomy', str(taxonomy_path), '--regions', 'us-west,us-central', '--no-sign']
+    with mock.patch('sys.argv', argv), mock.patch.object(build, 'query_wikidata', return_value=[]):
+        build.main()
+    with mock.patch('sys.argv', argv + ['--planet', '--merge-only', '--version', '20261123']), \
+            mock.patch.object(build, 'read_observations') as read_observations:
+        build.main()
+    read_observations.assert_not_called()
+    manifest = json.loads((output_dir / 'manifest.json').read_text())
+    assert set(manifest['regions']) == {'us-west', 'us-central', 'planet'}
+    assert (output_dir / '20261123' / 'inat-planet-20261123.species.db').is_file()
+
+    with mock.patch('sys.argv', argv + ['--merge-only', '--version', '20261123']), pytest.raises(SystemExit):
+        build.main()

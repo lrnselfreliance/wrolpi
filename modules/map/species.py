@@ -18,11 +18,13 @@ import re
 from typing import Iterable, List, Optional, Tuple
 import zlib
 
-__all__ = ['GROUPS', 'GROUP_NAMES', 'LOW_GRID', 'HIGH_GRID', 'LOOKUP_GRID', 'SPECIES_DB_SUFFIX', 'SCHEMA',
+__all__ = ['GROUPS', 'GROUP_NAMES', 'LOW_GRID', 'HIGH_GRID', 'LOOKUP_GRID', 'PLANET', 'SPECIES_DB_SUFFIX', 'SCHEMA',
            'cell_id', 'cell_center', 'encode_cells', 'decode_cells', 'pack_name', 'parse_pack_name',
            'month_bit', 'mask_months', 'encode_months', 'decode_months']
 
 SPECIES_DB_SUFFIX = '.species.db'
+# The pack of every region merged.  Where it is downloaded, it is read instead of the regions' packs.
+PLANET = 'planet'
 # A region is lowercase words joined by hyphens; a version is the export's date.
 PACK_NAME_PATTERN = re.compile(r'inat-([a-z0-9]+(?:-[a-z0-9]+)*)-(\d{8})' + re.escape(SPECIES_DB_SUFFIX))
 

@@ -16,8 +16,8 @@ from typing import Dict, Iterable, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
 from modules.map import lib
-from modules.map.species import (GROUP_NAMES, HIGH_GRID, LOOKUP_GRID, LOW_GRID, cell_center, cell_id, decode_cells,
-                                 decode_months, mask_months)
+from modules.map.species import (GROUP_NAMES, HIGH_GRID, LOOKUP_GRID, LOW_GRID, PLANET, cell_center, cell_id,
+                                 decode_cells, decode_months, mask_months)
 from modules.zim.lib import parse_name, run_libzim_jobs
 from modules.zim.models import Zim
 from wrolpi.common import logger
@@ -83,9 +83,14 @@ def fts_query(q: str) -> Optional[str]:
 
 
 def species_packs() -> List[Path]:
-    """The downloaded species packs, one per region, the newest versions first (their names are preferred)."""
+    """The downloaded species packs, one per region, the newest versions first (their names are preferred).
+
+    The planet pack holds every region: when it is downloaded, it is the only one read, so no observation is counted
+    twice."""
     directory = lib.get_species_directory()
     files = sorted(lib.get_species_files(), key=lambda i: i['version'], reverse=True)
+    if planet := [i for i in files if i['region'] == PLANET]:
+        files = planet
     return [directory / i['name'] for i in files]
 
 

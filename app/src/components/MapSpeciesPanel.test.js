@@ -3,7 +3,7 @@ import {act, screen, waitFor, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {renderWithProviders as render} from '../test-utils';
 import MapSpeciesPanel, {
-    HIGH_ZOOM, MonthsBar, MonthsSeen, RANGE_LAYERS, RANGE_SOURCES, rangeBounds, rangeGeoJSON, rangeLayers,
+    HIGH_ZOOM, MonthsBar, MonthsSeen, RANGE_LAYERS, RANGE_SOURCES, rangeBounds, rangeGeoJSON, rangeLayers, regionNames,
     SPECIES_LAYER_PREFIX,
     SpeciesHerePopup, WikipediaLink,
 } from './MapSpeciesPanel';
@@ -130,6 +130,12 @@ describe('rangeLayers', () => {
         expect(layers).toHaveLength(1);
         expect(layers[0].maxzoom).toBeUndefined();
     });
+});
+
+test('regionNames: the planet pack is not named', () => {
+    expect(regionNames(['us-west', 'us-central'])).toBe('us-west, us-central');
+    expect(regionNames(['planet'])).toBe('');
+    expect(regionNames(undefined)).toBe('');
 });
 
 describe('rangeGeoJSON', () => {

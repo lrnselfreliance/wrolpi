@@ -380,3 +380,12 @@ async def test_wikipedia_stops_at_first_article(test_session, test_directory, zi
     assert article['path'] == 'one'
     run.assert_called_once()
     assert run.call_args[0][0][0]['path'].endswith('wikipedia_en_all_maxi_2026-01.zim')
+
+
+def test_planet_pack_is_read_alone(test_directory, make_species_pack):
+    """With the planet pack downloaded, the regions' packs (which it holds) are not read too."""
+    make_species_pack('us-west', [{**ASPEN, 'points': [BEND] * 3}])
+    make_species_pack('planet', [{**ASPEN, 'points': [BEND] * 3 + [DENVER]}])
+    aspen = species_search.get_species(1)
+    assert (aspen['obs_count'], aspen['regions']) == (4, ['planet'])
+    assert species_search.search_species(lat=BEND[0], lon=BEND[1])[0]['near_count'] == 3

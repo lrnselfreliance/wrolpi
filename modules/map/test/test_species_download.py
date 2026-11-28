@@ -42,7 +42,7 @@ def test_species_catalog(test_directory):
     """Every map region with a bbox has a species pack; terrain does not."""
     catalog = lib.get_species_catalog()
     regions = {i['region'] for i in catalog}
-    assert regions == {i['region'] for i in MAP_REGIONS if i['bbox']}
+    assert regions == {i['region'] for i in MAP_REGIONS if i['bbox']} | {'planet'}
     assert 'terrain-z0-8' not in regions
     us_west, = [i for i in catalog if i['region'] == 'us-west']
     assert us_west['name'] == 'United States (West)'
@@ -89,6 +89,8 @@ async def test_species_subscribe(async_client, test_session, test_directory):
     await lib.species_subscribe(test_session, 'us-alaska')
     await lib.species_subscribe(test_session, 'us-west')
     await lib.species_subscribe(test_session, 'us-west')  # Not duplicated.
+    await lib.species_subscribe(test_session, 'planet')
+    await lib.species_unsubscribe(test_session, 'planet')
 
     assert lib.get_species_subscriptions(test_session) == [{'region': 'us-alaska'}, {'region': 'us-west'}]
     download = lib._get_species_download(test_session)

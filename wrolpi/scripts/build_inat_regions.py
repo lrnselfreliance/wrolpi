@@ -5,7 +5,8 @@ manifest, for the CDN.
 Usage:
     python wrolpi/scripts/build_inat_regions.py <work_dir> <output_dir> [--regions us-west,us-central]
                                                 [--dwca FILE] [--taxa FILE] [--taxonomy FILE] [--cdn-base URL]
-                                                [--version YYYYMMDD] [--reuse-split] [--no-sign]
+                                                [--version YYYYMMDD] [--reuse-split] [--planet [--merge-only]]
+                                                [--no-sign]
 
 Run by the maintainers, monthly, on a machine with the Internet and ~200 GB free.  WROLPi devices never contact
 iNaturalist or Wikidata; they download these packs.
@@ -22,11 +23,14 @@ Sources:
 
 Steps:
   1. Download the sources into <work_dir> (skipped when the file there is already the published size).
-  2. One streamed pass over the observations (or, with --reuse-split, the work files of the last build): keep those with coordinates, roll each up to its species, and append
-     it to the work file of every region whose bbox contains it (map regions overlap at their edges).
+  2. One streamed pass over the observations (or, with --reuse-split, the work files of the last build): keep those
+     with coordinates, roll each up to its species, and append it to the work file of every region whose bbox
+     contains it (map regions overlap at their edges).
   3. Ask Wikidata about every species found.
   4. For each region: count, grid and compress (see modules/map/species.py) into its species.db.
-  5. sha256 + signed meta4 of each pack, and the signed manifest.json.  Upload <output_dir> to the CDN base.
+  5. With --planet, one more pack of every region merged (`inat-planet-<version>.species.db`); --merge-only makes it
+     from the region packs already in <output_dir>/<version>.
+  6. sha256 + signed meta4 of each pack, and the signed manifest.json.  Upload <output_dir> to the CDN base.
 """
 import argparse
 import collections
@@ -52,8 +56,8 @@ import requests
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from modules.map.catalog import MAP_REGIONS
-from modules.map.species import (GROUPS, HIGH_GRID, LOOKUP_GRID, LOW_GRID, SCHEMA, cell_id, encode_cells,
-                                 encode_months, month_bit, pack_name)
+from modules.map.species import (GROUPS, HIGH_GRID, LOOKUP_GRID, LOW_GRID, PLANET, SCHEMA, cell_id, decode_cells,
+                                 decode_months, encode_cells, encode_months, month_bit, pack_name)
 from wrolpi.scripts.build_map_regions import format_size, sign_manifest, write_meta4
 
 DWCA_URL = 'https://static.inaturalist.org/observations/gbif-observations-dwca.zip'
@@ -419,6 +423,88 @@ def build_pack(region_path: Path, region: str, bbox, taxa: Taxa, wikidata: Dict[
                 low_dots=len(low), high_dots=len(high), lookup_rows=len(lookup), size=db_path.stat().st_size)
 
 
+# Species merged into the planet pack at a time; their range cells are held in memory together.
+MERGE_BATCH = 20_000
+
+
+def merge_packs(region_packs: List[Path], db_path: Path, version: str) -> dict:
+    """The planet pack: every region's pack merged into one.  Returns its statistics.
+
+    A species' counts and months are summed, its range cells and bbox joined, and its names are the first a pack has.
+    Each lookup cell's counts are summed and its months joined.  Map regions share their edges, so an observation
+    exactly on one is counted by both regions, and twice here; that is rare enough to leave."""
+    if db_path.exists():
+        db_path.unlink()
+    sources = [sqlite3.connect(f'{path.as_uri()}?mode=ro', uri=True) for path in region_packs]
+    db = sqlite3.connect(db_path)
+    try:
+        db.executescript(SCHEMA)
+        meta = dict(sources[0].execute('SELECT key, value FROM meta'))
+        meta.update(version=version, region=PLANET, bbox='-180.0,-90.0,180.0,90.0',
+                    observations=sum(int(dict(i.execute('SELECT key, value FROM meta')).get('observations', 0))
+                                     for i in sources),
+                    built=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'))
+        db.executemany('INSERT INTO meta (key, value) VALUES (?, ?)', [(k, str(v)) for k, v in meta.items()])
+
+        taxa = sorted({taxon for source in sources for taxon, in source.execute('SELECT taxon_id FROM species')})
+        columns = ('taxon_id, name, common_name, wiki_title, grp, obs_count, min_lat, min_lon, max_lat, max_lon,'
+                   ' range_low, range_high, months, other_names')
+        for start in range(0, len(taxa), MERGE_BATCH):
+            low, high = taxa[start], taxa[min(start + MERGE_BATCH, len(taxa)) - 1]
+            merged = dict()
+            for source in sources:
+                for row in source.execute(f'SELECT {columns} FROM species WHERE taxon_id BETWEEN ? AND ?',
+                                          (low, high)):
+                    (taxon, name, common, wiki, grp, count, min_lat, min_lon, max_lat, max_lon, range_low,
+                     range_high, months, other) = row
+                    if taxon not in merged:
+                        merged[taxon] = dict(name=name, common=common, wiki=wiki, grp=grp, count=0, bbox=None,
+                                             low=set(), high=set(), months=[0] * 12, other=other)
+                    species = merged[taxon]
+                    species['common'] = species['common'] or common
+                    species['wiki'] = species['wiki'] or wiki
+                    species['other'] = species['other'] or other
+                    species['count'] += count
+                    if min_lat is not None:
+                        b = species['bbox']
+                        species['bbox'] = (min_lat, min_lon, max_lat, max_lon) if b is None else (
+                            min(b[0], min_lat), min(b[1], min_lon), max(b[2], max_lat), max(b[3], max_lon))
+                    if range_low:
+                        species['low'].update(decode_cells(range_low))
+                    if range_high:
+                        species['high'].update(decode_cells(range_high))
+                    species['months'] = [a + b for a, b in zip(species['months'], decode_months(months))]
+            rows = []
+            for taxon, i in merged.items():
+                bbox = i['bbox'] or (None, None, None, None)
+                if bbox[0] is not None and bbox[3] - bbox[1] > 180:
+                    # Regions on both sides of the antimeridian: a min/max box would be the long way around.
+                    bbox = (None, None, None, None)
+                rows.append((taxon, i['name'], i['common'], i['wiki'], i['grp'], i['count'], *bbox,
+                             encode_cells(i['low']), encode_cells(i['high']) if i['high'] else None,
+                             encode_months(i['months']), i['other']))
+            db.executemany('INSERT INTO species VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', rows)
+            db.commit()
+
+        for path in region_packs:
+            db.execute('ATTACH DATABASE ? AS region', (str(path),))
+            db.execute('INSERT INTO cell_species (cell, taxon_id, obs_count, months)'
+                       ' SELECT cell, taxon_id, obs_count, months FROM region.cell_species WHERE true'
+                       ' ON CONFLICT (cell, taxon_id) DO UPDATE SET obs_count = obs_count + excluded.obs_count,'
+                       ' months = months | excluded.months')
+            db.commit()
+            db.execute('DETACH DATABASE region')
+        db.execute("INSERT INTO species_fts (species_fts) VALUES ('rebuild')")
+        db.commit()
+        db.execute('VACUUM')
+        species_count = db.execute('SELECT COUNT(*) FROM species').fetchone()[0]
+    finally:
+        db.close()
+        for source in sources:
+            source.close()
+    return dict(species=species_count, observations=int(meta['observations']), size=db_path.stat().st_size)
+
+
 def write_manifest(output_dir: Path, version: str, cdn_base: str, packs: Dict[str, Path], sign: bool = True) -> Path:
     """manifest.json: each region's pack URL, size and sha256 (from its signed meta4), then its signature."""
     regions, sizes, hashes = dict(), dict(), dict()
@@ -437,6 +523,16 @@ def write_manifest(output_dir: Path, version: str, cdn_base: str, packs: Dict[st
     return manifest_path
 
 
+def build_planet(packs: Dict[str, Path], pack_dir: Path, version: str):
+    """Merge the region packs into the planet pack, and add it to `packs`."""
+    start = time.time()
+    db_path = pack_dir / pack_name(PLANET, version)
+    stats = merge_packs([path for region, path in sorted(packs.items()) if region != PLANET], db_path, version)
+    packs[PLANET] = db_path
+    print(f'{PLANET}: {stats["species"]:,} species, {stats["observations"]:,} observations, '
+          f'{format_size(stats["size"])}, {time.time() - start:.0f}s', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description='Build iNaturalist species packs for the map regions.')
     parser.add_argument('work_dir', help='Downloads, work files and the Wikidata cache (kept between builds)')
@@ -450,6 +546,10 @@ def main():
                                           'date; to publish a rebuild of the same observations')
     parser.add_argument('--reuse-split', action='store_true',
                         help="Use the region work files of the last build instead of reading the observations")
+    parser.add_argument('--planet', action='store_true', help='Also build the planet pack: every region merged')
+    parser.add_argument('--merge-only', action='store_true',
+                        help='With --planet and --version: build only the planet pack, from the region packs already '
+                             'in <output_dir>/<version>')
     parser.add_argument('--no-sign', action='store_true', help='Skip the meta4 files and signatures (testing)')
     args = parser.parse_args()
 
@@ -462,6 +562,19 @@ def main():
         if unknown:
             parser.error(f'Unknown regions: {", ".join(sorted(unknown))}')
         regions = [r for r in regions if r[0] in wanted]
+
+    if args.merge_only:
+        if not (args.planet and args.version):
+            parser.error('--merge-only needs --planet and --version')
+        pack_dir = output_dir / args.version
+        packs = {name: pack_dir / pack_name(name, args.version) for name, _ in regions
+                 if (pack_dir / pack_name(name, args.version)).is_file()}
+        if not packs:
+            parser.error(f'--merge-only: no region packs in {pack_dir}')
+        build_planet(packs, pack_dir, args.version)
+        write_manifest(output_dir, args.version, args.cdn_base, packs, sign=not args.no_sign)
+        print(f'\nUpload the contents of {output_dir} to {args.cdn_base}')
+        return
 
     dwca_path = Path(args.dwca) if args.dwca else work_dir / 'gbif-observations-dwca.zip'
     taxa_path = Path(args.taxa) if args.taxa else work_dir / 'taxa.csv.gz'
@@ -508,6 +621,8 @@ def main():
         print(f'{region}: {stats["species"]:,} species, {stats["observations"]:,} observations, '
               f'{format_size(stats["size"])}, {time.time() - start:.0f}s', flush=True)
 
+    if args.planet:
+        build_planet(packs, pack_dir, version)
     write_manifest(output_dir, version, args.cdn_base, packs, sign=not args.no_sign)
     print(f'\nUpload the contents of {output_dir} to {args.cdn_base}')
 

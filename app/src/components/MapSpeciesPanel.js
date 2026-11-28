@@ -232,6 +232,9 @@ export function WikipediaLink({wikipedia, name}) {
     return <Link to={wikipedia.url}>Search for {name}</Link>;
 }
 
+// The regions a species was counted in, to say so; the planet pack is every region and is not named.
+export const regionNames = (regions) => (regions || []).filter((i) => i !== "planet").join(", ");
+
 function SpeciesDetails({map, species, onBack, onSelect, panelRef}) {
     // undefined while loading, null when it could not be had (the request said why).
     const [details, setDetails] = useState(undefined);
@@ -350,7 +353,8 @@ function SpeciesDetails({map, species, onBack, onSelect, panelRef}) {
         <MonthsBar counts={details?.months}/>
         <div style={{color: "var(--muted)", fontSize: "0.75rem"}}>
             Seen {number(details?.obs_count ?? species.obs_count)} times
-            {details?.regions?.length ? ` in ${details.regions.join(", ")}` : ""}.
+            {/* The planet pack is every region: it names none. */}
+            {regionNames(details?.regions) ? ` in ${regionNames(details.regions)}` : ""}.
             {dots !== null && ` ${number(dots)} places on the map.`}
         </div>
         <div style={{display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap"}}>

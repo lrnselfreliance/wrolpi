@@ -9,7 +9,7 @@ from modules.map import pmtiles
 from modules.map.catalog import MAP_REGIONS, MAP_REGIONS_BY_NAME, MANIFEST_URL, SPECIES_MANIFEST_URL, \
     SPECIES_SIZE_ESTIMATES
 from modules.map.config import get_maps_config
-from modules.map.species import SPECIES_DB_SUFFIX, parse_pack_name
+from modules.map.species import PLANET, SPECIES_DB_SUFFIX, parse_pack_name
 from wrolpi.common import get_media_directory, walk, logger, get_wrolpi_config, aiohttp_get, verify_gpg_signature
 from wrolpi.downloader import DownloadFrequency, Download, save_downloads_config, download_manager
 
@@ -215,10 +215,12 @@ def get_species_directory() -> Path:
 
 
 def get_species_catalog() -> List[dict]:
-    """The map regions that have a species pack."""
-    return [dict(name=i['name'], region=i['region'], bbox=i['bbox'],
-                 size_estimate=SPECIES_SIZE_ESTIMATES[i['region']])
-            for i in MAP_REGIONS if i['region'] in SPECIES_SIZE_ESTIMATES]
+    """The map regions that have a species pack, and the planet (every region in one pack)."""
+    planet = dict(name='Planet (every region)', region=PLANET, bbox='-180.0,-90.0,180.0,90.0',
+                  size_estimate=SPECIES_SIZE_ESTIMATES[PLANET])
+    return [planet] + [dict(name=i['name'], region=i['region'], bbox=i['bbox'],
+                            size_estimate=SPECIES_SIZE_ESTIMATES[i['region']])
+                       for i in MAP_REGIONS if i['region'] in SPECIES_SIZE_ESTIMATES]
 
 
 def get_species_files() -> List[dict]:

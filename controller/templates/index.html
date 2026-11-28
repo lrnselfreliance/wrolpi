@@ -1290,13 +1290,14 @@
 <script>
     /* ===== INLINE JAVASCRIPT - No external files ===== */
 
+    // The main WROLPi UI: Docker serves it on 8443, native on 443.  The Controller may be reached on any port
+    // (Docker: 8080 or 8443/controller/), so the port is chosen by deployment, never by the current URL.
+    var WROLPI_HTTPS_BASE = 'https://' + window.location.hostname
+        + ({{ 'true' if docker_mode else 'false' }} ? ':8443' : '');
+
     // Certificate trust detection.
     (function() {
-        var host = window.location.hostname;
-        var port = window.location.port;
-        // Docker: 8080 → 8443; native: 80/empty → 443 (default).
-        var httpsPort = (port === '8080') ? ':8443' : '';
-        var httpsBase = 'https://' + host + httpsPort;
+        var httpsBase = WROLPI_HTTPS_BASE;
 
         // Set the "Continue to WROLPi" link.
         var continueBtn = document.getElementById('cert-continue-btn');
@@ -2685,15 +2686,7 @@
                 currentScriptOutput = 'upgrade';
             }
 
-            const upgradeIsDocker = {{ 'true' if docker_mode else 'false' }};
-            let upgradeHttpsBase;
-            if (window.location.protocol === 'https:') {
-                upgradeHttpsBase = `https://${window.location.hostname}`;
-            } else if (upgradeIsDocker) {
-                upgradeHttpsBase = `https://${window.location.hostname}:8443`;
-            } else {
-                upgradeHttpsBase = `https://${window.location.hostname}`;
-            }
+            const upgradeHttpsBase = WROLPI_HTTPS_BASE;
 
             // Two-phase upgrade detection:
             // Phase 1: Wait for services to go DOWN (confirms upgrade actually started).
@@ -2834,16 +2827,7 @@
                     if (resp.ok) {
                         const data = await resp.json();
                         if (data.api && data.app) {
-                            const isDocker = {{ 'true' if docker_mode else 'false' }};
-                            let httpsBase;
-                            if (window.location.protocol === 'https:') {
-                                httpsBase = `https://${window.location.hostname}`;
-                            } else if (isDocker) {
-                                httpsBase = `https://${window.location.hostname}:8443`;
-                            } else {
-                                httpsBase = `https://${window.location.hostname}`;
-                            }
-                            window.location.href = `${httpsBase}/`;
+                            window.location.href = `${WROLPI_HTTPS_BASE}/`;
                         }
                     }
                 } catch (e) {
@@ -3065,11 +3049,7 @@
                     return (s.name === 'caddy' || s.name === 'web') && s.status === 'running';
                 });
                 if (appReady) {
-                    var host = window.location.hostname;
-                    var port = window.location.port;
-                    // Docker: 8080 → 8443; native: 80/empty → 443 (default).
-                    var httpsPort = (port === '8080') ? ':8443' : '';
-                    var httpsBase = 'https://' + host + httpsPort;
+                    var httpsBase = WROLPI_HTTPS_BASE;
                     proceedBtn.href = httpsBase;
                     proceedBtn.style.display = 'inline-block';
                     var viewFilesBtn = document.getElementById('view-files-btn');

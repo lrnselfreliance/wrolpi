@@ -139,8 +139,15 @@
 # Map tiles for ATAK and iTAK over plain HTTP: a phone must trust WROLPi's CA for HTTPS, and only once it has
 # is the HTTPS map source (/tiles/ on 443) usable.
 http://:8088 {
-	handle /tiles/* {
+	# /: a page saying what this port is.
+	@tiles path / /tiles /tiles/*
+	handle @tiles {
 		reverse_proxy tiles:9088
+	}
+	handle /favicon.ico {
+		root * /etc/caddy
+		rewrite * /favicon.ico
+		file_server
 	}
 	respond 404
 }

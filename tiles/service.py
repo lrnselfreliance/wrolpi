@@ -1,5 +1,6 @@
 """The tile service's HTTP server.
 
+    GET /, /tiles/               a page saying what this is, for a person who finds the port
     GET /tiles/{z}/{x}/{y}.jpg   a 256 px tile
     GET /tiles/wrolpi.xml        the map source for ATAK and iTAK (MOBAC XML), with this server's address in it
     GET /tiles/status            what the service is doing (the map's ATAK tab shows it)
@@ -20,9 +21,12 @@ must do because of it:
 """
 import asyncio
 import collections
+import html
 import logging
 import multiprocessing
+import os
 import time
+from urllib.parse import urlsplit
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from email.utils import formatdate
@@ -305,6 +309,59 @@ def base_url_of(request) -> str:
     return f'{scheme}://{host}'
 
 
+# The port of the WROLPi app's HTTPS (Caddy), for the page's links to it: 443 on a Raspberry Pi or Debian, the
+# published port of the web container in Docker (8443 by default).
+HTTPS_PORT = int(os.environ.get('TILES_HTTPS_PORT', 443))
+
+INDEX_HTML = '''<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WROLPi Map Tiles</title>
+<style>
+:root {{ color-scheme: light dark; --bg: #f3f4f3; --panel: #fff; --text: #222; --muted: #666; --border: #ccc;
+         --link: #2c5aa0; }}
+@media (prefers-color-scheme: dark) {{
+  :root {{ --bg: #1b1c1d; --panel: #262728; --text: #ddd; --muted: #999; --border: #444; --link: #8ab4f8; }}
+}}
+body {{ margin: 0; padding: 16px; background: var(--bg); color: var(--text);
+        font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }}
+main {{ max-width: 42rem; margin: 2rem auto; background: var(--panel); border: 1px solid var(--border);
+        border-radius: 6px; padding: 1.5rem; }}
+h1 {{ margin-top: 0; font-size: 1.5rem; }}
+a {{ color: var(--link); }}
+code {{ word-break: break-all; }}
+.muted {{ color: var(--muted); font-size: 0.875rem; }}
+</style>
+</head>
+<body>
+<main>
+<h1>WROLPi Map Tiles</h1>
+<p>This is the map tile service of a <a href="{app}">WROLPi</a>. It draws the WROLPi's map as tiles for
+ATAK (Android) and iTAK (iPhone), which can use it as a map source and download areas of it for offline use.</p>
+<p>To add the map to ATAK or iTAK, open this map source on the phone and open the file it downloads with the app:</p>
+<p><a href="{xml}"><code>{xml}</code></a></p>
+<p>The map's <a href="{atak}">ATAK tab</a> on the WROLPi has the steps, and what the tile service is doing.</p>
+<p class="muted">{maps} &middot; Map data &copy; OpenStreetMap contributors</p>
+</main>
+</body>
+</html>
+'''
+
+
+def index_html(base_url: str, map_count: int) -> str:
+    """The page a person finds at this port: what it is, and links to the map source and to WROLPi."""
+    hostname = urlsplit(base_url).hostname or 'localhost'
+    if ':' in hostname:
+        hostname = f'[{hostname}]'  # IPv6
+    app = f'https://{hostname}' + (f':{HTTPS_PORT}' if HTTPS_PORT != 443 else '')
+    maps_text = f'Drawn from {map_count} map file{"" if map_count == 1 else "s"}' if map_count else \
+        'There are no map files yet; download some on the WROLPi\'s Map page'
+    return INDEX_HTML.format(app=html.escape(f'{app}/'), atak=html.escape(f'{app}/map/atak'),
+                             xml=html.escape(f'{base_url}/tiles/wrolpi.xml'), maps=html.escape(maps_text))
+
+
 def create_app(service: TileService, name: str = 'wrolpi_tiles') -> Sanic:
     app = Sanic(name)
     # sanic-ext (installed for the API) would add OpenAPI docs and more, for nothing: seconds of startup on a Pi.
@@ -335,6 +392,11 @@ def create_app(service: TileService, name: str = 'wrolpi_tiles') -> Sanic:
         else:
             headers = {'Cache-Control': 'no-store', 'Expires': formatdate(0, usegmt=True)}
         return response.raw(data, content_type=render.CONTENT_TYPE, headers=headers)
+
+    @app.get('/', name='index')
+    @app.get('/tiles', name='tiles_index', strict_slashes=False)
+    async def get_index(request):
+        return response.html(index_html(base_url_of(request), len(app.ctx.service.maps)))
 
     @app.get('/tiles/wrolpi.xml')
     async def get_xml(request):

@@ -19,7 +19,7 @@ from modules.map.conftest import PROTOMAPS_LAYERS, pmtiles_bytes, vector_metadat
 from tiles import maps, render, service as tile_service
 from tiles.blocks import BLOCK, Block, block_center, block_of, is_tile, tile_corner
 from tiles.cache import TileCache, disk_size
-from tiles.service import TileService, create_app, mobac_xml
+from tiles.service import TileService, create_app, index_html, mobac_xml
 from tiles.style import SKIP_SECONDARY, background_color, basemap_layers, build_style, style_id
 
 
@@ -346,6 +346,29 @@ def test_mobac_xml():
     assert root.findtext('backgroundColor') == '#cccccc'
 
 
+def test_index_html(monkeypatch):
+    """The page a person finds on port 8088 says what it is and links to the map source and to WROLPi."""
+    page = index_html('http://192.0.2.8:8088', 5)
+    assert 'WROLPi Map Tiles' in page and 'ATAK' in page and 'iTAK' in page
+    assert 'href="http://192.0.2.8:8088/tiles/wrolpi.xml"' in page
+    assert 'href="https://192.0.2.8/"' in page and 'href="https://192.0.2.8/map/atak"' in page
+    assert 'Drawn from 5 map files' in page
+    assert 'There are no map files' in index_html('https://wrolpi.local', 0)
+    # Offline: nothing from elsewhere.
+    assert 'src=' not in page and '<link' not in page
+
+    # Docker publishes the WROLPi app on another port.
+    monkeypatch.setattr(tile_service, 'HTTPS_PORT', 8443)
+    assert 'href="https://wrolpi.local:8443/map/atak"' in index_html('http://wrolpi.local:8088', 1)
+    assert 'href="https://[fd00::8]:8443/"' in index_html('http://[fd00::8]:8088', 1)
+
+
+def test_index_html_escapes_the_host():
+    """The address is the request's Host header, which anyone can write."""
+    page = index_html('http://evil"><script>alert(1)</script>', 1)
+    assert '<script>' not in page
+
+
 # The service, with a renderer which draws nothing.
 
 class FakeRenderer:
@@ -494,6 +517,12 @@ async def test_service_http(make_service):
 
     _, resp = await app.asgi_client.get('/tiles/10/5/6.png')
     assert resp.status == 404
+
+    # The page for a person who finds the port.
+    for path in ('/', '/tiles', '/tiles/'):
+        _, resp = await app.asgi_client.get(path, headers=headers)
+        assert resp.status == 200 and 'text/html' in resp.headers['content-type'], path
+        assert 'https://wrolpi.local/tiles/wrolpi.xml' in resp.text
 
     # Not drawn in time: a 503 (never a 401 or 403, which stop an ATAK map source), never a blank to keep.
     async def late(*args):

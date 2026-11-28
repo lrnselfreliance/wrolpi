@@ -66,6 +66,8 @@ services:
     command: [ ]
     environment:
       - CACHE_DIRECTORY=/var/cache/wrolpi-tiles
+      # The page at :8088/ links to the WROLPi app, which Docker publishes on this port.
+      - TILES_HTTPS_PORT=${WEB_HTTPS_PORT-8443}
     volumes:
       - './tiles:/opt/wrolpi/tiles'
       - './modules/map/static:/opt/wrolpi/modules/map/static:ro'

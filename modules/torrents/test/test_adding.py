@@ -39,7 +39,20 @@ class TestIdentity:
     def test_v2_only(self):
         info = {'name': 'v2', 'piece length': 16384, 'meta version': 2, 'file tree': {}}
         torrent = bencode({'info': info})
-        assert lib.torrent_identity(torrent)[0] == hashlib.sha256(bencode(info)).hexdigest()[:40]
+        v2 = hashlib.sha256(bencode(info)).hexdigest()
+        assert lib.torrent_identity(torrent)[0] == v2[:40]
+        assert lib.torrent_magnet(torrent) == f'magnet:?xt=urn:btmh:1220{v2}&dn=v2'
+
+    def test_hybrid(self):
+        """A hybrid torrent (what "Share as torrent" makes) is named by its truncated v2 hash, as qBittorrent names it
+        (libtorrent's "best" hash); its magnet link carries both hashes."""
+        info = {**INFO, 'meta version': 2, 'file tree': {}}
+        torrent = bencode({'info': info})
+        v1, v2 = hashlib.sha1(bencode(info)).hexdigest(), hashlib.sha256(bencode(info)).hexdigest()
+        assert lib.torrent_identity(torrent) == (v2[:40], 'planet.pmtiles')
+        magnet = lib.torrent_magnet(torrent)
+        assert magnet == f'magnet:?xt=urn:btih:{v1}&xt=urn:btmh:1220{v2}&dn=planet.pmtiles'
+        assert lib.magnet_identity(magnet) == (v2[:40], 'planet.pmtiles')
 
     @pytest.mark.parametrize('torrent', [b'', b'not a torrent', bencode({'announce': 'x'}), bencode([1, 2]),
                                          b'd4:infoi1ee', b'x' * (lib.MAX_TORRENT_FILE_BYTES + 1)])
@@ -53,9 +66,12 @@ class TestIdentity:
         assert lib.magnet_identity(f'magnet:?xt=urn:btih:{base32}')[0] == HASH
         with pytest.raises(ValidationError):
             lib.magnet_identity('magnet:?dn=no-hash')
+        # A v1 magnet link of a hybrid torrent still names it by v1 (qBittorrent knows nothing else of it).
+        v2 = 'c' * 64
+        assert lib.magnet_identity(f'magnet:?xt=urn:btmh:1220{v2}')[0] == v2[:40]
 
     def test_magnet_link_round_trips(self):
-        assert lib.magnet_identity(lib.magnet_link(HASH, 'a planet & more')) == (HASH, 'a planet & more')
+        assert lib.magnet_identity(lib.magnet_link(HASH, None, 'a planet & more')) == (HASH, 'a planet & more')
 
 
 class TestSavePath:
@@ -177,7 +193,7 @@ class TestDownloader:
         test_torrents_config.get_torrent_file(HASH).write_bytes(TORRENT)
         with mock.patch.object(lib, 'QBittorrent', lambda: client):
             await TorrentDownloader().execute_download(
-                PreparedTorrent(url=lib.magnet_link(HASH, 'planet.pmtiles'), save_path='maps'), ctx=mock.Mock())
+                PreparedTorrent(url=lib.torrent_magnet(TORRENT), save_path='maps'), ctx=mock.Mock())
         assert next(c for c in client.calls if c[0] == 'add')[2] == TORRENT
 
     async def test_torrent_url(self, test_torrents_config, fake_qbittorrent):

@@ -22,6 +22,13 @@ SHARE_JOB = 'share_torrent'
 POLL_SECONDS = 2
 
 
+def publishes_config(path: pathlib.Path, media_directory: pathlib.Path) -> bool:
+    """True when a torrent of `path` would include WROLPi's config directory (the VPN's key and login, and more): it
+    is config/, is inside it, or holds it (the library itself)."""
+    config_directory = media_directory / 'config'
+    return path == config_directory or config_directory in path.parents or path in config_directory.parents
+
+
 def check_share_path(path: str) -> pathlib.Path:
     """The absolute path of a file or directory in the library (not WROLPi's config) to make a torrent of."""
     path = (path or '').rstrip('/')
@@ -29,22 +36,22 @@ def check_share_path(path: str) -> pathlib.Path:
         raise ValidationError('Choose a file or directory to share')
     lib.check_save_path(path)
     media_directory = get_media_directory().resolve()
-    config_directory = media_directory / 'config'
     absolute = (media_directory / path).resolve()
     if not absolute.exists():
         raise ValidationError(f'{path} does not exist')
-    # The whole library holds config/ (the VPN's key and login, and more): it is never published.
-    if absolute == media_directory or config_directory in (absolute, *absolute.parents) \
-            or absolute in config_directory.parents:
+    if publishes_config(absolute, media_directory):
         raise ValidationError("A torrent cannot include WROLPi's config directory")
     if absolute.is_dir():
         files = False
         for item in absolute.rglob('*'):
             if item.is_symlink():
-                # A link would publish what it points at.
+                # A link would publish what it points at.  A link to a folder could lead anywhere (and its own links
+                # are not walked here), so only links to files in the library are allowed.
                 target = item.resolve()
-                if target == config_directory or config_directory in target.parents \
-                        or (target != media_directory and media_directory not in target.parents):
+                if target.is_dir():
+                    raise ValidationError(f'{item.relative_to(media_directory)} links to a folder; a torrent cannot '
+                                          f'include links to folders')
+                if publishes_config(target, media_directory) or media_directory not in target.parents:
                     raise ValidationError(f'{item.relative_to(media_directory)} links outside the library or into '
                                           f"WROLPi's config directory")
             files = files or item.is_file()

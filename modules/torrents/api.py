@@ -59,7 +59,7 @@ async def upload_torrent(request: Request):
     # Its magnet link names it on the Downloads page; the downloader uses the saved file.  A write block, as
     # post_download explains.
     with request.ctx.db.write() as session:
-        download_manager.create_downloads(session, [lib.magnet_link(hash_, name)], lib.TORRENT_DOWNLOADER,
+        download_manager.create_downloads(session, [lib.torrent_magnet(torrent)], lib.TORRENT_DOWNLOADER,
                                           reset_attempts=True, destination=lib.get_media_directory() / save_path)
     return json_response(dict(hash=hash_, name=name))
 

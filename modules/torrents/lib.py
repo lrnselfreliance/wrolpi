@@ -145,8 +145,25 @@ def bdecode(data: bytes, start: int = 0):
 
 
 def torrent_identity(torrent: bytes) -> tuple[str, str]:
-    """(hash, name) of a .torrent file, as qBittorrent names it: the v1 info hash, or a v2-only torrent's SHA-256 info
-    hash truncated to 40 characters."""
+    """(hash, name) of a .torrent file, the hash as qBittorrent names it (see `torrent_id`)."""
+    v1, v2, name = torrent_info_hashes(torrent)
+    return torrent_id(v1, v2), name
+
+
+def torrent_id(v1: Optional[str], v2: Optional[str]) -> str:
+    """qBittorrent names a torrent by libtorrent's "best" info hash: the v2 (SHA-256) hash truncated to 40 characters
+    when it has one (a v2 or hybrid torrent), otherwise the v1 (SHA-1) hash."""
+    return v2[:40] if v2 else v1
+
+
+def torrent_magnet(torrent: bytes) -> str:
+    """A magnet link for a .torrent file, with both info hashes of a hybrid torrent."""
+    v1, v2, name = torrent_info_hashes(torrent)
+    return magnet_link(v1, v2, name)
+
+
+def torrent_info_hashes(torrent: bytes) -> tuple[Optional[str], Optional[str], str]:
+    """(v1 SHA-1 info hash or None, v2 SHA-256 info hash or None, name) of a .torrent file."""
     if len(torrent) > MAX_TORRENT_FILE_BYTES:
         raise ValidationError('That file is too large to be a .torrent file')
     try:
@@ -165,31 +182,40 @@ def torrent_identity(torrent: bytes) -> tuple[str, str]:
             raise ValueError('No info dictionary')
     except (ValueError, KeyError, TypeError, IndexError) as e:
         raise ValidationError('That is not a .torrent file') from e
-    if b'pieces' in info:
-        hash_ = hashlib.sha1(raw_info).hexdigest()
-    else:
-        hash_ = hashlib.sha256(raw_info).hexdigest()[:40]
-    name = info.get(b'name.utf-8') or info.get(b'name') or hash_.encode()
-    return hash_, name.decode('utf-8', errors='replace')
+    # v1 torrents have `pieces`; v2 torrents have `meta version` 2 (a hybrid torrent has both).
+    v1 = hashlib.sha1(raw_info).hexdigest() if b'pieces' in info else None
+    v2 = hashlib.sha256(raw_info).hexdigest() if info.get(b'meta version') == 2 else None
+    if not v1 and not v2:
+        raise ValidationError('That is not a .torrent file')
+    name = info.get(b'name.utf-8') or info.get(b'name') or torrent_id(v1, v2).encode()
+    return v1, v2, name.decode('utf-8', errors='replace')
 
 
 def magnet_identity(magnet: str) -> tuple[str, str]:
-    """(hash, name) of a magnet link."""
+    """(hash, name) of a magnet link, the hash as qBittorrent names it (see `torrent_id`)."""
     query = urllib.parse.parse_qs(urllib.parse.urlparse(magnet).query)
+    v1 = v2 = None
     for xt in query.get('xt', []):
-        if xt.lower().startswith('urn:btih:'):
+        lower = xt.lower()
+        if lower.startswith('urn:btih:'):
             value = xt[len('urn:btih:'):]
             if len(value) == 32:
                 # Base32, as some magnet links write it.
                 value = base64.b32decode(value.upper()).hex()
-            value = value.lower()
-            if HASH_RE.match(value):
-                return value, (query.get('dn') or [value])[0]
-    raise ValidationError('That magnet link has no BitTorrent info hash (xt=urn:btih:...)')
+            if HASH_RE.match(value.lower()):
+                v1 = value.lower()
+        elif lower.startswith('urn:btmh:1220') and re.fullmatch(r'[0-9a-f]{64}', lower[len('urn:btmh:1220'):]):
+            # A v2 info hash: a SHA-256 multihash.
+            v2 = lower[len('urn:btmh:1220'):]
+    if not v1 and not v2:
+        raise ValidationError('That magnet link has no BitTorrent info hash (xt=urn:btih:... or xt=urn:btmh:...)')
+    hash_ = torrent_id(v1, v2)
+    return hash_, (query.get('dn') or [hash_])[0]
 
 
-def magnet_link(hash_: str, name: str) -> str:
-    return f'magnet:?xt=urn:btih:{hash_}&dn={urllib.parse.quote(name)}'
+def magnet_link(v1: Optional[str], v2: Optional[str], name: str) -> str:
+    xts = ([f'xt=urn:btih:{v1}'] if v1 else []) + ([f'xt=urn:btmh:1220{v2}'] if v2 else [])
+    return f'magnet:?{"&".join(xts)}&dn={urllib.parse.quote(name)}'
 
 
 def check_save_path(save_path: str) -> str:
@@ -214,7 +240,7 @@ async def add_torrent(save_path: str = None, torrent: bytes = None, magnet: str 
     save_path = check_save_path(save_path)
     if torrent:
         hash_, name = torrent_identity(torrent)
-        magnet = magnet_link(hash_, name)
+        magnet = torrent_magnet(torrent)
     elif magnet:
         hash_, name = magnet_identity(magnet)
     else:

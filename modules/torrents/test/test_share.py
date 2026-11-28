@@ -45,17 +45,31 @@ class TestCheck:
         (test_directory / 'config' / 'vpn').mkdir(parents=True, exist_ok=True)
         (test_directory / 'config' / 'vpn' / 'wireguard.conf').write_text('PrivateKey = secret')
         (test_directory / 'maps' / 'keys').symlink_to(test_directory / 'config' / 'vpn')
-        with pytest.raises(ValidationError, match="config directory"):
+        with pytest.raises(ValidationError, match='links to a folder'):
             share.check_share_path('maps')
         (test_directory / 'maps' / 'keys').unlink()
-        (test_directory / 'maps' / 'etc').symlink_to('/etc')
+        (test_directory / 'maps' / 'hosts').symlink_to('/etc/hosts')
         with pytest.raises(ValidationError, match='outside the library'):
             share.check_share_path('maps')
-        (test_directory / 'maps' / 'etc').unlink()
-        # A link to elsewhere in the library is fine.
+        (test_directory / 'maps' / 'hosts').unlink()
+        # A link to the library itself would publish everything.
+        (test_directory / 'maps' / 'all').symlink_to(test_directory)
+        with pytest.raises(ValidationError, match='links to a folder'):
+            share.check_share_path('maps')
+        (test_directory / 'maps' / 'all').unlink()
+        # A link to a folder could lead anywhere (its own links are not walked).
         (test_directory / 'videos').mkdir()
         (test_directory / 'maps' / 'videos').symlink_to(test_directory / 'videos')
+        with pytest.raises(ValidationError, match='links to a folder'):
+            share.check_share_path('maps')
+        (test_directory / 'maps' / 'videos').unlink()
+        # A link to a file elsewhere in the library is fine; one to a file in config/ is not.
+        (test_directory / 'videos' / 'a.mp4').write_bytes(b'video')
+        (test_directory / 'maps' / 'a.mp4').symlink_to(test_directory / 'videos' / 'a.mp4')
         assert share.check_share_path('maps') == planet.parent
+        (test_directory / 'maps' / 'key').symlink_to(test_directory / 'config' / 'vpn' / 'wireguard.conf')
+        with pytest.raises(ValidationError, match='config directory'):
+            share.check_share_path('maps')
 
     def test_urls(self):
         assert share.check_trackers(['udp://t.example:1337/announce', ' https://t.example/announce ', '',

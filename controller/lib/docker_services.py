@@ -27,14 +27,15 @@ except ImportError:
 CONTAINER_PREFIX = os.environ.get("COMPOSE_PROJECT_NAME", "wrolpi")
 
 # Containers that should not have a "View" button (non-HTTP services)
-NON_VIEWABLE_CONTAINERS = {"redis", "memcached", "samba", "rsyncd"}
+NON_VIEWABLE_CONTAINERS = {"redis", "memcached", "samba", "rsyncd", "tiles"}
 
 # Containers that should use HTTPS
 HTTPS_CONTAINERS = {"web"}
 
 # What each docker-compose service is, for the Services list (systemd services have theirs in defaults.py).
 # `via_web`: the container publishes no port of its own; the web container (Caddy) serves it over HTTPS on this
-# container port, so its View link uses the host port Docker publishes for that port of the web container.
+# container port (plain HTTP if `use_https` is False), so its View link uses the host port Docker publishes for that
+# port of the web container.
 DOCKER_SERVICES = {
     "api": {"description": "Python API (Sanic)"},
     "app": {"description": "React frontend", "via_web": 443},
@@ -43,6 +44,8 @@ DOCKER_SERVICES = {
     "help": {"description": "Help documentation", "via_web": 8086},
     "rsyncd": {"description": "Library for secondary WROLPis (rsync)"},
     "samba": {"description": "Samba file sharing"},
+    # Tiles for ATAK and iTAK, which ask for them; no page to view.
+    "tiles": {"description": "Map tiles for ATAK and iTAK", "via_web": 8088, "use_https": False, "viewable": False},
     "vpn": {"description": "VPN and torrents (qBittorrent WebUI)", "via_web": 8091},
     "web": {"description": "HTTPS proxy (Caddy) for the app, maps, Zims, help and torrents", "via_web": 443},
     "zim": {"description": "Kiwix/Zim server", "via_web": 8085},
@@ -66,7 +69,7 @@ def _describe(name: str, container, web_container) -> dict:
     service = DOCKER_SERVICES.get(name, {})
     if "via_web" in service:
         port = _host_port(web_container, service["via_web"])
-        use_https = True
+        use_https = service.get("use_https", True)
     else:
         port = _host_port(container)
         use_https = name.endswith("_https") or name in HTTPS_CONTAINERS

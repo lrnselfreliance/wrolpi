@@ -345,6 +345,11 @@ class TestDockerServiceDescriptions:
         assert services["app"]["port"] == 9443
         assert services["web"]["port"] == 9443 and services["web"]["use_https"] is True
 
+    def test_tiles_are_plain_http_with_no_page(self):
+        services, _ = _list(_container("tiles"), _container("web", dict(WEB_PORTS, **{"8088/tcp": [{"HostPort": "8088"}]})))
+        assert (services["tiles"]["port"], services["tiles"]["use_https"], services["tiles"]["viewable"]) == \
+            (8088, False, False)
+
     def test_without_web_there_is_no_link(self):
         services, _ = _list(_container("vpn"))
         assert services["vpn"]["port"] is None

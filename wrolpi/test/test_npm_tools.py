@@ -10,7 +10,7 @@ from wrolpi.vars import PROJECT_DIR
 
 NPM_TOOLS = PROJECT_DIR / 'npm-tools'
 INSTALLER = 'scripts/install_npm_tools.sh'
-TOOLS = {'serve': '12.0.1', 'single-file-cli': '2.0.73', 'readability-extractor': '0.0.6'}
+TOOLS = {'serve': '14.2.8', 'single-file-cli': '2.0.73', 'readability-extractor': '0.0.16'}
 INSTALL_SITES = [
     PROJECT_DIR / 'scripts/install_debian.sh',
     PROJECT_DIR / 'scripts/install_raspberrypios.sh',

@@ -1,6 +1,7 @@
 import React from "react";
 import {ActionInput, Button, Header, Message, Panel, Stack} from "../ui";
 import {detectBrowser} from "./browserDetect";
+import {PageContainer, useTitle} from "../Common";
 
 // The WROLPi browser extension is distributed off-store: Chrome users
 // sideload the unpacked .zip; Firefox users get a Mozilla-signed .xpi that
@@ -183,4 +184,10 @@ export function ExtensionPage() {
             {browser !== 'chromium' && <ChromiumCard metadata={metadata} version={versions.chrome}/>}
         </Stack>
     </Stack>;
+}
+
+/** The page at /extension, linked from the navigation bar (it was an Admin tab; /admin/extension redirects here). */
+export function ExtensionRoute() {
+    useTitle('Browser Extension');
+    return <PageContainer><ExtensionPage/></PageContainer>;
 }

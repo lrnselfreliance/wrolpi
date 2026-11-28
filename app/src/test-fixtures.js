@@ -176,6 +176,7 @@ export const statusFixture = (overrides = {}) => ({
     backup: backupStatusFixture(),
     version: '1.0.0',
     wrol_mode: false,
+    torrents: {count: 0, vpn_state: null, running: false},
     // Upgrade info, seeded by the API and refreshed by its upgrade check.
     commits_behind: 0,
     current_commit: null,

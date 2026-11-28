@@ -1443,6 +1443,9 @@ class WROLPiConfigValidator:
     download_timeout: int = None
     download_wait: int = None
     download_window_start: str = None
+    torrent_download_limit: int = None
+    torrent_trackers: list = None
+    torrent_upload_limit: int = None
     download_window_end: str = None
     hotspot_device: str = None
     hotspot_on_startup: bool = None
@@ -1777,6 +1780,11 @@ class WROLPiConfig(ConfigFile):
         download_timeout=0,
         download_wait=20,
         download_window_start=None,
+        # Torrents' total speed limits, in KiB/s; 0 is unlimited.
+        torrent_download_limit=0,
+        torrent_upload_limit=0,
+        # Trackers a torrent made from the library ("Share as torrent") announces to, besides DHT and PEX.
+        torrent_trackers=['udp://tracker.opentrackr.org:1337/announce', 'udp://tracker.torrent.eu.org:451/announce'],
         download_window_end=None,
         hotspot_device='wlan0',
         hotspot_on_startup=True,
@@ -1856,6 +1864,8 @@ class WROLPiConfig(ConfigFile):
             if repos_root not in ignored:
                 ignored.append(repos_root)
                 self._config['ignored_directories'] = ignored
+
+            write_wrol_mode_flag(bool(self._config.get('wrol_mode')))
         except Exception as e:
             self.successful_import = False
             message = f'Failed to import {self.file_name}'
@@ -1912,6 +1922,31 @@ class WROLPiConfig(ConfigFile):
     @download_timeout.setter
     def download_timeout(self, value: int):
         self.update({'download_timeout': value})
+
+    @property
+    def torrent_download_limit(self) -> int:
+        return self._config.get('torrent_download_limit') or 0
+
+    @torrent_download_limit.setter
+    def torrent_download_limit(self, value: int):
+        self.update({'torrent_download_limit': value})
+
+    @property
+    def torrent_trackers(self) -> list:
+        trackers = self._config.get('torrent_trackers')
+        return list(trackers) if trackers is not None else []
+
+    @torrent_trackers.setter
+    def torrent_trackers(self, value: list):
+        self.update({'torrent_trackers': value})
+
+    @property
+    def torrent_upload_limit(self) -> int:
+        return self._config.get('torrent_upload_limit') or 0
+
+    @torrent_upload_limit.setter
+    def torrent_upload_limit(self, value: int):
+        self.update({'torrent_upload_limit': value})
 
     @property
     def download_wait(self) -> int:
@@ -2052,6 +2087,7 @@ class WROLPiConfig(ConfigFile):
     @wrol_mode.setter
     def wrol_mode(self, value: bool):
         self.update({'wrol_mode': value})
+        write_wrol_mode_flag(bool(value))
 
     @property
     def ignored_directories(self) -> List[str]:
@@ -2159,6 +2195,23 @@ def get_wrolpi_config() -> WROLPiConfig:
 def set_test_config(enable: bool):
     global TEST_WROLPI_CONFIG
     TEST_WROLPI_CONFIG = WROLPiConfig() if enable else None
+
+
+WROL_MODE_FLAG = '.wrol_mode'
+
+
+def write_wrol_mode_flag(enabled: bool):
+    """The Controller (its disk, sync, and VPN tunnel code) cannot read this process's config; it reads WROL Mode from
+    config/.wrol_mode, which must exist exactly while WROL Mode is enabled."""
+    flag = get_media_directory() / 'config' / WROL_MODE_FLAG
+    try:
+        if enabled:
+            flag.parent.mkdir(parents=True, exist_ok=True)
+            flag.touch()
+        else:
+            flag.unlink(missing_ok=True)
+    except OSError as e:
+        logger_.error(f'Could not {"write" if enabled else "remove"} {flag}', exc_info=e)
 
 
 def wrol_mode_enabled() -> bool:

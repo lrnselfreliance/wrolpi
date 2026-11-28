@@ -41,6 +41,7 @@ import {DragSelectionContext, DragSelectionProvider, SettingsContext, ThemeConte
 import {BulkTagModal} from "./BulkTagModal";
 import {InlineErrorBoundary} from "./ErrorBoundary";
 import {TaggedDeleteConfirmModal} from "./TaggedDeleteConfirmModal";
+import {ShareTorrentModal} from "./ShareTorrentModal";
 import {UploadModal} from "./Upload";
 import {useFileWorkerStatus} from "../contexts/FileWorkerStatusContext";
 
@@ -244,6 +245,7 @@ export function FileBrowser() {
     const [selectedPaths, setSelectedPaths] = React.useState([]);
     const [renameOpen, setRenameOpen] = React.useState(false);
     const [moveOpen, setMoveOpen] = React.useState(false);
+    const [shareOpen, setShareOpen] = React.useState(false);
     const [makeDirectoryOpen, setMakeDirectoryOpen] = React.useState(false);
     const [ignoreDirectoryOpen, setIgnoreDirectoryOpen] = React.useState(false);
     const [bulkTagOpen, setBulkTagOpen] = React.useState(false);
@@ -477,6 +479,13 @@ export function FileBrowser() {
                        paths={selectedPaths}
                        onSubmit={reset}
             /> : null}
+        <Button icon='share'
+                color='violet'
+                onClick={() => setShareOpen(true)}
+                disabled={wrolModeEnabled || selectedPathsCount !== 1}
+        >{label('Share')}</Button>
+        {selectedPathsCount === 1 ?
+            <ShareTorrentModal open={shareOpen} onClose={() => setShareOpen(false)} path={selectedPaths[0]}/> : null}
         <Button
             color='blue'
             onClick={() => setMakeDirectoryOpen(true)}

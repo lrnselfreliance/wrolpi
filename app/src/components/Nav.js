@@ -22,6 +22,7 @@ import {useOverflowNav} from "../hooks/useOverflowNav";
 import {defaultNavColor, navBarStyle, useNavColors} from "../themes/navColors";
 import _ from "lodash";
 import {BookmarksMenuContents, EDIT_BOOKMARKS_PATH} from "./Bookmarks";
+import {VPN_SETTINGS_PATH} from "./admin/VpnSection";
 
 function updateFavicon(colorName) {
     // Fall back to violet if invalid color
@@ -70,6 +71,7 @@ const allLinks = [
     // menu, and its items are not sections of the app.
     {text: 'Bookmarks', key: 'bookmarks', bookmarks: true},
     {text: 'Flasher', to: '/flasher', key: 'flasher'},
+    {text: 'Extension', to: '/extension', key: 'extension'},
     {to: '/more/statistics', text: 'Statistics', key: 'statistics'},
 ];
 
@@ -474,11 +476,25 @@ export function NavBar() {
         </Tooltip>;
     }
 
+    // Torrents only reach the Internet through the VPN; while it is not connected they are stopped.  Shown only when
+    // there are torrents, so a WROLPi which does not use them never sees it.
+    const torrents = status && status.torrents;
+    let torrentsIcon;
+    if (torrents && torrents.count > 0 && torrents.vpn_state !== 'connected') {
+        const label = torrents.vpn_state === 'wrol_mode'
+            ? 'Torrents are stopped: WROL Mode is on'
+            : 'Torrents are stopped: the VPN is not connected';
+        const icon = <Icon data-testid='torrentsVpnIcon' name='share' size='large'
+                           style={{color: colorVar(lowWarningColor)}} label={label}/>;
+        torrentsIcon = <Tooltip label={label}><Link to={VPN_SETTINGS_PATH}>{icon}</Link></Tooltip>;
+    }
+
     const icons = <React.Fragment>
         <NavIconWrapper>{apiDownIcon}</NavIconWrapper>
         <NavIconWrapper>{processingIcon}</NavIconWrapper>
         <NavIconWrapper>{upgradeIcon}</NavIconWrapper>
         <NavIconWrapper>{driveHealthIcon}</NavIconWrapper>
+        <NavIconWrapper>{torrentsIcon}</NavIconWrapper>
         <NavIconWrapper>{powerIcon}</NavIconWrapper>
         <NavIconWrapper>{warningIcon}</NavIconWrapper>
         <NavIconWrapper><ShareButton asIcon/></NavIconWrapper>

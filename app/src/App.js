@@ -4,6 +4,7 @@ import {NavBar} from "./components/Nav";
 import {createBrowserRouter, createRoutesFromElements, Link, Outlet, Route, RouterProvider} from "react-router";
 import {VideosTabLayout, VideosPage, VideosSettingsPage, VideosStatistics, VideoWrapper} from "./components/Videos";
 import AdminRoute from "./components/admin/AdminRoute";
+import {ExtensionRoute} from "./components/admin/ExtensionPage";
 import {Box, Header} from "./components/ui";
 import '@mantine/core/styles.css';
 import '@mantine/notifications/styles.css';
@@ -125,6 +126,7 @@ export const routes = createRoutesFromElements(<Route
     <Route path='repos/*' element={<ErrorBoundary><ReposRoute/></ErrorBoundary>}/>
     <Route path='files/*' element={<ErrorBoundary><FilesRoute/></ErrorBoundary>}/>
     <Route path='flasher/*' element={<ErrorBoundary><FlasherRoute/></ErrorBoundary>}/>
+    <Route path='extension' element={<ErrorBoundary><ExtensionRoute/></ErrorBoundary>}/>
     {/* Unknown URLs render inside Root, with the navigation bar and theme. */}
     <Route path='*' element={<PageNotFound/>}/>
 </Route>);

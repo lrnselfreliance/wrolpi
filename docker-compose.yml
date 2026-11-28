@@ -92,7 +92,7 @@ services:
       # qBittorrent's own state.
       - torrent-profile:/profile
     # The tunnel needs NET_ADMIN; SETUID/SETGID/SETPCAP let it start qBittorrent as an unprivileged user with no
-    # capabilities at all.  qBittorrent is reachable from the Internet (the VPN forwards a port to it): if it were taken
+    # capabilities at all, and KILL lets it watch and stop that user's process.  qBittorrent is reachable from the Internet (the VPN forwards a port to it): if it were taken
     # over, it gets nothing more.  (Not a read-only root: Docker would mount /etc/resolv.conf read-only, and the tunnel
     # writes the VPN's DNS servers there.  qBittorrent cannot write the root-owned files anyway.)
     cap_drop:
@@ -102,6 +102,7 @@ services:
       - SETUID
       - SETGID
       - SETPCAP
+      - KILL
     security_opt:
       - no-new-privileges:true
     devices:

@@ -70,6 +70,7 @@ const allLinks = [
     // menu, and its items are not sections of the app.
     {text: 'Bookmarks', key: 'bookmarks', bookmarks: true},
     {text: 'Flasher', to: '/flasher', key: 'flasher'},
+    {text: 'Extension', to: '/extension', key: 'extension'},
     {to: '/more/statistics', text: 'Statistics', key: 'statistics'},
 ];
 

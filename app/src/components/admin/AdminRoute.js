@@ -1,11 +1,10 @@
 import React from 'react';
 import {PageContainer, TabLinks} from "../Common";
-import {Route, Routes} from "react-router";
+import {Navigate, Route, Routes} from "react-router";
 import {DownloadsPage} from "./Downloads";
 import {SettingsPage} from "./Settings";
 import {StatusPage} from "./Status";
 import {ControllerPage} from "./ControllerPage";
-import {ExtensionPage} from "./ExtensionPage";
 import {SyncPage} from "./Sync";
 import {TorrentsPage} from "./Torrents";
 
@@ -18,7 +17,6 @@ export default function AdminRoute() {
         {text: 'Status', to: '/admin/status', key: 'status'},
         {text: 'Sync', to: '/admin/sync', key: 'sync'},
         {text: 'Control', to: '/admin/controller', key: 'controller'},
-        {text: 'Extension', to: '/admin/extension', key: 'extension'},
     ];
 
     return <PageContainer>
@@ -30,7 +28,8 @@ export default function AdminRoute() {
             <Route path='status' exact element={<StatusPage/>}/>
             <Route path='sync' exact element={<SyncPage/>}/>
             <Route path='controller' exact element={<ControllerPage/>}/>
-            <Route path='extension' exact element={<ExtensionPage/>}/>
+            {/* Moved to the navigation bar; the browser extension's options page still links here. */}
+            <Route path='extension' element={<Navigate to='/extension' replace/>}/>
         </Routes>
     </PageContainer>
 }

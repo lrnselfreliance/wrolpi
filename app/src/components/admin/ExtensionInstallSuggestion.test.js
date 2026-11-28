@@ -47,6 +47,7 @@ describe('ExtensionInstallSuggestion', () => {
             {timeout: 1500},
         );
         expect(screen.getByText(/Open install page/i)).toBeInTheDocument();
+        expect(screen.getByText(/Open install page/i).closest('a')).toHaveAttribute('href', '/extension');
     });
 
     it('renders the install message on Firefox when the marker is absent', async () => {

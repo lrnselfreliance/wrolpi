@@ -247,6 +247,13 @@ describe('NavBar bookmarks', () => {
         ],
     });
 
+    it('Extension follows Flasher', () => {
+        renderNav('/');
+        const texts = [...document.querySelectorAll('#global_navbar .wrolpi-navbar-link')]
+            .map(el => el.textContent.trim());
+        expect(texts[texts.indexOf('Flasher') + 1]).toBe('Extension');
+    });
+
     it('sits between Calculators and Flasher', () => {
         renderNav('/');
         const texts = [...document.querySelectorAll('#global_navbar .wrolpi-navbar-link')]

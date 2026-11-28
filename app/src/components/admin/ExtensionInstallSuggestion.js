@@ -36,7 +36,7 @@ export function ExtensionInstallSuggestion() {
             tab. Open-source and not distributed via the official browser
             stores.
         </p>
-        <Button component={Link} to='/admin/extension' role='primary' size='xs'>
+        <Button component={Link} to='/extension' role='primary' size='xs'>
             Open install page
         </Button>
     </Message>;

@@ -11,7 +11,7 @@ WebUI only through Caddy, over TLS, and Caddy refuses qBittorrent's settings (th
 only the tunnel's interface from the first moment; WROLPi enforces the rest of the preferences once qBittorrent is
 up.
 
-This runs standalone (in the torrent container, or before wrolpi-torrent.service), so it imports only the standard
+This runs standalone (in the `vpn` container, or before wrolpi-torrent.service), so it imports only the standard
 library.
 """
 import argparse

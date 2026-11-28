@@ -235,19 +235,25 @@ class TestInstalled:
     def test_upgrades_keep_qbittorrent_patched(self):
         upgrade = (REPOSITORY / 'scripts/upgrade.sh').read_text()
         assert '--only-upgrade' in upgrade and "'libtorrent-rasterbar*'" in upgrade
-        assert 'docker compose build --pull --no-cache torrent' in (REPOSITORY / 'UPGRADE.md').read_text()
+        assert 'docker compose build --pull --no-cache vpn' in (REPOSITORY / 'UPGRADE.md').read_text()
 
     def test_docker(self):
+        """qBittorrent shares the tunnel's container: a container joined to another's network keeps the old, dead
+        one when that container is recreated, so torrents would silently stop."""
         compose = yaml.safe_load((REPOSITORY / 'docker-compose.yml').read_text())
-        torrent = compose['services']['torrent']
-        assert torrent['network_mode'] == 'service:vpn'
-        assert torrent['depends_on']['vpn']['restart'] is True
-        assert './test/config:/media/wrolpi/config:ro' in torrent['volumes']
-        assert 'torrent-profile:/profile' in torrent['volumes']
-        assert torrent['cap_drop'] == ['ALL'] and torrent['read_only'] is True
-        assert 'no-new-privileges:true' in torrent['security_opt']
+        assert 'torrent' not in compose['services']
+        vpn = compose['services']['vpn']
+        assert './test/config:/media/wrolpi/config:ro' in vpn['volumes']
+        assert 'torrent-profile:/profile' in vpn['volumes']
+        assert vpn['cap_drop'] == ['ALL'] and set(vpn['cap_add']) == {'NET_ADMIN', 'SETUID', 'SETGID'}
+        assert vpn['read_only'] is True and 'no-new-privileges:true' in vpn['security_opt']
         assert '8091:8091' in compose['services']['web']['ports']
-        assert 'qbittorrent_prepare.py' in (REPOSITORY / 'docker/torrent/Dockerfile').read_text()
+        dockerfile = (REPOSITORY / 'docker/vpn/Dockerfile').read_text()
+        assert 'qbittorrent-nox' in dockerfile and 'qbittorrent_prepare.py' in dockerfile
+        entrypoint = (REPOSITORY / 'docker/vpn/entrypoint.sh').read_text()
+        # qBittorrent starts only after the kill switch, unprivileged, and the container stops if either stops.
+        assert entrypoint.index('while [ ! -f "${STATUS}" ]') < entrypoint.index('setpriv')
+        assert '--bounding-set=-all' in entrypoint and '--no-new-privs' in entrypoint
 
     @pytest.mark.parametrize('caddyfile,upstream', [('etc/raspberrypios/Caddyfile', '10.211.0.2:8091'),
                                                     ('docker/web/Caddyfile', 'vpn:8091')])

@@ -1512,6 +1512,9 @@ export const validTorrentUrls = (value) => {
     return lines.length > 0 && lines.every(i => /^magnet:\?/i.test(i) || /^https?:\/\/\S+$/i.test(i));
 };
 
+// The URLs are optional (a .torrent file may be chosen instead); a stable function, as the form registers it.
+const optionalTorrentUrls = (value) => !(value || '').trim() || validTorrentUrls(value);
+
 function TorrentVpnStatus() {
     const [status, setStatus] = React.useState(null);
     React.useEffect(() => {
@@ -1575,7 +1578,7 @@ export function TorrentDownloadForm({download, onCancel, actions = DownloadFormB
             <TorrentVpnStatus/>
             {/* Optional: a .torrent file may be chosen instead.  The submitter asks for one or the other. */}
             <UrlsField form={form} label='Magnet links or .torrent URLs' placeholder='magnet:?xt=urn:btih:...'
-                       valid={value => !(value || '').trim() || validTorrentUrls(value)}/>
+                       valid={optionalTorrentUrls}/>
             <div>
                 <input ref={fileInput} type='file' accept='.torrent,application/x-bittorrent'
                        style={{display: 'none'}} data-testid='torrent-file'

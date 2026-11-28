@@ -12,7 +12,7 @@ import aiohttp
 from wrolpi.vars import DOCKERIZED
 
 WEBUI_PORT = 8091
-# Docker: the torrent container shares the `vpn` container's network.  Raspberry Pi / Debian: the `wrolpi-vpn`
+# Docker: qBittorrent runs in the `vpn` container, beside the tunnel.  Raspberry Pi / Debian: the `wrolpi-vpn`
 # namespace's end of its veth pair (etc/raspberrypios/wrolpi-vpn-netns.sh).
 QBITTORRENT_URL = f'http://vpn:{WEBUI_PORT}' if DOCKERIZED else f'http://10.211.0.2:{WEBUI_PORT}'
 TIMEOUT = aiohttp.ClientTimeout(total=10)

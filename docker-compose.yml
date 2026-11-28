@@ -76,45 +76,37 @@ services:
       test: [ 'CMD-SHELL', 'curl http://127.0.0.1:8080/' ]
       interval: 2m
 
-  vpn: # The VPN torrents use.  Its network namespace is fail-closed: nothing leaves except through the tunnel.
+  vpn: # The VPN, and the torrent client (qBittorrent) that uses it.  Fail-closed: nothing leaves except through the VPN.
     build:
       context: .
       dockerfile: docker/vpn/Dockerfile
+    environment:
+      # The tunnel reads the Controller's config (controller.yaml, the VPN config, WROL Mode).
+      - MEDIA_DIRECTORY=/vpn-media
     volumes:
-      # Reads the `vpn` section of controller.yaml and the VPN config.
-      - '${MEDIA_DIRECTORY:-./test}/config:/media/wrolpi/config:ro'
+      - '${MEDIA_DIRECTORY:-./test}/config:/vpn-media/config:ro'
       - vpn-run:/run/wrolpi-vpn
-    cap_add:
-      - NET_ADMIN
-    devices:
-      - /dev/net/tun:/dev/net/tun
-    restart: unless-stopped
-    init: true
-
-  torrent: # qBittorrent.  It joins the `vpn` container's network, so it reaches the Internet only through the VPN.
-    build:
-      context: .
-      dockerfile: docker/torrent/Dockerfile
-    network_mode: service:vpn
-    depends_on:
-      vpn:
-        condition: service_started
-        # A recreated `vpn` container is a new network; this one must join it.
-        restart: true
-    volumes:
+      # The library torrents are saved in (the API's media directory); never WROLPi's config.
       - './test:/media/wrolpi'
-      # qBittorrent never writes WROLPi's config, whatever a torrent or its WebUI asks for.
       - './test/config:/media/wrolpi/config:ro'
+      # qBittorrent's own state.
       - torrent-profile:/profile
-    user: '${UID-1000}:${GID-1000}'
-    # It is reachable from the Internet (the VPN forwards a port to it): if it were taken over, it gets nothing more.
+    # The tunnel needs NET_ADMIN; SETUID/SETGID let it start qBittorrent as an unprivileged user, which keeps none.
+    # qBittorrent is reachable from the Internet (the VPN forwards a port to it): if it were taken over, it gets
+    # nothing more.
     cap_drop:
       - ALL
+    cap_add:
+      - NET_ADMIN
+      - SETUID
+      - SETGID
     security_opt:
       - no-new-privileges:true
     read_only: true
     tmpfs:
       - /tmp
+    devices:
+      - /dev/net/tun:/dev/net/tun
     restart: unless-stopped
     init: true
 

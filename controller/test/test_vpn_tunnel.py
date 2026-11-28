@@ -565,6 +565,8 @@ class TestInstalled:
         compose = yaml.safe_load((REPOSITORY / 'docker-compose.yml').read_text())
         vpn = compose['services']['vpn']
         assert 'NET_ADMIN' in vpn['cap_add']
+        assert vpn['environment'] == ['MEDIA_DIRECTORY=/vpn-media']
+        assert '${MEDIA_DIRECTORY:-./test}/config:/vpn-media/config:ro' in vpn['volumes']
         assert 'vpn-run:/run/wrolpi-vpn' in vpn['volumes']
         assert 'vpn-run:/run/wrolpi-vpn' in compose['services']['controller']['volumes']
 

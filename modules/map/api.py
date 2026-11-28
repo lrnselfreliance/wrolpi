@@ -173,11 +173,13 @@ async def get_species_here(request: Request):
     try:
         lat, lon = float(request.args['lat'][0]), float(request.args['lon'][0])
         limit = int(request.args.get('limit', species_search.DEFAULT_LIMIT))
+        taxon_id = int(request.args['taxon_id'][0]) if 'taxon_id' in request.args else None
     except (KeyError, ValueError, TypeError):
         return json_response({'error': 'lat and lon are required'}, HTTPStatus.BAD_REQUEST)
     if not (-90 <= lat <= 90 and -180 <= lon <= 180) or not 0 < limit <= 500:
         return json_response({'error': 'Invalid query parameters'}, HTTPStatus.BAD_REQUEST)
-    return json_response(await asyncio.to_thread(species_search.species_here, lat, lon, limit), HTTPStatus.OK)
+    here = await asyncio.to_thread(species_search.species_here, lat, lon, limit, taxon_id)
+    return json_response(here, HTTPStatus.OK)
 
 
 @map_bp.get('/species/<taxon_id:int>')
@@ -192,15 +194,15 @@ async def get_species(request: Request, taxon_id: int):
 
 
 @map_bp.get('/species/<taxon_id:int>/range')
-@openapi.description("A species' range as GeoJSON points: grid=low (0.1°, all) or high (0.02°, precise only)")
+@openapi.description("A species' range: the cells (as differences) of grid=low (0.1°, all) or high (0.02°, precise only)")
 async def get_species_range(request: Request, taxon_id: int):
     grid = request.args.get('grid', 'low')
     if grid not in ('low', 'high'):
         return json_response({'error': 'grid must be low or high'}, HTTPStatus.BAD_REQUEST)
-    geojson = await asyncio.to_thread(species_search.get_species_range, taxon_id, grid)
-    if geojson is None:
+    cells = await asyncio.to_thread(species_search.get_species_range, taxon_id, grid)
+    if cells is None:
         return json_response({'error': 'Unknown species'}, HTTPStatus.NOT_FOUND)
-    return response.json(geojson)
+    return response.json(cells)
 
 
 @map_bp.get('/pins')

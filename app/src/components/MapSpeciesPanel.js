@@ -62,7 +62,7 @@ export function MonthsSeen({months}) {
 
 // A dot's popup: the species seen in its square (about 11 km), and the others seen there; one of those can be chosen.
 export function SpeciesHerePopup({species, here, onSelect}) {
-    const self = here.species.find((i) => i.taxon_id === species.taxon_id);
+    const self = here.taxon || here.species.find((i) => i.taxon_id === species.taxon_id);
     const others = here.species.filter((i) => i.taxon_id !== species.taxon_id);
     const more = here.species_count - here.species.length;
     return <div style={{fontSize: "0.8125rem", minWidth: "13rem"}}>
@@ -87,6 +87,27 @@ export function SpeciesHerePopup({species, here, onSelect}) {
             </div>}
         </>}
     </div>;
+}
+
+// A range as the API sends it ({grid, deltas}: the sorted cells of a grid as differences, cells numbered row by row
+// from the south-west corner of the world) as GeoJSON points, one at the middle of each cell.  The browser does this
+// so the WROLPi does not have to.
+export function rangeGeoJSON(range) {
+    const features = [];
+    if (range?.deltas) {
+        const grid = range.grid;
+        const columns = Math.round(360 / grid);
+        let cell = 0;
+        for (const delta of range.deltas) {
+            cell += delta;
+            const row = Math.floor(cell / columns);
+            const lat = row * grid - 90 + grid / 2;
+            const lon = (cell - row * columns) * grid - 180 + grid / 2;
+            features.push({type: "Feature", properties: {},
+                geometry: {type: "Point", coordinates: [Math.round(lon * 1e4) / 1e4, Math.round(lat * 1e4) / 1e4]}});
+        }
+    }
+    return {type: "FeatureCollection", features};
 }
 
 // The circle layers of a range.  A species with no precise observation has no high grid: its low grid is drawn at
@@ -222,7 +243,7 @@ function SpeciesDetails({map, species, onBack, onSelect, panelRef}) {
         // Each is used as it comes: a range is drawn even if the details failed.
         getSpecies(species.taxon_id).then((found) => current && setDetails(found || null));
         Promise.all([getSpeciesRange(species.taxon_id, "low"), getSpeciesRange(species.taxon_id, "high")])
-            .then(([low, high]) => current && setRange(low ? {low, high} : null));
+            .then(([low, high]) => current && setRange(low ? {low: rangeGeoJSON(low), high: rangeGeoJSON(high)} : null));
         return () => {
             current = false;
         };
@@ -259,7 +280,7 @@ function SpeciesDetails({map, species, onBack, onSelect, panelRef}) {
             if (!feature) return;
             const [lon, lat] = feature.geometry.coordinates;
             const click = ++clicked;
-            const here = await getSpeciesHere(lat, lon, HERE_LIMIT + 1);
+            const here = await getSpeciesHere(lat, lon, HERE_LIMIT + 1, species.taxon_id);
             if (!here || click !== clicked) return;
             close();
             const node = document.createElement("div");
@@ -269,7 +290,7 @@ function SpeciesDetails({map, species, onBack, onSelect, panelRef}) {
                 close();
                 onSelect(other);
             }}/>);
-            popup = new maplibregl.Popup({offset: 6, maxWidth: "18rem"})
+            popup = new maplibregl.Popup({offset: 6, maxWidth: "18rem", className: "wrolpi-species-popup"})
                 .setLngLat([lon, lat]).setDOMContent(node).addTo(map);
             // Unmounted after the popup's own event, not during it.
             popup.on("close", () => setTimeout(() => current.unmount()));

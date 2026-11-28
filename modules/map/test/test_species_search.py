@@ -1,4 +1,5 @@
 """Reading the species packs: search by name and place, details, range dots, and the Wikipedia article."""
+import itertools
 from http import HTTPStatus
 from unittest import mock
 
@@ -153,14 +154,12 @@ def test_get_species(us_packs):
 
 @pytest.mark.parametrize('grid,size', [('low', LOW_GRID), ('high', HIGH_GRID)])
 def test_get_species_range(us_packs, grid, size):
-    """A dot at the center of every cell the species was seen in, in every region, each once."""
-    geojson = species_search.get_species_range(1, grid)
-    assert geojson['type'] == 'FeatureCollection'
-    dots = sorted(tuple(i['geometry']['coordinates']) for i in geojson['features'])
-    expected = sorted(
-        (round(cell_center(cell_id(*point, size), size)[1], 3), round(cell_center(cell_id(*point, size), size)[0], 3))
-        for point in (BEND, CRATER_LAKE, DENVER))
-    assert dots == expected
+    """Every cell the species was seen in, in every region, each once: sorted, as differences."""
+    found = species_search.get_species_range(1, grid)
+    assert found['grid'] == size
+    assert found['count'] == 3
+    cells = list(itertools.accumulate(found['deltas']))
+    assert cells == sorted(cell_id(*point, size) for point in (BEND, CRATER_LAKE, DENVER))
     assert species_search.get_species_range(999, grid) is None
 
 
@@ -249,7 +248,7 @@ async def test_species_range_api(async_client, us_packs):
     for grid in ('low', 'high'):
         request, response = await async_client.get('/api/map/species/1/range', params={'grid': grid})
         assert response.status_code == HTTPStatus.OK
-        assert len(response.json['features']) == 3
+        assert response.json['count'] == 3
 
     request, response = await async_client.get('/api/map/species/1/range', params={'grid': 'medium'})
     assert response.status_code == HTTPStatus.BAD_REQUEST
@@ -289,8 +288,12 @@ def test_species_here(dated_packs):
     assert (east - west, north - south) == pytest.approx((LOOKUP_GRID, LOOKUP_GRID))
 
     assert [i['taxon_id'] for i in species_search.species_here(*BEND, limit=1)['species']] == [1]
+    # The species asked about is there however few times it was seen, even beyond the limit.
+    deer = species_search.species_here(*BEND, limit=1, taxon_id=DEER['taxon_id'])['taxon']
+    assert (deer['taxon_id'], deer['here_count'], deer['here_months']) == (DEER['taxon_id'], 1, [7])
+    assert species_search.species_here(*BEND, taxon_id=GRASS['taxon_id'])['taxon'] is None, 'seen elsewhere only'
     assert species_search.species_here(30.0, -140.0) == {
-        'bbox': pytest.approx([-140.0, 30.0, -139.9, 30.1]), 'species_count': 0, 'species': []}
+        'taxon': None, 'bbox': pytest.approx([-140.0, 30.0, -139.9, 30.1]), 'species_count': 0, 'species': []}
 
 
 def test_old_packs_have_no_months(test_directory, make_species_pack):
@@ -304,8 +307,10 @@ def test_old_packs_have_no_months(test_directory, make_species_pack):
 
 @pytest.mark.asyncio
 async def test_species_here_api(async_client, dated_packs):
-    request, response = await async_client.get('/api/map/species/here', params={'lat': BEND[0], 'lon': BEND[1]})
+    request, response = await async_client.get('/api/map/species/here',
+                                               params={'lat': BEND[0], 'lon': BEND[1], 'taxon_id': DEER['taxon_id']})
     assert response.status_code == HTTPStatus.OK
+    assert response.json['taxon']['here_months'] == [7]
     assert response.json['species'][0]['common_name'] == 'quaking aspen'
     assert response.json['species'][0]['here_months'] == [5, 10]
 
@@ -351,7 +356,7 @@ def test_bbox_across_antimeridian(test_directory, make_species_pack):
     make_species_pack('us-alaska', [{**DEER, 'points': [(60.0, -179.5)]}])
     deer = species_search.get_species(DEER['taxon_id'])
     assert deer['bbox'] is None
-    assert len(species_search.get_species_range(DEER['taxon_id'])['features']) == 2
+    assert species_search.get_species_range(DEER['taxon_id'])['count'] == 2
 
 
 def test_wikipedia_zims_prefer_all(test_session, test_directory, zim_factory):

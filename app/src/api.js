@@ -1772,13 +1772,16 @@ export async function getSpecies(taxonId) {
 }
 
 // What was seen in the ~11 km square of a point: {bbox, species_count, species: [{..., here_count, here_months}]}.
-export async function getSpeciesHere(lat, lon, limit) {
+// `taxonId`: the species clicked, returned as `taxon` however few times it was seen there.
+export async function getSpeciesHere(lat, lon, limit, taxonId) {
     const query = new URLSearchParams({lat, lon});
     if (limit) query.set('limit', limit);
+    if (taxonId) query.set('taxon_id', taxonId);
     return await getSpeciesJson(`${API_URI}/map/species/here?${query}`, 'Could not get the species seen here');
 }
 
-// A species' range dots as GeoJSON: grid 'low' (0.1°, every observation) or 'high' (0.02°, precise).
+// A species' range: {grid, count, deltas} of grid 'low' (0.1°, every observation) or 'high' (0.02°, precise); see
+// rangeGeoJSON.
 export async function getSpeciesRange(taxonId, grid) {
     return await getSpeciesJson(`${API_URI}/map/species/${encodeURIComponent(taxonId)}/range?grid=${grid}`,
         "Could not get the species' range");

@@ -3,7 +3,8 @@ import {act, screen, waitFor, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {renderWithProviders as render} from '../test-utils';
 import MapSpeciesPanel, {
-    HIGH_ZOOM, MonthsBar, MonthsSeen, RANGE_LAYERS, RANGE_SOURCES, rangeBounds, rangeLayers, SPECIES_LAYER_PREFIX,
+    HIGH_ZOOM, MonthsBar, MonthsSeen, RANGE_LAYERS, RANGE_SOURCES, rangeBounds, rangeGeoJSON, rangeLayers,
+    SPECIES_LAYER_PREFIX,
     SpeciesHerePopup, WikipediaLink,
 } from './MapSpeciesPanel';
 import {exportStyle} from './mapExport';
@@ -62,9 +63,10 @@ const ASPEN = {
 };
 const DEER = {...ASPEN, taxon_id: 42220, name: 'Odocoileus hemionus', common_name: 'Mule Deer', group: 'Mammals',
     group_code: 3, near_count: 0};
-const dots = (n) => ({type: 'FeatureCollection', features: Array.from({length: n}, (_, i) => ({
-    type: 'Feature', properties: {}, geometry: {type: 'Point', coordinates: [-111 + i * 0.1, 40]},
-}))});
+// A range of `n` neighboring cells of the 0.1° grid, as the API sends it: the first cell, then 1 apart.  The first is
+// the cell whose south-west corner is 40°N 111°W.
+const FIRST_CELL = 1300 * 3600 + 690;
+const dots = (n) => ({grid: 0.1, count: n, deltas: n ? [FIRST_CELL, ...Array(n - 1).fill(1)] : []});
 
 // The parts of a MapLibre map the panel uses: sources and layers are kept, so drawing can be checked.
 function fakeMap() {
@@ -130,6 +132,27 @@ describe('rangeLayers', () => {
     });
 });
 
+describe('rangeGeoJSON', () => {
+    test('the middle of each cell, from the differences', () => {
+        const geojson = rangeGeoJSON(dots(3));
+        expect(geojson.features.map((f) => f.geometry.coordinates)).toEqual(
+            [[-110.95, 40.05], [-110.85, 40.05], [-110.75, 40.05]]);
+    });
+
+    test('the corners of the world', () => {
+        const last = 1800 * 3600 - 1;
+        expect(rangeGeoJSON({grid: 0.1, deltas: [0, last]}).features.map((f) => f.geometry.coordinates))
+            .toEqual([[-179.95, -89.95], [179.95, 89.95]]);
+        // The high grid has 18,000 columns.
+        expect(rangeGeoJSON({grid: 0.02, deltas: [18000]}).features[0].geometry.coordinates).toEqual([-179.99, -89.97]);
+    });
+
+    test('nothing: no dots', () => {
+        expect(rangeGeoJSON(undefined).features).toEqual([]);
+        expect(rangeGeoJSON({grid: 0.1, deltas: []}).features).toEqual([]);
+    });
+});
+
 describe('rangeBounds', () => {
     const at = (points) => points.map(([lon, lat]) => ({geometry: {coordinates: [lon, lat]}}));
 
@@ -181,6 +204,13 @@ describe('months', () => {
 });
 
 describe('SpeciesHerePopup', () => {
+    test('the species clicked, even when it is not among the most seen there', () => {
+        const here = {...HERE, species: [HERE.species[0]], taxon: {...ASPEN, here_count: 2, here_months: [6]}};
+        render(<SpeciesHerePopup species={ASPEN} here={here} onSelect={jest.fn()}/>);
+        expect(screen.getByText('Seen 2 times in this square (about 11 km).')).toBeInTheDocument();
+        expect(screen.getByLabelText('Seen in June')).toBeInTheDocument();
+    });
+
     test("the species' count in the square, and the others seen there", async () => {
         const onSelect = jest.fn();
         render(<SpeciesHerePopup species={ASPEN} here={HERE} onSelect={onSelect}/>);
@@ -267,8 +297,9 @@ describe('MapSpeciesPanel', () => {
         expect(Object.keys(map.layers)).toHaveLength(2);
 
         await userEvent.click(screen.getByRole('button', {name: 'Zoom to range'}));
-        // The bounds of the dots drawn.
-        expect(map.fitBounds).toHaveBeenCalledWith([[-111, 40], [-110.8, 40]], expect.objectContaining({maxZoom: 12}));
+        // The bounds of the dots drawn: the middles of the first and last cells.
+        expect(map.fitBounds).toHaveBeenCalledWith([[-110.95, 40.05], [-110.75, 40.05]],
+            expect.objectContaining({maxZoom: 12}));
 
         await userEvent.click(screen.getByRole('button', {name: 'Back'}));
         expect(Object.keys(map.layers)).toHaveLength(0);
@@ -340,7 +371,7 @@ describe('clicking a dot', () => {
 
         const dot = {features: [{geometry: {coordinates: [-121.35, 44.05]}}]};
         await act(async () => map.fire(`click:${RANGE_LAYERS.low}`, dot));
-        expect(api.getSpeciesHere).toHaveBeenCalledWith(44.05, -121.35, 9);
+        expect(api.getSpeciesHere).toHaveBeenCalledWith(44.05, -121.35, 9, ASPEN.taxon_id);
         expect(popups).toHaveLength(1);
         expect(popups[0].lngLat).toEqual([-121.35, 44.05]);
         const popup = within(popups[0].node);
@@ -367,7 +398,7 @@ describe('clicking a dot', () => {
 
 test('an exported map leaves out the range', () => {
     const style = {
-        version: 8, sources: {basemap: {type: 'vector'}, [RANGE_SOURCES.low]: {type: 'geojson', data: dots(1)}},
+        version: 8, sources: {basemap: {type: 'vector'}, [RANGE_SOURCES.low]: {type: 'geojson', data: rangeGeoJSON(dots(1))}},
         layers: [{id: 'water', type: 'fill', source: 'basemap'}, ...rangeLayers(false)],
     };
     const exported = exportStyle(style, [SPECIES_LAYER_PREFIX]);

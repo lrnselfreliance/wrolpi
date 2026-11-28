@@ -170,19 +170,24 @@ def search_species(q: str = None, lat: float = None, lon: float = None, radius_k
     `radius_km` of it.
 
     With a location each species has a `near_count` (its observations within the radius), and those seen nearby come
-    first, most observed nearby first; then the rest by their total observations.  An exact name match comes first."""
+    first, most observed nearby first; then the rest by their total observations.  An exact name match comes first.
+
+    Thousands of species may match (all those seen within 100 km), but only `limit` are returned: they are ranked from
+    bare (taxon, names, count) tuples, and only those returned are read in full."""
     located = lat is not None and lon is not None
     match = fts_query(q) if q else None
     if q and not match:
         return []
-    cells = cells_within(lat, lon, radius_km) if located else None
+    cells = str(cells_within(lat, lon, radius_km)) if located else None
 
-    merged: Dict[int, Species] = dict()
+    totals: Dict[int, int] = dict()
+    names: Dict[int, Tuple[str, Optional[str]]] = dict()
     near: Dict[int, int] = dict()
-    for path in species_packs():
+    packs = species_packs()
+    for path in packs:
         try:
             with closing(open_pack(path)) as db:
-                region = _region(db, path)
+                db.row_factory = None
                 where, params = [], []
                 if match:
                     where.append('taxon_id IN (SELECT rowid FROM species_fts WHERE species_fts MATCH ?)')
@@ -192,11 +197,9 @@ def search_species(q: str = None, lat: float = None, lon: float = None, radius_k
                     params.append(group)
 
                 if located:
-                    near_rows = db.execute(
+                    pack_near = dict(db.execute(
                         'SELECT taxon_id, SUM(obs_count) FROM cell_species'
-                        ' WHERE cell IN (SELECT value FROM json_each(?)) GROUP BY taxon_id',
-                        (str(cells),)).fetchall()
-                    pack_near = {taxon_id: count for taxon_id, count in near_rows}
+                        ' WHERE cell IN (SELECT value FROM json_each(?)) GROUP BY taxon_id', (cells,)))
                     for taxon_id, count in pack_near.items():
                         near[taxon_id] = near.get(taxon_id, 0) + count
                     if not match:
@@ -206,26 +209,44 @@ def search_species(q: str = None, lat: float = None, lon: float = None, radius_k
                         where.append('taxon_id IN (SELECT value FROM json_each(?))')
                         params.append(str(list(pack_near)))
 
-                sql = f'SELECT {species_columns(db)} FROM species'
+                sql = 'SELECT taxon_id, name, common_name, obs_count FROM species'
                 if where:
                     sql += ' WHERE ' + ' AND '.join(where)
-                _merge(merged, db.execute(sql, params), region)
+                for taxon_id, name, common_name, obs_count in db.execute(sql, params):
+                    totals[taxon_id] = totals.get(taxon_id, 0) + obs_count
+                    if taxon_id not in names or (common_name and not names[taxon_id][1]):
+                        names[taxon_id] = (name, common_name)
         except sqlite3.Error as e:
             logger.error(f'Could not read species pack {path}', exc_info=e)
 
-    species = list(merged.values())
-    if located:
-        for i in species:
-            i.near_count = near.get(i.taxon_id, 0)
-
     q_lower = (q or '').strip().lower()
 
-    def sort_key(i: Species):
-        exact = bool(q_lower) and q_lower in ((i.name or '').lower(), (i.common_name or '').lower())
-        return not exact, -(i.near_count or 0), -i.obs_count, i.name
+    def rank(taxon_id: int):
+        name, common_name = names[taxon_id]
+        exact = bool(q_lower) and q_lower in ((name or '').lower(), (common_name or '').lower())
+        return not exact, -near.get(taxon_id, 0), -totals[taxon_id], name
 
-    species.sort(key=sort_key)
-    return [i.__json__() for i in species[:limit]]
+    chosen = sorted(totals, key=rank)[:limit]
+    if not chosen:
+        return []
+
+    # Only the species returned are read in full.
+    merged: Dict[int, Species] = dict()
+    for path in packs:
+        try:
+            with closing(open_pack(path)) as db:
+                _merge(merged, db.execute(
+                    f'SELECT {species_columns(db)} FROM species WHERE taxon_id IN (SELECT value FROM json_each(?))',
+                    (str(chosen),)), _region(db, path))
+        except sqlite3.Error as e:
+            logger.error(f'Could not read species pack {path}', exc_info=e)
+    results = []
+    for taxon_id in chosen:
+        if species := merged.get(taxon_id):
+            if located:
+                species.near_count = near.get(taxon_id, 0)
+            results.append(species.__json__())
+    return results
 
 
 def _species_rows(taxon_id: int) -> Tuple[Optional[Species], List[sqlite3.Row]]:
@@ -245,10 +266,12 @@ def _species_rows(taxon_id: int) -> Tuple[Optional[Species], List[sqlite3.Row]]:
     return merged.get(taxon_id), rows
 
 
-def species_here(lat: float, lon: float, limit: int = DEFAULT_LIMIT) -> dict:
+def species_here(lat: float, lon: float, limit: int = DEFAULT_LIMIT, taxon_id: int = None) -> dict:
     """What was seen in the lookup cell (about 11 km) containing a point: the cell's bounds, how many species, and the
     species most seen there first, each with `here_count` (its observations in the cell) and `here_months` (the months
-    it was seen in there; empty when the packs have no months)."""
+    it was seen in there; empty when the packs have no months).
+
+    `taxon`: the species `taxon_id` there, however few times it was seen (None when it was not)."""
     cell = cell_id(lat, lon, LOOKUP_GRID)
     south_lat, west_lon = (i - LOOKUP_GRID / 2 for i in cell_center(cell, LOOKUP_GRID))
     merged: Dict[int, Species] = dict()
@@ -261,8 +284,8 @@ def species_here(lat: float, lon: float, limit: int = DEFAULT_LIMIT) -> dict:
                                   (cell,)).fetchall()
                 if not rows:
                     continue
-                for taxon_id, count, mask in rows:
-                    entry = here.setdefault(taxon_id, [0, 0])
+                for taxon, count, mask in rows:
+                    entry = here.setdefault(taxon, [0, 0])
                     entry[0] += count
                     entry[1] |= mask
                 _merge(merged, db.execute(
@@ -271,12 +294,14 @@ def species_here(lat: float, lon: float, limit: int = DEFAULT_LIMIT) -> dict:
         except sqlite3.Error as e:
             logger.error(f'Could not read species pack {path}', exc_info=e)
 
-    found = sorted(merged.values(), key=lambda i: (-here[i.taxon_id][0], i.name))
-    species = []
-    for i in found[:limit]:
+    def entry(i: Species) -> dict:
         count, mask = here[i.taxon_id]
-        species.append({**i.__json__(), 'here_count': count, 'here_months': mask_months(mask)})
+        return {**i.__json__(), 'here_count': count, 'here_months': mask_months(mask)}
+
+    found = sorted(merged.values(), key=lambda i: (-here[i.taxon_id][0], i.name))
+    species = [entry(i) for i in found[:limit]]
     return dict(
+        taxon=entry(merged[taxon_id]) if taxon_id in merged else None,
         bbox=[round(west_lon, 4), round(south_lat, 4), round(west_lon + LOOKUP_GRID, 4),
               round(south_lat + LOOKUP_GRID, 4)],
         species_count=len(found),
@@ -290,9 +315,11 @@ def get_species(taxon_id: int) -> Optional[dict]:
 
 
 def get_species_range(taxon_id: int, grid: str = 'low') -> Optional[dict]:
-    """A species' range as a GeoJSON FeatureCollection of points, one at the center of each cell it was observed in.
+    """The cells of a grid a species was observed in, for the browser to draw as dots: `{grid, count, deltas}`.
 
-    `low` is a 0.1° grid of every observation, `high` a 0.02° grid of the precise ones only."""
+    `low` is a 0.1° grid of every observation, `high` a 0.02° grid of the precise ones only.  The cells are sorted and
+    sent as differences (the first cell, then each one's distance from the one before), which keeps a wide range's
+    response small; a cell is `row * columns + column` from the south-west corner (see `modules.map.species`)."""
     column, size = ('range_high', HIGH_GRID) if grid == 'high' else ('range_low', LOW_GRID)
     species, rows = _species_rows(taxon_id)
     if not species:
@@ -301,12 +328,11 @@ def get_species_range(taxon_id: int, grid: str = 'low') -> Optional[dict]:
     for row in rows:
         if row[column]:
             cells.update(decode_cells(row[column]))
-    features = []
+    deltas, last = [], 0
     for cell in sorted(cells):
-        lat, lon = cell_center(cell, size)
-        features.append({'type': 'Feature', 'properties': {},
-                         'geometry': {'type': 'Point', 'coordinates': [round(lon, 3), round(lat, 3)]}})
-    return {'type': 'FeatureCollection', 'features': features}
+        deltas.append(cell - last)
+        last = cell
+    return dict(grid=size, count=len(deltas), deltas=deltas)
 
 
 # --- Wikipedia --------------------------------------------------------------------------------------------------------

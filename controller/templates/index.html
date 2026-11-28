@@ -236,6 +236,11 @@
             margin-top: 0.25rem;
         }
 
+        .service-description {
+            font-size: 0.8rem;
+            color: #888;
+        }
+
         /* Tables */
         table {
             width: 100%;
@@ -1122,6 +1127,7 @@
         <td>
             {{ service.name }}
             {% if service.port %}<span class="sub">:{{ service.port }}</span>{% endif %}
+            {% if service.description %}<div class="service-description">{{ service.description }}</div>{% endif %}
         </td>
         <td class="status-{{ service.status }}">{{ service.status }}</td>
         <td>
@@ -3029,6 +3035,7 @@
                     <td>
                         ${service.name}
                         ${service.port ? `<span class="sub">:${service.port}</span>` : ''}
+                        ${service.description ? `<div class="service-description">${service.description}</div>` : ''}
                     </td>
                     <td class="status-${service.status}">${service.status}</td>
                     <td>`;

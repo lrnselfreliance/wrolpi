@@ -70,11 +70,16 @@ class TorrentDownloader(Downloader):
 async def fetch_torrent_file(url: str) -> bytes:
     """A .torrent file from a website.  (Only this small file comes from the website; the torrent itself is
     downloaded through the VPN.)"""
+    torrent = bytearray()
     async with aiohttp_get(url, timeout=60) as response:
         if response.status != 200:
             raise ValidationError(f'Could not download the .torrent file ({response.status})')
-        torrent = await response.content.read(lib.MAX_TORRENT_FILE_BYTES + 1)
-    return torrent
+        # `read(n)` returns whatever has arrived (up to n), not the whole file; read every chunk.
+        async for chunk in response.content.iter_chunked(64 * 1024):
+            torrent.extend(chunk)
+            if len(torrent) > lib.MAX_TORRENT_FILE_BYTES:
+                raise ValidationError('That file is too large to be a .torrent file')
+    return bytes(torrent)
 
 
 torrent_downloader = TorrentDownloader()

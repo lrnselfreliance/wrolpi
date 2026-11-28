@@ -197,6 +197,31 @@ class TestDownloader:
         assert 'info hash' in result.error
 
 
+async def test_fetch_torrent_file_reads_every_chunk(test_directory):
+    """A .torrent file which arrives in many pieces is read whole."""
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+    from modules.torrents.downloader import fetch_torrent_file
+    big = bencode({'announce': 'http://tracker.example/', 'comment': 'x' * 300_000, 'info': INFO})
+
+    async def handler(request):
+        response = web.StreamResponse()
+        await response.prepare(request)
+        for i in range(0, len(big), 1000):
+            await response.write(big[i:i + 1000])
+        return response
+
+    app = web.Application()
+    app.router.add_get('/planet.torrent', handler)
+    app.router.add_get('/missing.torrent', lambda request: web.Response(status=404))
+    async with TestServer(app) as server:
+        torrent = await fetch_torrent_file(str(server.make_url('/planet.torrent')))
+        with pytest.raises(ValidationError, match='404'):
+            await fetch_torrent_file(str(server.make_url('/missing.torrent')))
+    assert torrent == big
+    assert lib.torrent_identity(torrent) == (HASH, 'planet.pmtiles')
+
+
 class TestAPI:
 
     async def test_upload(self, test_torrents_config, async_client, test_session):

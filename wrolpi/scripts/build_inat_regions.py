@@ -519,6 +519,8 @@ def write_manifest(output_dir: Path, version: str, cdn_base: str, packs: Dict[st
     manifest_path.write_text(json.dumps(manifest, indent=2))
     print(f'Manifest written to: {manifest_path}')
     if sign:
+        # gpg asks before replacing a signature, and no one is there to answer: it would wait forever.
+        manifest_path.with_name(f'{manifest_path.name}.sig').unlink(missing_ok=True)
         sign_manifest(str(manifest_path))
     return manifest_path
 

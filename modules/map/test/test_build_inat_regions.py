@@ -338,10 +338,18 @@ def test_fetch_wikidata_splits_failing_batch(test_directory):
     assert found['39'] == {'common': 'name 39'}
 
 
+def assert_not_exists(path):
+    assert not path.exists(), f'{path} is still there when the manifest is signed'
+
+
 def test_write_manifest(test_directory, west_pack):
     db_path, _ = west_pack
+    # A signature from an earlier build: gpg would ask before replacing it, and wait forever for an answer.
+    old_signature = test_directory / 'manifest.json.sig'
+    old_signature.write_text('old')
     with mock.patch.object(build, 'write_meta4', return_value='abc123') as write_meta4, \
-            mock.patch.object(build, 'sign_manifest') as sign_manifest:
+            mock.patch.object(build, 'sign_manifest', side_effect=lambda path: assert_not_exists(old_signature)) \
+            as sign_manifest:
         manifest_path = build.write_manifest(test_directory, '20261123', 'https://cdn.example/inat',
                                              {'us-west': db_path})
     url = 'https://cdn.example/inat/20261123/inat-us-west-20261123.species.db'

@@ -169,6 +169,39 @@ def _region(db: sqlite3.Connection, path: Path) -> str:
     return row['value'] if row else path.stem
 
 
+def near_counts(packs: List[Path], cells: str) -> Dict[int, int]:
+    """How many times each species was seen in `cells` (a JSON list of lookup cells).
+
+    Map regions overlap, some widely: where two packs hold the same cell, each holds all of its observations, so the
+    larger count of the two is taken, not their sum.  Only when one pack holds these cells (the usual case) are its
+    counts simply summed by SQLite."""
+    holding = []
+    for path in packs:
+        try:
+            with closing(open_pack(path)) as db:
+                if db.execute('SELECT 1 FROM cell_species WHERE cell IN (SELECT value FROM json_each(?)) LIMIT 1',
+                              (cells,)).fetchone():
+                    holding.append(path)
+        except sqlite3.Error as e:
+            logger.error(f'Could not read species pack {path}', exc_info=e)
+    if len(holding) == 1:
+        with closing(open_pack(holding[0])) as db:
+            return dict(db.execute('SELECT taxon_id, SUM(obs_count) FROM cell_species'
+                                   ' WHERE cell IN (SELECT value FROM json_each(?)) GROUP BY taxon_id', (cells,)))
+    largest: Dict[Tuple[int, int], int] = dict()
+    for path in holding:
+        with closing(open_pack(path)) as db:
+            for cell, taxon_id, count in db.execute(
+                    'SELECT cell, taxon_id, obs_count FROM cell_species WHERE cell IN (SELECT value FROM json_each(?))',
+                    (cells,)):
+                if count > largest.get((cell, taxon_id), 0):
+                    largest[(cell, taxon_id)] = count
+    near: Dict[int, int] = dict()
+    for (_, taxon_id), count in largest.items():
+        near[taxon_id] = near.get(taxon_id, 0) + count
+    return near
+
+
 def search_species(q: str = None, lat: float = None, lon: float = None, radius_km: float = DEFAULT_RADIUS_KM,
                    group: int = None, limit: int = DEFAULT_LIMIT) -> List[dict]:
     """Species whose names match `q` (every word, as a prefix), or with a location and no `q`, the species seen within
@@ -187,8 +220,8 @@ def search_species(q: str = None, lat: float = None, lon: float = None, radius_k
 
     totals: Dict[int, int] = dict()
     names: Dict[int, Tuple[str, Optional[str]]] = dict()
-    near: Dict[int, int] = dict()
     packs = species_packs()
+    near = near_counts(packs, cells) if located else dict()
     for path in packs:
         try:
             with closing(open_pack(path)) as db:
@@ -201,18 +234,12 @@ def search_species(q: str = None, lat: float = None, lon: float = None, radius_k
                     where.append('grp = ?')
                     params.append(group)
 
-                if located:
-                    pack_near = dict(db.execute(
-                        'SELECT taxon_id, SUM(obs_count) FROM cell_species'
-                        ' WHERE cell IN (SELECT value FROM json_each(?)) GROUP BY taxon_id', (cells,)))
-                    for taxon_id, count in pack_near.items():
-                        near[taxon_id] = near.get(taxon_id, 0) + count
-                    if not match:
-                        # What lives here: only the species seen nearby.
-                        if not pack_near:
-                            continue
-                        where.append('taxon_id IN (SELECT value FROM json_each(?))')
-                        params.append(str(list(pack_near)))
+                if located and not match:
+                    # What lives here: only the species seen nearby.
+                    if not near:
+                        break
+                    where.append('taxon_id IN (SELECT value FROM json_each(?))')
+                    params.append(str(list(near)))
 
                 sql = 'SELECT taxon_id, name, common_name, obs_count FROM species'
                 if where:
@@ -290,8 +317,9 @@ def species_here(lat: float, lon: float, limit: int = DEFAULT_LIMIT, taxon_id: i
                 if not rows:
                     continue
                 for taxon, count, mask in rows:
+                    # Overlapping regions each hold all of the cell's observations: the larger count, not the sum.
                     entry = here.setdefault(taxon, [0, 0])
-                    entry[0] += count
+                    entry[0] = max(entry[0], count)
                     entry[1] |= mask
                 _merge(merged, db.execute(
                     f'SELECT {species_columns(db)} FROM species WHERE taxon_id IN (SELECT value FROM json_each(?))',

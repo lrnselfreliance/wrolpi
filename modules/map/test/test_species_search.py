@@ -389,3 +389,16 @@ def test_planet_pack_is_read_alone(test_directory, make_species_pack):
     aspen = species_search.get_species(1)
     assert (aspen['obs_count'], aspen['regions']) == (4, ['planet'])
     assert species_search.search_species(lat=BEND[0], lon=BEND[1])[0]['near_count'] == 3
+
+
+def test_overlapping_regions_not_counted_twice(test_directory, make_species_pack):
+    """Regions overlap (us-west and mexico both hold southern Arizona): a square both hold is counted once, not twice."""
+    tucson = (32.22, -110.97)
+    make_species_pack('us-west', [{**DEER, 'points': [tucson] * 4 + [BEND]}])
+    make_species_pack('mexico', [{**DEER, 'points': [tucson] * 4}])
+    found, = species_search.search_species(lat=tucson[0], lon=tucson[1])
+    assert found['near_count'] == 4
+    here = species_search.species_here(*tucson)['species'][0]
+    assert here['here_count'] == 4
+    # Elsewhere one pack holds the square: its counts are its own.
+    assert species_search.search_species(lat=BEND[0], lon=BEND[1])[0]['near_count'] == 1

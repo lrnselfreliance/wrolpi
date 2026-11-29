@@ -3,7 +3,8 @@ import {act, screen, waitFor, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {renderWithProviders as render} from '../test-utils';
 import MapSpeciesPanel, {
-    HIGH_ZOOM, MonthsBar, MonthsSeen, RANGE_LAYERS, RANGE_SOURCES, rangeBounds, rangeGeoJSON, rangeLayers, regionNames,
+    HIGH_ZOOM, MonthsBar, MonthsSeen, RANGE_LAYERS, RANGE_SOURCES, rangeBounds, rangeClusters, rangeGeoJSON,
+    rangeLayers, regionNames,
     SPECIES_LAYER_PREFIX,
     SpeciesHerePopup, WikipediaLink,
 } from './MapSpeciesPanel';
@@ -161,36 +162,46 @@ describe('rangeGeoJSON', () => {
 
 describe('rangeBounds', () => {
     const at = (points) => points.map(([lon, lat]) => ({geometry: {coordinates: [lon, lat]}}));
+    // Giant sequoia: its groves in the Sierra Nevada, and trees planted in Britain and New Zealand.
+    const SIERRA = Array.from({length: 40}, (_, i) => [-120.5 + i * 0.05, 36 + i * 0.07]);
+    const BRITAIN = [[-3.2, 55.9], [-1.5, 53.8], [-0.1, 51.5], [-2.6, 51.4]];
+    const NEW_ZEALAND = [[175.3, -37.8], [176.2, -38.1]];
+    const SEQUOIA = at([...SIERRA, ...BRITAIN, ...NEW_ZEALAND]);
+    const YOSEMITE = [-119.59, 37.745];
+    const LONDON = [-0.12, 51.5];
 
-    test('a few dots: all of them', () => {
-        expect(rangeBounds(at([[-120, 37], [-118, 36], [-119, 38]]))).toEqual([[-120, 36], [-118, 38]]);
+    test('one cluster: all of its dots', () => {
+        expect(rangeBounds(at([[-120, 37], [-118, 36], [-119, 38]]), YOSEMITE)).toEqual([[-120, 36], [-118, 38]]);
     });
 
-    test('many dots: without the outliers on each side', () => {
-        // 98 dots in the Sierra Nevada, one planted far north and one far south.
-        const sierra = Array.from({length: 98}, (_, i) => [-120 + i * 0.02, 36 + i * 0.02]);
-        const bounds = rangeBounds(at([...sierra, [-122.3, 47.6], [-118.2, 34.0]]));
-        expect(bounds[0][1]).toBeGreaterThan(34.0);
-        expect(bounds[1][1]).toBeLessThan(47.6);
-        expect(bounds[0][0]).toBeGreaterThan(-122.3);
+    test('the cluster nearest the middle of the map', () => {
+        const [[west, south], [east, north]] = rangeBounds(SEQUOIA, YOSEMITE);
+        expect([west, south]).toEqual([-120.5, 36]);
+        expect(east).toBeCloseTo(-120.5 + 39 * 0.05);
+        expect(north).toBeCloseTo(36 + 39 * 0.07);
+        // From London, the trees planted in Britain, though there are far fewer of them.
+        expect(rangeBounds(SEQUOIA, LONDON)).toEqual([[-3.2, 51.4], [-0.1, 55.9]]);
+        // From Auckland, New Zealand's.
+        expect(rangeBounds(SEQUOIA, [174.76, -36.85])).toEqual([[175.3, -38.1], [176.2, -37.8]]);
     });
 
-    test('from 20 dots, at least one is dropped on each side', () => {
-        // 29 dots in a row, and one planted 5° east: 30 dots, of which 2% is less than one.
-        const row = Array.from({length: 29}, (_, i) => [-120 + i * 0.1, 37]);
-        const [[west], [east]] = rangeBounds(at([...row, [-110, 37]]));
-        expect(east).toBeLessThan(-110);
-        expect(west).toBeGreaterThan(-120);
+    test('dots in touching 2° squares are one cluster; a wider gap is two', () => {
+        // A chain of dots 1.5° apart across 9°: one cluster.
+        const chain = Array.from({length: 7}, (_, i) => [-110 + i * 1.5, 40]);
+        expect(rangeClusters(chain)).toHaveLength(1);
+        // Two dots 5° apart: two clusters.
+        expect(rangeClusters([[-110, 40], [-105, 40]])).toHaveLength(2);
     });
 
-    test('across the antimeridian: the short way, with its east past 180', () => {
+    test('across the antimeridian: one cluster, the short way, with its east past 180', () => {
         const fiji = [[178.5, -18], [179.5, -17], [-179.5, -16], [-178.5, -17]];
-        expect(rangeBounds(at(fiji))).toEqual([[178.5, -18], [181.5, -16]]);
+        expect(rangeClusters(fiji)).toHaveLength(1);
+        expect(rangeBounds(at(fiji), [178, -17])).toEqual([[178.5, -18], [181.5, -16]]);
     });
 
     test('no dots: none', () => {
-        expect(rangeBounds([])).toBeNull();
-        expect(rangeBounds(undefined)).toBeNull();
+        expect(rangeBounds([], YOSEMITE)).toBeNull();
+        expect(rangeBounds(undefined, YOSEMITE)).toBeNull();
     });
 });
 

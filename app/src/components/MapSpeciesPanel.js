@@ -128,35 +128,89 @@ export function rangeLayers(hasHigh) {
     ];
 }
 
-// "Zoom to range" leaves out this share of the dots on each side, so a few planted or misplaced outliers do not
-// zoom the map out to a continent.  They are still drawn.
-const OUTLIERS = 0.02;
-const MIN_DOTS_TO_TRIM = 20;
+// "Zoom to range" fits the cluster of dots nearest the middle of the map: dots in touching squares this many degrees
+// across (about 220 km) are one cluster.  A species planted far from its home (giant sequoias in Britain) is drawn
+// everywhere, but zooms to the place being looked at; one spread across a continent is one cluster.
+const CLUSTER_DEGREES = 2;
+const CLUSTER_COLUMNS = 360 / CLUSTER_DEGREES;
 // The least room (pixels) "Zoom to range" leaves for the range beside or above the panel.
 const MIN_FIT = 80;
 
-// [[west, south], [east, north]] of a range's dots, without its outliers (at least one on each side, from
-// MIN_DOTS_TO_TRIM dots); null when it has none.  A range across the antimeridian is the short way around: its east
-// is past 180 (west 170, east 190), which MapLibre fits as one span.
-export function rangeBounds(features) {
-    const points = (features || []).map((f) => f.geometry.coordinates);
-    const count = points.length;
-    if (count === 0) return null;
-    const trim = count >= MIN_DOTS_TO_TRIM ? Math.max(1, Math.floor(count * OUTLIERS)) : 0;
+// The dots' clusters: groups of [lon, lat] whose CLUSTER_DEGREES squares touch, also across the antimeridian.
+export function rangeClusters(points) {
+    const squares = new Map();
+    for (const point of points) {
+        const column = Math.floor((point[0] + 180) / CLUSTER_DEGREES) % CLUSTER_COLUMNS;
+        const row = Math.floor((point[1] + 90) / CLUSTER_DEGREES);
+        const key = `${row},${column}`;
+        if (!squares.has(key)) squares.set(key, {row, column, points: []});
+        squares.get(key).points.push(point);
+    }
+    const clusters = [];
+    const seen = new Set();
+    for (const [key, first] of squares) {
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const cluster = [];
+        const stack = [first];
+        while (stack.length) {
+            const square = stack.pop();
+            cluster.push(...square.points);
+            for (let dRow = -1; dRow <= 1; dRow++) {
+                for (let dColumn = -1; dColumn <= 1; dColumn++) {
+                    const column = (square.column + dColumn + CLUSTER_COLUMNS) % CLUSTER_COLUMNS;
+                    const next = `${square.row + dRow},${column}`;
+                    if (squares.has(next) && !seen.has(next)) {
+                        seen.add(next);
+                        stack.push(squares.get(next));
+                    }
+                }
+            }
+        }
+        clusters.push(cluster);
+    }
+    return clusters;
+}
+
+// About how far apart two [lon, lat] are, in degrees of latitude; enough to say which is nearer.
+function distance([lon1, lat1], [lon2, lat2]) {
+    const dLon = Math.abs(lon1 - lon2) % 360;
+    const across = Math.min(dLon, 360 - dLon) * Math.cos(((lat1 + lat2) / 2) * Math.PI / 180);
+    return Math.hypot(across, lat1 - lat2);
+}
+
+// [[west, south], [east, north]] of points, the short way around: a span across the antimeridian has its east past
+// 180 (west 170, east 190), which MapLibre fits as one span.
+function pointsBounds(points) {
     const lats = points.map((p) => p[1]).sort((a, b) => a - b);
     const lons = points.map((p) => p[0]).sort((a, b) => a - b);
-    // The range is the circle of longitudes less its largest empty gap; the gap across ±180 is the usual one.
+    // The span is the circle of longitudes less its largest empty gap; the gap across ±180 is the usual one.
     let start = 0;
-    let largest = lons[0] + 360 - lons[count - 1];
-    for (let i = 1; i < count; i++) {
+    let largest = lons[0] + 360 - lons[lons.length - 1];
+    for (let i = 1; i < lons.length; i++) {
         if (lons[i] - lons[i - 1] > largest) {
             largest = lons[i] - lons[i - 1];
             start = i;
         }
     }
     const arc = [...lons.slice(start), ...lons.slice(0, start).map((lon) => lon + 360)];
-    const last = count - 1 - trim;
-    return [[arc[trim], lats[trim]], [arc[last], lats[last]]];
+    return [[arc[0], lats[0]], [arc[arc.length - 1], lats[lats.length - 1]]];
+}
+
+// The bounds of the cluster of a range's dots nearest `center` ([lon, lat]); null when it has no dots.
+export function rangeBounds(features, center) {
+    const points = (features || []).map((f) => f.geometry.coordinates);
+    if (points.length === 0) return null;
+    let nearest = null;
+    let nearestDistance = Infinity;
+    for (const cluster of rangeClusters(points)) {
+        const away = center ? Math.min(...cluster.map((point) => distance(point, center))) : 0;
+        if (away < nearestDistance) {
+            nearest = cluster;
+            nearestDistance = away;
+        }
+    }
+    return pointsBounds(nearest);
 }
 
 function eraseRange(map) {
@@ -246,7 +300,8 @@ function SpeciesDetails({map, species, onBack, onSelect, panelRef}) {
         // Each is used as it comes: a range is drawn even if the details failed.
         getSpecies(species.taxon_id).then((found) => current && setDetails(found || null));
         Promise.all([getSpeciesRange(species.taxon_id, "low"), getSpeciesRange(species.taxon_id, "high")])
-            .then(([low, high]) => current && setRange(low ? {low: rangeGeoJSON(low), high: rangeGeoJSON(high)} : null));
+            .then(([low, high]) => current
+                && setRange(low ? {low: rangeGeoJSON(low), high: rangeGeoJSON(high)} : null));
         return () => {
             current = false;
         };
@@ -318,11 +373,13 @@ function SpeciesDetails({map, species, onBack, onSelect, panelRef}) {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [map, species.taxon_id]);
 
-    // The range's dots once they are here; the species' bbox only when it has no dots (or they could not be had).
+    // The range's dots once they are here (the cluster nearest the view); the species' bbox only when it has no dots.
     const bbox = details?.bbox || species.bbox;
-    const bounds = range === undefined ? null
-        : rangeBounds(range?.low?.features) || (bbox && [[bbox[0], bbox[1]], [bbox[2], bbox[3]]]);
+    const canZoom = range !== undefined && (range?.low?.features?.length > 0 || !!bbox);
     const zoomToRange = () => {
+        const center = map.getCenter();
+        const bounds = rangeBounds(range?.low?.features, [center.lng, center.lat])
+            || (bbox && [[bbox[0], bbox[1]], [bbox[2], bbox[3]]]);
         if (!bounds) return;
         // Not behind the panel: beside it on a wide map, above it on a narrow one.  What is left to fit the range
         // in is never less than MIN_FIT pixels across, or MapLibre would not move at all.
@@ -358,7 +415,9 @@ function SpeciesDetails({map, species, onBack, onSelect, panelRef}) {
             {dots !== null && ` ${number(dots)} places on the map.`}
         </div>
         <div style={{display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap"}}>
-            <Button size="xs" icon="expand arrows alternate" disabled={!bounds} onClick={zoomToRange}>Zoom to range</Button>
+            <Button size="xs" icon="expand arrows alternate" disabled={!canZoom} onClick={zoomToRange}>
+                Zoom to range
+            </Button>
             {/* Nothing while loading or when the details failed; null `wikipedia` is "no Wikipedia Zim". */}
             {details && <WikipediaLink wikipedia={details.wikipedia ?? null} name={species.name}/>}
         </div>

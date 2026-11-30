@@ -6,6 +6,8 @@ import {JobProgress, useJob} from './VideoEditMenu';
 import {VPN_SETTINGS_PATH, VpnStateUnknown} from './admin/VpnSection';
 
 const lines = (value) => (value || '').split(/\r?\n/).map(i => i.trim()).filter(Boolean);
+// qBittorrent names a torrent after the file or directory it is made of (the directories above it are not in it).
+const torrentName = (path) => (path || '').replace(/\/+$/, '').split('/').pop();
 
 /**
  * Make a torrent of a file or directory in the library, and seed it.  qBittorrent hashes the files, which takes
@@ -76,8 +78,8 @@ export function ShareTorrentModal({path, open, onClose}) {
         <Modal.Content>
             {!jobId ? <Stack gap='md'>
                 <p style={{margin: 0}}>
-                    Make a torrent of <b>{path}</b> and seed it, so others can download it from this WROLPi (through
-                    the VPN). A large file takes a while to prepare: about an hour for hundreds of gigabytes on a
+                    Make a torrent named <b>{torrentName(path)}</b> of <code>{path}</code> and seed it, so others can
+                    download it from this WROLPi (through the VPN). A large file takes a while to prepare: about an hour for hundreds of gigabytes on a
                     Raspberry Pi.
                 </p>
                 {vpnFailed && <VpnStateUnknown/>}

@@ -43,6 +43,7 @@ import {useForm} from "../hooks/useForm";
 import {TaggedDeleteConfirmModal} from "./TaggedDeleteConfirmModal";
 import {CollectionTagModal} from "./collections/CollectionTagModal";
 import {CollectionReorganizeModal} from "./collections/CollectionReorganizeModal";
+import {ShareCollectionButton} from "./collections/ShareCollectionButton";
 import {BatchReorganizeModal} from "./collections/BatchReorganizeModal";
 import {useReorganizationStatus} from "../contexts/FileWorkerStatusContext";
 import {Link, Route, Routes, useLocation, useNavigate, useParams} from "react-router";
@@ -680,6 +681,7 @@ export function DomainEditPage() {
         {refreshButton}
         {tagButton}
         {reorganizeButton}
+        <ShareCollectionButton directory={domain?.directory}/>
     </>;
 
     const [descriptionProps] = form.getCustomProps({name: 'description', path: 'description'});

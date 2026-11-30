@@ -1,4 +1,28 @@
-import {safeHref} from './Playlists';
+import React from 'react';
+import {Route, Routes} from 'react-router';
+import {act, fireEvent, render, screen} from '../test-utils';
+import {PlaylistEditPage, safeHref} from './Playlists';
+import {getPlaylist} from '../api';
+
+jest.mock('../api', () => ({
+    ...jest.requireActual('../api'),
+    getPlaylist: jest.fn(),
+}));
+
+// The edit form's layout is its own spec's concern; these specs need its fields and action row.
+jest.mock('./collections/CollectionEditForm', () => ({
+    CollectionEditForm: ({title, actionButtons, children}) => <div>
+        <h1>{title}</h1>
+        <div data-testid='action-buttons'>{actionButtons}</div>
+        {children}
+    </div>,
+}));
+jest.mock('./collections/CollectionTagModal', () => ({CollectionTagModal: () => null}));
+
+// Which directory is shared is this spec's concern; the modal has its own.
+jest.mock('./ShareTorrentModal', () => ({
+    ShareTorrentModal: ({open, path}) => open ? <div data-testid='share-torrent-modal'>{path}</div> : null,
+}));
 
 // safeHref is the only thing standing between a stored playlist url item and an executable href,
 // so every dangerous-scheme vector must return null.
@@ -39,5 +63,26 @@ describe('safeHref', () => {
         // Browsers do not percent-decode before scheme detection; this resolves as a relative
         // path, which is safe to keep.
         expect(safeHref('javascript%3Aalert(1)')).toBe('javascript%3Aalert(1)');
+    });
+});
+
+describe('PlaylistEditPage Share', () => {
+    it("shares the playlist's hardlink directory, not an unsaved directory", async () => {
+        getPlaylist.mockResolvedValue({
+            id: 3, collection_id: 3, name: 'Astronomy 101', kind: 'playlist', tag_name: 'Learning',
+            directory: 'playlists/Learning/Astronomy 101', description: null, items: [],
+        });
+        render(<Routes>
+            <Route path='/playlists/:playlistId/edit' element={<PlaylistEditPage/>}/>
+        </Routes>, {route: '/playlists/3/edit'});
+        await act(async () => {
+        });
+
+        // Typing a new directory (not saved) must not change what is shared.
+        const directoryInputs = screen.queryAllByDisplayValue('playlists/Learning/Astronomy 101');
+        directoryInputs.forEach(input => fireEvent.change(input, {target: {value: 'somewhere/else'}}));
+
+        fireEvent.click(screen.getByRole('button', {name: /share/i}));
+        expect(screen.getByTestId('share-torrent-modal')).toHaveTextContent('playlists/Learning/Astronomy 101');
     });
 });

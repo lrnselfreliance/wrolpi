@@ -67,6 +67,11 @@ jest.mock('./collections/CollectionReorganizeModal', () => ({
     },
 }));
 
+// Mock ShareTorrentModal: these tests check which directory the page shares, not the modal.
+jest.mock('./ShareTorrentModal', () => ({
+    ShareTorrentModal: ({open, path}) => open ? <div data-testid="share-torrent-modal">{path}</div> : null,
+}));
+
 // Mock API functions
 const mockGetCollectionTagInfo = jest.fn();
 jest.mock('../api', () => ({
@@ -469,6 +474,31 @@ describe('DomainEditPage', () => {
             const directoryInput = screen.getByTestId('directory-input');
             expect(directoryInput).toBeInTheDocument();
             expect(directoryInput).toHaveValue('archive/example.com');
+        });
+    });
+
+    describe('Share', () => {
+        const renderDomain = (directory) => {
+            const mockDomain = createMockDomain({domain: 'example.com', directory});
+            mockUseDomain.mockReturnValue({
+                domain: mockDomain,
+                form: createTestForm(mockDomain, {overrides: {ready: true, loading: false}}),
+                fetchDomain: jest.fn(),
+            });
+            render(<DomainEditPage/>);
+        };
+
+        it('shares the domain directory as a torrent', async () => {
+            renderDomain('archive/example.com');
+            const share = screen.getByRole('button', {name: /share/i});
+            expect(screen.getByTestId('action-buttons')).toContainElement(share);
+            await userEvent.click(share);
+            expect(screen.getByTestId('share-torrent-modal')).toHaveTextContent('archive/example.com');
+        });
+
+        it('cannot share a domain without a directory', () => {
+            renderDomain(null);
+            expect(screen.getByRole('button', {name: /share/i})).toBeDisabled();
         });
     });
 });

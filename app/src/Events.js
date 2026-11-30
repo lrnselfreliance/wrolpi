@@ -62,6 +62,10 @@ export function handleEvents(events) {
             eventToast('Sync Failed', message, 'error');
         }
 
+        if (event === 'torrent_refused') {
+            eventToast('Torrent Refused', message, 'error');
+        }
+
         if (event === 'map_import_complete') {
             eventToast('Map import completed', message, 'success');
         }

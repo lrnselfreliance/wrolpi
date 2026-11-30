@@ -86,6 +86,20 @@ class TestSavePath:
         with pytest.raises(ValidationError):
             lib.check_save_path(save_path)
 
+    @pytest.mark.parametrize('save_path', ['.', './', 'maps/..', '{media}'])
+    def test_not_the_media_directory_itself(self, test_directory, save_path):
+        """A torrent saved in the media directory itself could hold a `config` directory, and replace WROLPi's."""
+        with pytest.raises(ValidationError, match='media directory itself'):
+            lib.check_save_path(save_path.format(media=test_directory))
+
+
+async def test_add_torrent_refuses_the_media_directory(test_torrents_config, fake_qbittorrent):
+    client = fake_qbittorrent(tags=[lib.TAG])
+    with pytest.raises(ValidationError, match='media directory itself'):
+        await lib.add_torrent('.', torrent=TORRENT, client=client)
+    assert test_torrents_config.get(HASH) is None
+    assert not [c for c in client.calls if c[0] == 'add']
+
 
 async def test_add_torrent_file(test_torrents_config, fake_qbittorrent):
     client = fake_qbittorrent(tags=[lib.TAG])

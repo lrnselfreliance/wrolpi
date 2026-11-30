@@ -31,6 +31,7 @@ from wrolpi.api_utils import perpetual_signal
 from wrolpi.common import MultiFileConfig, get_media_directory, logger, wrol_mode_enabled, \
     get_relative_to_media_directory, get_wrolpi_config
 from wrolpi.errors import ValidationError
+from wrolpi.events import Events
 from wrolpi.vars import DOCKERIZED, PYTEST
 from modules.torrents.qbittorrent import QBittorrent, QBittorrentError, QBittorrentUnavailable
 
@@ -219,26 +220,50 @@ def magnet_link(v1: Optional[str], v2: Optional[str], name: str) -> str:
     return f'magnet:?{"&".join(xts)}&dn={urllib.parse.quote(name)}'
 
 
-def check_save_path(save_path: str) -> str:
-    """A save path relative to the media directory, which must stay in it (torrents are only saved in the library)."""
+def check_save_path(save_path: str, allow_media_directory: bool = False) -> str:
+    """A save path relative to the media directory, which must stay in it (torrents are only saved in the library).
+
+    A downloaded torrent may not be saved in the media directory itself: a torrent's files are chosen by whoever made
+    it, and one holding a `config` directory would replace WROLPi's.  `allow_media_directory` is only for a torrent
+    WROLPi made of files already in the library (Share)."""
     save_path = save_path or DEFAULT_SAVE_PATH
     media_directory = get_media_directory()
     path = pathlib.Path(save_path)
     absolute = (path if path.is_absolute() else media_directory / path).resolve()
     if absolute != media_directory and media_directory not in absolute.parents:
         raise ValidationError('Torrents can only be saved in the media directory')
+    if absolute == media_directory and not allow_media_directory:
+        raise ValidationError('Torrents cannot be saved in the media directory itself; choose a directory in it')
     if absolute == media_directory / 'config' or media_directory / 'config' in absolute.parents:
         raise ValidationError("Torrents cannot be saved in WROLPi's config directory")
     return str(absolute.relative_to(media_directory)) or '.'
 
 
+def save_path_refusal(save_path: str) -> Optional[str]:
+    """Why qBittorrent may not save a torrent in `save_path` (e.g. one chosen in its WebUI), or None."""
+    try:
+        check_save_path(save_path)
+    except ValidationError as e:
+        return str(e)
+    return None
+
+
+def download_path_refusal(torrent: dict) -> Optional[str]:
+    """Why qBittorrent may not keep a downloading torrent's incomplete files in its download path (which the WebUI can
+    set per torrent), or None.  A finished torrent's files are in its save path."""
+    if torrent.get('download_path') and torrent.get('progress', 0) < 1:
+        return save_path_refusal(torrent['download_path'])
+    return None
+
+
 async def add_torrent(save_path: str = None, torrent: bytes = None, magnet: str = None,
-                      client: QBittorrent = None, skip_checking: bool = False) -> dict:
+                      client: QBittorrent = None, skip_checking: bool = False,
+                      allow_media_directory: bool = False) -> dict:
     """Add a torrent from a .torrent file's bytes, or a magnet link: to the config (the source of truth), then to
     qBittorrent.  Returns its config."""
     client = client or QBittorrent()
     config = get_torrents_config()
-    save_path = check_save_path(save_path)
+    save_path = check_save_path(save_path, allow_media_directory=allow_media_directory)
     if torrent:
         hash_, name = torrent_identity(torrent)
         magnet = torrent_magnet(torrent)
@@ -386,7 +411,8 @@ async def reconcile(client: QBittorrent, wrol_mode: bool, state: ReconcileState 
     """Make qBittorrent and the config agree; returns what was done (for tests and logs)."""
     state = state or ReconcileState()
     config = get_torrents_config()
-    done = dict(added=[], adopted=[], forgotten=[], removed=[], stopped=[], started=[], completed=[])
+    done = dict(added=[], adopted=[], refused=[], moved_back=[], forgotten=[], removed=[], stopped=[], started=[],
+                completed=[])
     torrents = {t['hash']: t for t in await client.torrents()}
     entities = {e['slug']: e for e in config.all()}
 
@@ -401,8 +427,18 @@ async def reconcile(client: QBittorrent, wrol_mode: bool, state: ReconcileState 
 
     for slug, torrent in torrents.items():
         tags = {t.strip() for t in (torrent.get('tags') or '').split(',') if t.strip()}
-        if TAG not in tags:
-            if await adopt(client, torrent):
+        if TAG not in tags and slug in entities:
+            # WROLPi's, its tag removed in the WebUI: tagged again, and kept as the config says (below).
+            await client.add_tags([slug], TAG)
+        elif TAG not in tags:
+            if refusal := save_path_refusal(torrent.get('save_path')) or download_path_refusal(torrent):
+                # Added in the WebUI to the media directory itself, or outside the library: removed before it writes
+                # anything more (what it already wrote is kept).
+                await client.delete([slug], delete_files=False)
+                logger.error(f'Removed torrent {torrent["name"]} added in qBittorrent: {refusal}')
+                Events.send_torrent_refused(f'{torrent["name"]} was removed: {refusal}')
+                done['refused'].append(slug)
+            elif await adopt(client, torrent):
                 done['adopted'].append(slug)
             continue
         entity = entities.get(slug)
@@ -413,6 +449,20 @@ async def reconcile(client: QBittorrent, wrol_mode: bool, state: ReconcileState 
             state.seen.discard(slug)
             continue
         state.seen.add(slug)
+
+        save_path = save_path_of(entity)
+        if pathlib.Path(torrent['save_path']) != pathlib.Path(save_path) \
+                and (refusal := save_path_refusal(torrent['save_path'])):
+            # Moved in the WebUI to the media directory itself, or outside the library: moved back.
+            await client.set_location([slug], save_path)
+            logger.error(f'Moved torrent {torrent["name"]} back to {save_path}: {refusal}')
+            Events.send_torrent_refused(f'{torrent["name"]} was moved back to {save_path}: {refusal}')
+            done['moved_back'].append(slug)
+        elif refusal := download_path_refusal(torrent):
+            await client.set_download_path([slug], save_path)
+            logger.error(f'Torrent {torrent["name"]} keeps its incomplete files in {save_path} again: {refusal}')
+            Events.send_torrent_refused(f'{torrent["name"]} keeps its incomplete files in {save_path} again: {refusal}')
+            done['moved_back'].append(slug)
 
         stopped = torrent['state'] in STOPPED_STATES
         if wrol_mode:

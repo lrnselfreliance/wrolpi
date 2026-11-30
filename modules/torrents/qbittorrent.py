@@ -104,6 +104,14 @@ class QBittorrent:
         except QBittorrentError:
             return None
 
+    async def set_location(self, hashes: List[str], location: str):
+        """Move torrents (and their files) to the `location` directory."""
+        await self._request('POST', 'torrents/setLocation', data={'hashes': '|'.join(hashes), 'location': location})
+
+    async def set_download_path(self, hashes: List[str], path: str):
+        """Keep the torrents' incomplete files in the `path` directory."""
+        await self._request('POST', 'torrents/setDownloadPath', data={'id': '|'.join(hashes), 'path': path})
+
     async def start(self, hashes: List[str]):
         await self._request('POST', 'torrents/start', data={'hashes': '|'.join(hashes)})
 

@@ -200,6 +200,7 @@ export function audioContainerForCodec(codec) {
 export const Downloaders = {
     Archive: 'archive',
     File: 'file',
+    Git: 'git',
     Torrent: 'torrent',
     KiwixCatalog: 'kiwix_catalog',
     KiwixZim: 'kiwix_zim',

@@ -1796,8 +1796,7 @@ class WROLPiConfig(ConfigFile):
         zims_destination='zims',
     )
     validator = WROLPiConfigValidator
-    # Always config/wrolpi.yaml (ConfigFile.get_file), never searched for: a wrolpi.yaml anywhere else in the library
-    # came from a download, a torrent, or a repo, and is not trusted.
+    # A wrolpi.yaml outside config/ is never this config.
 
     def import_config(self, file: pathlib.Path = None, send_events=False):
         super().import_config(file, send_events)

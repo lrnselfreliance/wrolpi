@@ -104,6 +104,16 @@ async def test_share(test_torrents_config, planet, fake_qbittorrent):
     assert test_torrents_config.get_torrent_file(HASH).read_bytes() == TORRENT
 
 
+async def test_share_a_top_level_directory(test_torrents_config, planet, fake_qbittorrent):
+    """A torrent WROLPi made of a directory in the media directory is seeded from the media directory; its files are
+    the directory's, so it cannot replace WROLPi's config."""
+    client = fake_qbittorrent(tags=[lib.TAG], created=TORRENT, creator_statuses=[{'status': 'Finished'}])
+    with mock.patch.object(share, 'get_current_job', mock.Mock()), mock.patch.object(share, 'POLL_SECONDS', 0):
+        await share.share_torrent('maps', [], [], client=client)
+    assert ('skip_checking', str(lib.get_media_directory())) in client.calls
+    assert test_torrents_config.get(HASH)['save_path'] == '.'
+
+
 async def test_share_failed(test_torrents_config, planet, fake_qbittorrent):
     client = fake_qbittorrent(tags=[lib.TAG], creator_statuses=[{'status': 'Failed', 'errorMessage': 'disk error'}])
     with pytest.raises(lib.QBittorrentError, match='disk error'):

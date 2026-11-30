@@ -120,7 +120,10 @@ async def share_torrent(path: str, trackers: List[str], web_seeds: List[str], cl
 
     # Seed from where the files already are: the torrent is named after them, in their directory.
     save_path = str(source.parent.relative_to(get_media_directory())) or '.'
-    entity = await lib.add_torrent(save_path, torrent=torrent, client=client, skip_checking=True)
+    # The torrent's files are the shared file or directory (never config/, see check_share_path), so it may be seeded
+    # from the media directory itself.
+    entity = await lib.add_torrent(save_path, torrent=torrent, client=client, skip_checking=True,
+                                   allow_media_directory=True)
     lib.get_torrents_config().update(entity['slug'], complete=True)
     logger.info(f'Made the torrent {entity["name"]} ({entity["slug"]}), and seeding it')
     return dict(hash=entity['slug'], name=entity['name'], magnet=entity['magnet'])

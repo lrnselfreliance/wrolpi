@@ -219,26 +219,33 @@ def magnet_link(v1: Optional[str], v2: Optional[str], name: str) -> str:
     return f'magnet:?{"&".join(xts)}&dn={urllib.parse.quote(name)}'
 
 
-def check_save_path(save_path: str) -> str:
-    """A save path relative to the media directory, which must stay in it (torrents are only saved in the library)."""
+def check_save_path(save_path: str, allow_media_directory: bool = False) -> str:
+    """A save path relative to the media directory, which must stay in it (torrents are only saved in the library).
+
+    A downloaded torrent may not be saved in the media directory itself: a torrent's files are chosen by whoever made
+    it, and one holding a `config` directory would replace WROLPi's.  `allow_media_directory` is only for a torrent
+    WROLPi made of files already in the library (Share)."""
     save_path = save_path or DEFAULT_SAVE_PATH
     media_directory = get_media_directory()
     path = pathlib.Path(save_path)
     absolute = (path if path.is_absolute() else media_directory / path).resolve()
     if absolute != media_directory and media_directory not in absolute.parents:
         raise ValidationError('Torrents can only be saved in the media directory')
+    if absolute == media_directory and not allow_media_directory:
+        raise ValidationError('Torrents cannot be saved in the media directory itself; choose a directory in it')
     if absolute == media_directory / 'config' or media_directory / 'config' in absolute.parents:
         raise ValidationError("Torrents cannot be saved in WROLPi's config directory")
     return str(absolute.relative_to(media_directory)) or '.'
 
 
 async def add_torrent(save_path: str = None, torrent: bytes = None, magnet: str = None,
-                      client: QBittorrent = None, skip_checking: bool = False) -> dict:
+                      client: QBittorrent = None, skip_checking: bool = False,
+                      allow_media_directory: bool = False) -> dict:
     """Add a torrent from a .torrent file's bytes, or a magnet link: to the config (the source of truth), then to
     qBittorrent.  Returns its config."""
     client = client or QBittorrent()
     config = get_torrents_config()
-    save_path = check_save_path(save_path)
+    save_path = check_save_path(save_path, allow_media_directory=allow_media_directory)
     if torrent:
         hash_, name = torrent_identity(torrent)
         magnet = torrent_magnet(torrent)

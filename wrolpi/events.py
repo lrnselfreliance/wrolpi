@@ -57,6 +57,10 @@ class Events:
         send_event('sync_failed', message, subject='sync')
 
     @staticmethod
+    def send_torrent_refused(message: str):
+        send_event('torrent_refused', message, subject='torrents')
+
+    @staticmethod
     def send_user_notify(message: str, url: str = None):
         send_event('user_notify_message', message, subject='user_notify', url=url)
 

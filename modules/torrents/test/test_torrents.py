@@ -84,6 +84,51 @@ async def test_adopts_torrents_added_in_the_webui(test_torrents_config, fake_qbi
     assert (await client.torrents())[0]['tags'] == lib.TAG
 
 
+@pytest.mark.parametrize('save_path', ['{media}', '{media}/config', '/etc'])
+async def test_webui_torrent_outside_a_library_directory_is_refused(test_torrents_config, fake_qbittorrent,
+                                                                    save_path):
+    """A torrent added in the WebUI to the media directory itself (or outside the library) could replace WROLPi's
+    config; it is removed from qBittorrent at once (even before its metadata arrives), its files kept."""
+    client = fake_qbittorrent([qbt_torrent(A, tags='', state='metaDL', progress=0,
+                                           save_path=save_path.format(media=lib.get_media_directory()))],
+                              tags=[lib.TAG], metadata=False)
+    with mock.patch.object(lib.Events, 'send_torrent_refused') as send_torrent_refused:
+        done = await lib.reconcile(client, wrol_mode=False)
+    assert done['refused'] == [A]
+    assert done['adopted'] == []
+    assert ('delete', [A], False) in client.calls
+    assert await client.torrents() == []
+    assert test_torrents_config.get(A) is None
+    send_torrent_refused.assert_called_once()
+    assert f'torrent {A[:4]}' in send_torrent_refused.call_args.args[0]
+
+
+async def test_moved_out_of_the_library_in_the_webui_is_moved_back(test_torrents_config, fake_qbittorrent):
+    make_entity(test_torrents_config, A)
+    client = fake_qbittorrent([qbt_torrent(A, save_path=str(lib.get_media_directory()))], tags=[lib.TAG])
+    with mock.patch.object(lib.Events, 'send_torrent_refused') as send_torrent_refused:
+        done = await lib.reconcile(client, wrol_mode=False)
+    assert done['moved_back'] == [A]
+    assert ('set_location', [A], str(lib.get_media_directory() / 'torrents')) in client.calls
+    assert (await client.torrents())[0]['save_path'] == str(lib.get_media_directory() / 'torrents')
+    send_torrent_refused.assert_called_once()
+
+    # Moved to another library directory: that is the user's choice.
+    await client.set_location([A], str(lib.get_media_directory() / 'maps'))
+    done = await lib.reconcile(client, wrol_mode=False)
+    assert done['moved_back'] == []
+
+
+async def test_shared_from_the_media_directory_is_kept(test_torrents_config, fake_qbittorrent):
+    """Share seeds a top-level directory from the media directory; the config records that, so it stays."""
+    make_entity(test_torrents_config, A)
+    test_torrents_config.update(A, save_path='.')
+    client = fake_qbittorrent([qbt_torrent(A, save_path=str(lib.get_media_directory()))], tags=[lib.TAG])
+    done = await lib.reconcile(client, wrol_mode=False)
+    assert done['moved_back'] == []
+    assert not [c for c in client.calls if c[0] in ('set_location', 'delete')]
+
+
 async def test_waits_for_metadata_before_adopting(test_torrents_config, fake_qbittorrent):
     client = fake_qbittorrent([qbt_torrent(A, tags='', state='metaDL', progress=0)], tags=[lib.TAG], metadata=False)
     done = await lib.reconcile(client, wrol_mode=False)

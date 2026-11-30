@@ -471,23 +471,47 @@ def write_manifest(output_dir: Path, version: str, cdn_base: str, packs: Dict[st
     return manifest_path
 
 
-def sign_build(output_dir: Path):
+SHA256_PATTERN = re.compile(r'[0-9a-f]{64}')
+
+
+def sign_build(output_dir: Path, cdn_base: str = DEFAULT_CDN_BASE):
     """Sign an unsigned build (see --no-sign): a signed meta4 for each pack's hash, and the manifest.
 
-    Needs only manifest.json; the packs can stay on the machine that built them, and are uploaded with these files."""
+    Needs only manifest.json; the packs can stay on the machine that built them, and are uploaded with these files.
+    That manifest comes from another machine, so only what a build writes is signed: known regions, each pack at its
+    own URL under `cdn_base`, a sha256 and a size.  The manifest is written again from those, and that is signed."""
     manifest_path = output_dir / 'manifest.json'
-    manifest = json.loads(manifest_path.read_text())
-    version, hashes = manifest['version'], manifest.get('sha256') or dict()
-    missing = [region for region, url in manifest['regions'].items() if not hashes.get(url)]
-    if missing:
-        raise ValueError(f'No sha256 in {manifest_path} for: {", ".join(sorted(missing))}')
+    received = json.loads(manifest_path.read_text())
+    version = received.get('version')
+    if not isinstance(version, str) or not re.fullmatch(r'\d{8}', version):
+        raise ValueError(f'Not a version: {version!r}')
+    known = {name for name, _ in bbox_regions()} | {PLANET}
+    regions, sizes, hashes = dict(), dict(), dict()
+    received_sizes, received_hashes = received.get('sizes') or dict(), received.get('sha256') or dict()
+    for region, url in sorted((received.get('regions') or dict()).items()):
+        if region not in known:
+            raise ValueError(f'Unknown region: {region!r}')
+        if url != f'{cdn_base}/{version}/{pack_name(region, version)}':
+            raise ValueError(f'Unexpected URL for {region}: {url!r}')
+        sha256, size = received_hashes.get(url), received_sizes.get(region)
+        if not isinstance(sha256, str) or not SHA256_PATTERN.fullmatch(sha256):
+            raise ValueError(f'No sha256 for {region}: {sha256!r}')
+        if type(size) is not int or size <= 0:
+            raise ValueError(f'No size for {region}: {size!r}')
+        regions[region], sizes[region], hashes[url] = url, size, sha256
+    if not regions:
+        raise ValueError(f'No packs in {manifest_path}')
+
     pack_dir = output_dir / version
     pack_dir.mkdir(parents=True, exist_ok=True)
-    for region, url in sorted(manifest['regions'].items()):
-        name = url.rsplit('/', 1)[-1]
+    for region, url in regions.items():
+        name = pack_name(region, version)
         print(f'  Signing hash for {name}...')
-        meta4 = generate_meta4(name, url, hashes[url], manifest['sizes'][region], sign_hash(hashes[url]))
+        meta4 = generate_meta4(name, url, hashes[url], sizes[region], sign_hash(hashes[url]))
         (pack_dir / f'{name}.meta4').write_text(meta4)
+    manifest = dict(version=version, license=LICENSE, attribution=ATTRIBUTION, regions=regions, sizes=sizes,
+                    sha256=hashes)
+    manifest_path.write_text(json.dumps(manifest, indent=2))
     # gpg asks before replacing a signature, and no one is there to answer: it would wait forever.
     manifest_path.with_name(f'{manifest_path.name}.sig').unlink(missing_ok=True)
     sign_manifest(str(manifest_path))
@@ -514,7 +538,7 @@ def main():
     args = parser.parse_args()
 
     if args.sign:
-        sign_build(Path(args.sign))
+        sign_build(Path(args.sign), args.cdn_base)
         return
     if not (args.work_dir and args.output_dir):
         parser.error('work_dir and output_dir are required, unless --sign')

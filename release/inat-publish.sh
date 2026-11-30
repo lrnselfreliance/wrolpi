@@ -2,9 +2,9 @@
 # Sign and publish the species packs inat-build.sh built on the build host.
 #
 # Run daily (e.g. by launchd) on the machine with the WROLPi signing key; it does nothing until a build is READY.
-# Only manifest.json comes here: its hashes are signed (a meta4 per pack) along with the manifest, the signatures go
-# back to the build host, and the build host uploads everything (inat-upload.sh).  Then the CDN's cached manifest is
-# flushed, and the older versions are deleted.
+# Only manifest.json comes here.  Its hashes are signed (a meta4 per pack), and the manifest is written again from what
+# was checked and signed.  Those go back to the build host, which uploads everything (inat-upload.sh).  Then the CDN's
+# cached manifest is flushed, and the older versions are deleted.
 #
 # Required env vars:
 #   INAT_HOST         ssh destination of the build host
@@ -13,6 +13,7 @@
 #   INAT_REMOTE_REPO  the WROLPi checkout on the build host (default projects/wrolpi, from its home)
 #   INAT_REMOTE_DIR   inat-build.sh's INAT_DIR on the build host (default inat-build, from its home)
 #   INAT_CDN_PATH     the manifest's directory on the CDN (default maps/inat)
+#   INAT_CDN_BASE     the packs' URL base, which the signed manifest must use (default build_inat_regions.py's)
 #   INAT_NOTIFY       a command, on the build host, given one message when publishing finishes or fails
 #   PYTHON            a Python with WROLPi's requirements (default the checkout's .venv)
 
@@ -26,6 +27,7 @@ INAT_REMOTE_REPO=${INAT_REMOTE_REPO:-projects/wrolpi}
 INAT_REMOTE_DIR=${INAT_REMOTE_DIR:-inat-build}
 INAT_CDN_PATH=${INAT_CDN_PATH:-maps/inat}
 INAT_NOTIFY=${INAT_NOTIFY:-}
+INAT_CDN_BASE=${INAT_CDN_BASE:-}
 PYTHON=${PYTHON:-${REPO_DIR}/.venv/bin/python}
 
 notify() {
@@ -46,9 +48,15 @@ echo "Publishing species packs ${version}"
 work=$(mktemp -d)
 trap 'rm -rf "${work}"' EXIT
 scp -q "${INAT_HOST}:${INAT_REMOTE_DIR}/out/manifest.json" "${work}/"
-"${PYTHON}" "${REPO_DIR}/wrolpi/scripts/build_inat_regions.py" --sign "${work}"
+# The build host is not trusted with the key: only a well-formed manifest is signed, and it is written again here.
+"${PYTHON}" "${REPO_DIR}/wrolpi/scripts/build_inat_regions.py" --sign "${work}" ${INAT_CDN_BASE:+--cdn-base "${INAT_CDN_BASE}"}
+signed=$("${PYTHON}" -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "${work}/manifest.json")
+if [ "${signed}" != "${version}" ]; then
+  echo "The build host's READY (${version}) is not its manifest's version (${signed})" >&2
+  exit 1
+fi
 scp -q "${work}/${version}/"*.meta4 "${INAT_HOST}:${INAT_REMOTE_DIR}/out/${version}/"
-scp -q "${work}/manifest.json.sig" "${INAT_HOST}:${INAT_REMOTE_DIR}/out/"
+scp -q "${work}/manifest.json" "${work}/manifest.json.sig" "${INAT_HOST}:${INAT_REMOTE_DIR}/out/"
 
 remote_upload="INAT_DIR=${INAT_REMOTE_DIR} ${INAT_REMOTE_REPO}/release/inat-upload.sh"
 ssh "${INAT_HOST}" "${remote_upload} upload ${version}"

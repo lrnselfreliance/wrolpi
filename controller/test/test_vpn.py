@@ -166,6 +166,16 @@ class TestSettings:
         assert not (drive / vpn.OPENVPN_AUTH).exists()
 
 
+    @pytest.mark.parametrize('config_file', ['../outside.conf', 'vpn/../../outside.conf', 'vpn/other.ovpn'])
+    def test_reads_only_the_files_wrolpi_writes(self, drive, config_file):
+        """The API returns the config's text, so a hand-edited controller.yaml must not point it at other files."""
+        (drive.parent / 'outside.conf').write_text(WIREGUARD)
+        (drive / 'vpn').mkdir(parents=True, exist_ok=True)
+        (drive / 'vpn/other.ovpn').write_text(OPENVPN)
+        vpn._save_settings(config_file=config_file)
+        assert vpn.read_vpn_config() is None
+
+
 class TestEndpoints:
 
     def test_need_resolving(self, drive, resolver):

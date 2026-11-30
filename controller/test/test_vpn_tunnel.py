@@ -318,7 +318,7 @@ class TestPlan:
         (media / 'config/vpn/openvpn-auth.txt').write_text('user\npass\n')
         write_settings(media, enabled=True, config_file='vpn/openvpn.ovpn', auth_file='vpn/openvpn-auth.txt')
         plan = tunnel.make_plan(tunnel.load_settings(media), media / 'config', tunnel.RUN_DIR)
-        assert plan.auth_path == media / 'config/vpn/openvpn-auth.txt'
+        assert plan.auth_text == 'user\npass\n'
         assert plan.endpoints == [Endpoint('198.51.100.7', 1194, 'udp')]
 
     def test_fixed_port_must_be_a_port(self, media):
@@ -327,6 +327,62 @@ class TestPlan:
         write_settings(media, enabled=True, config_file='vpn/wireguard.conf', port_forwarding='fixed',
                        forwarded_port='1 }\nflush ruleset\n')
         with pytest.raises(VPNConfigError, match='not a port'):
+            tunnel.make_plan(tunnel.load_settings(media), media / 'config', tunnel.RUN_DIR)
+
+    @pytest.mark.parametrize('config_file', [
+        '/etc/wireguard/wg0.conf',
+        '../../outside.conf',
+        'vpn/../../outside.conf',
+        'vpn/other.conf',
+    ])
+    def test_config_must_be_one_wrolpi_writes(self, media, config_file):
+        """The tunnel runs as root, so controller.yaml may only name the files the Controller writes."""
+        (media / 'outside.conf').write_text(WIREGUARD)
+        (media / 'config/vpn/other.conf').write_text(WIREGUARD)
+        write_settings(media, enabled=True, config_file=config_file)
+        with pytest.raises(VPNConfigError, match='not a VPN file'):
+            tunnel.make_plan(tunnel.load_settings(media), media / 'config', tunnel.RUN_DIR)
+
+    def test_config_symlink_must_stay_in_vpn_directory(self, media):
+        (media / 'outside.conf').write_text(WIREGUARD)
+        (media / 'config/vpn/wireguard.conf').symlink_to(media / 'outside.conf')
+        write_settings(media, enabled=True, config_file='vpn/wireguard.conf')
+        with pytest.raises(VPNConfigError, match='not a VPN file'):
+            tunnel.make_plan(tunnel.load_settings(media), media / 'config', tunnel.RUN_DIR)
+
+    @pytest.mark.parametrize('name', ['wireguard.conf', 'openvpn-auth.txt'])
+    def test_vpn_files_are_never_symlinks(self, media, name):
+        """Even one pointing inside vpn/: it could be re-pointed after it was checked.  The Controller writes regular
+        files."""
+        (media / 'config/vpn/real').write_text(WIREGUARD if name == 'wireguard.conf' else 'user\npass\n')
+        (media / 'config/vpn' / name).symlink_to(media / 'config/vpn/real')
+        if name == 'wireguard.conf':
+            write_settings(media, enabled=True, config_file='vpn/wireguard.conf')
+        else:
+            (media / 'config/vpn/openvpn.ovpn').write_text('remote 198.51.100.7 1194\nauth-user-pass\n')
+            write_settings(media, enabled=True, config_file='vpn/openvpn.ovpn', auth_file='vpn/openvpn-auth.txt')
+        with pytest.raises(VPNConfigError, match='symlink'):
+            tunnel.make_plan(tunnel.load_settings(media), media / 'config', tunnel.RUN_DIR)
+
+    def test_vpn_directory_may_be_a_symlink(self, media, tmp_path):
+        """The config directory may be reached through a mount point or a symlink; only escaping `vpn/` is refused."""
+        real = tmp_path / 'real-config'
+        real.mkdir()
+        (media / 'config').rename(real / 'config')
+        (media / 'config').symlink_to(real / 'config')
+        (media / 'config/vpn/wireguard.conf').write_text(WIREGUARD)
+        write_endpoints(tunnel.RUN_DIR, WIREGUARD, {'vpn.example.com': ['203.0.113.5']})
+        write_settings(media, enabled=True, config_file='vpn/wireguard.conf')
+        assert tunnel.make_plan(tunnel.load_settings(media), media / 'config', tunnel.RUN_DIR).kind == 'wireguard'
+
+    @pytest.mark.parametrize('auth_file', ['/etc/shadow', '../secret.txt', 'vpn/wireguard.conf'])
+    def test_openvpn_login_must_be_the_one_wrolpi_writes(self, media, auth_file):
+        text = 'remote 198.51.100.7 1194\nauth-user-pass\n'
+        (media / 'config/vpn/openvpn.ovpn').write_text(text)
+        (media / 'config/secret.txt').write_text('root\nsecret\n')
+        (media / 'config/vpn/wireguard.conf').write_text(WIREGUARD)
+        write_settings(media, enabled=True, config_file='vpn/openvpn.ovpn', auth_file=auth_file)
+        with pytest.raises(VPNConfigError, match='not a VPN file'):
             tunnel.make_plan(tunnel.load_settings(media), media / 'config', tunnel.RUN_DIR)
 
     def test_missing_config(self, media):
@@ -510,6 +566,42 @@ class TestTunnel:
         status = read_status()
         assert status['state'] == 'connected'
         assert status['addresses'] == ['10.8.0.6/24']
+
+    def test_openvpn_reads_a_private_copy_of_its_login(self, media, tmp_path, fake_system, monkeypatch):
+        """Root OpenVPN never opens the login in the library (the wrolpi user could swap it for a symlink after it was
+        checked, and --auth-nocache re-reads it): it gets a copy, only root can read, in the run directory."""
+        (media / 'config/vpn/openvpn.ovpn').write_text('client\nremote 198.51.100.7 1194\nauth-user-pass\n')
+        (media / 'config/vpn/openvpn-auth.txt').write_text('user\npass\n')
+        write_settings(media, enabled=True, config_file='vpn/openvpn.ovpn', auth_file='vpn/openvpn-auth.txt')
+        t = self.make_tunnel(media, tmp_path)
+
+        class FakeOpenVPN:
+            def __init__(self, cmd):
+                self.cmd = cmd
+                self.connected = __import__('threading').Event()
+                fake_system.links.add('vpn0')
+                self.dns = []
+                self.connected.set()
+
+            def poll(self):
+                return None
+
+            def stop(self):
+                fake_system.links.discard('vpn0')
+
+        monkeypatch.setattr(tunnel, 'OpenVPNProcess', FakeOpenVPN)
+        monkeypatch.setattr(tunnel, 'interface_addresses', lambda interface: ['10.8.0.6/24'])
+        monkeypatch.setattr(tunnel.Tunnel, 'alive', lambda self: self.openvpn is not None)
+        t.step()
+
+        cmd = t.openvpn.cmd
+        login = Path(cmd[cmd.index('--auth-user-pass') + 1])
+        assert login.parent == tunnel.RUN_DIR
+        assert login.read_text() == 'user\npass\n'
+        assert stat.S_IMODE(login.stat().st_mode) == 0o600
+
+        t.down()
+        assert not login.exists()
 
     def test_public_ip_checked_right_after_boot(self, media, tmp_path, monkeypatch):
         """time.monotonic() counts from boot: a tunnel started in the first minutes of uptime must still check (a "never

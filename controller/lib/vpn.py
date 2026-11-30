@@ -59,7 +59,7 @@ def read_vpn_config() -> tuple[str, str] | None:
     if not config_file:
         return None
     try:
-        text = tunnel.vpn_file(get_config_directory(), config_file, CONFIG_FILES.values()).read_text()
+        text = tunnel.read_vpn_file(get_config_directory(), config_file, CONFIG_FILES.values())
     except tunnel.VPNConfigError as e:
         logger.warning(f'Ignoring the VPN config in controller.yaml: {e}')
         return None

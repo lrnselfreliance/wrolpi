@@ -19,6 +19,7 @@ Controller imports it to share the parsing and the defaults.
 """
 import argparse
 import dataclasses
+import errno
 import hashlib
 import ipaddress
 import json
@@ -80,6 +81,7 @@ STATUS_FILE = 'status.json'
 WROL_MODE_FLAG = '.wrol_mode'
 ENDPOINTS_FILE = 'endpoints.json'
 OPENVPN_CONFIG_FILE = 'openvpn.ovpn'
+OPENVPN_AUTH_FILE = 'openvpn-auth.txt'
 
 LOOP_SECONDS = 15
 # WireGuard re-handshakes every two minutes while traffic flows.
@@ -815,7 +817,8 @@ class Plan:
     """What the tunnel should be, from the settings and the config."""
     kind: str
     config_path: pathlib.Path
-    auth_path: pathlib.Path | None
+    # OpenVPN's username and password lines, or None.
+    auth_text: str | None
     endpoints: list[Endpoint]
     hosts: dict[str, list[str]]
     settings: dict
@@ -825,16 +828,22 @@ class Plan:
     openvpn_dns: list[str] = dataclasses.field(default_factory=list)
 
 
-def vpn_file(config_directory: pathlib.Path, name: str, allowed) -> pathlib.Path:
-    """The path of a VPN file named in controller.yaml, which must be one of the `allowed` files WROLPi writes.
+def read_vpn_file(config_directory: pathlib.Path, name: str, allowed) -> str:
+    """The text of a VPN file named in controller.yaml, which must be one of the `allowed` files WROLPi writes.
 
-    A symlink may not lead it out of the `vpn` directory."""
+    Read once, and never through a symlink: the library belongs to the wrolpi user, who could re-point one after it
+    was checked.  (The config and vpn directories may be symlinks.)  Raises FileNotFoundError when it is missing."""
     if name not in allowed:
         raise VPNConfigError(f'{name} is not a VPN file WROLPi writes')
     path = config_directory / name
-    if not path.resolve().is_relative_to((config_directory / 'vpn').resolve()):
-        raise VPNConfigError(f'{name} is not a VPN file WROLPi writes; it links outside the vpn directory')
-    return path
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise VPNConfigError(f'{name} is a symlink, not a VPN file WROLPi writes')
+        raise
+    with os.fdopen(fd) as f:
+        return f.read()
 
 
 def make_plan(settings: dict, config_directory: pathlib.Path, run_dir: pathlib.Path) -> Plan | None:
@@ -845,14 +854,14 @@ def make_plan(settings: dict, config_directory: pathlib.Path, run_dir: pathlib.P
         raise VPNConfigError('No VPN config has been uploaded')
     if settings.get('port_forwarding') == 'fixed':
         check_port(settings.get('forwarded_port'))
-    config_path = vpn_file(config_directory, settings['config_file'], CONFIG_FILES.values())
+    config_path = config_directory / settings['config_file']
     kind = config_kind(config_path.name)
     try:
-        text = config_path.read_text()
+        text = read_vpn_file(config_directory, settings['config_file'], CONFIG_FILES.values())
     except FileNotFoundError:
         raise VPNConfigError(f'The VPN config {settings["config_file"]} is missing')
     hosts = read_endpoint_hosts(run_dir, text)
-    auth_path, auth_text = None, ''
+    auth_text = None
     if kind == 'wireguard':
         wireguard = parse_wireguard(text)
         endpoints = endpoints_of(wireguard.remotes(), hosts)
@@ -864,12 +873,12 @@ def make_plan(settings: dict, config_directory: pathlib.Path, run_dir: pathlib.P
         if openvpn.wants_auth:
             if not settings.get('auth_file'):
                 raise VPNConfigError('This OpenVPN config needs a username and password')
-            auth_path = vpn_file(config_directory, settings['auth_file'], (OPENVPN_AUTH,))
-            if not auth_path.is_file():
+            try:
+                auth_text = read_vpn_file(config_directory, settings['auth_file'], (OPENVPN_AUTH,))
+            except FileNotFoundError:
                 raise VPNConfigError('This OpenVPN config needs a username and password')
-            auth_text = auth_path.read_text()
-    fingerprint = config_sha256(json.dumps([settings, text, auth_text, hosts], sort_keys=True, default=str))
-    return Plan(kind, config_path, auth_path, endpoints, hosts, settings, fingerprint, **plan_kwargs)
+    fingerprint = config_sha256(json.dumps([settings, text, auth_text or '', hosts], sort_keys=True, default=str))
+    return Plan(kind, config_path, auth_text, endpoints, hosts, settings, fingerprint, **plan_kwargs)
 
 
 class Tunnel:
@@ -1007,8 +1016,11 @@ class Tunnel:
         cmd = ['openvpn', '--config', str(config), '--script-security', '1', '--dev', TUNNEL_INTERFACE,
                '--dev-type', 'tun', '--disable-dco', '--route-noexec', '--persist-tun', '--persist-key',
                '--auth-nocache', '--verb', '3']
-        if plan.auth_path:
-            cmd.extend(['--auth-user-pass', str(plan.auth_path)])
+        if plan.auth_text is not None:
+            # A copy only root can read: OpenVPN re-reads it (--auth-nocache), and never opens the library's.
+            auth = self.run_dir / OPENVPN_AUTH_FILE
+            write_private(auth, plan.auth_text)
+            cmd.extend(['--auth-user-pass', str(auth)])
         self.openvpn = OpenVPNProcess(cmd)
         deadline = time.monotonic() + OPENVPN_CONNECT_SECONDS
         while not self.openvpn.connected.wait(1):
@@ -1023,6 +1035,8 @@ class Tunnel:
         if self.openvpn:
             self.openvpn.stop()
             self.openvpn = None
+        # The login's copy is kept only while OpenVPN may need it.
+        (self.run_dir / OPENVPN_AUTH_FILE).unlink(missing_ok=True)
         if self.plan or self.routes:
             run_quietly('ip', 'link', 'del', TUNNEL_INTERFACE)
             for family, destination in self.routes:

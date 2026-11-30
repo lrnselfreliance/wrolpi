@@ -129,6 +129,58 @@ async def test_shared_from_the_media_directory_is_kept(test_torrents_config, fak
     assert not [c for c in client.calls if c[0] in ('set_location', 'delete')]
 
 
+async def test_untagged_wrolpi_torrent_is_kept_not_refused(test_torrents_config, fake_qbittorrent):
+    """A WROLPi torrent whose tag was removed in the WebUI is still WROLPi's: tagged again and moved back, never
+    removed from qBittorrent (which the next pass would take as "removed in the WebUI", and forget it)."""
+    make_entity(test_torrents_config, A)
+    client = fake_qbittorrent([qbt_torrent(A, save_path=str(lib.get_media_directory()))], tags=[lib.TAG])
+    state = lib.ReconcileState()
+    with mock.patch.object(lib.Events, 'send_torrent_refused'):
+        await lib.reconcile(client, wrol_mode=False, state=state)
+        await client.remove_tags([A], lib.TAG)
+        await client.set_location([A], str(lib.get_media_directory()))
+        done = await lib.reconcile(client, wrol_mode=False, state=state)
+        assert (done['refused'], done['moved_back']) == ([], [A])
+        assert not [c for c in client.calls if c[0] == 'delete']
+        torrent, = await client.torrents()
+        assert lib.TAG in torrent['tags']
+        assert torrent['save_path'] == str(lib.get_media_directory() / 'torrents')
+        done = await lib.reconcile(client, wrol_mode=False, state=state)
+    assert done['forgotten'] == []
+    assert test_torrents_config.get(A) is not None
+    assert test_torrents_config.get_torrent_file(A).is_file()
+
+
+async def test_webui_download_path_outside_a_library_directory_is_refused(test_torrents_config, fake_qbittorrent):
+    """qBittorrent keeps a torrent's incomplete files in its download path, which the WebUI can set per torrent."""
+    client = fake_qbittorrent([qbt_torrent(A, tags='', state='metaDL', progress=0,
+                                           download_path=str(lib.get_media_directory()))],
+                              tags=[lib.TAG], metadata=False)
+    with mock.patch.object(lib.Events, 'send_torrent_refused'):
+        done = await lib.reconcile(client, wrol_mode=False)
+    assert done['refused'] == [A]
+
+
+async def test_wrolpi_torrent_download_path_is_moved_back(test_torrents_config, fake_qbittorrent):
+    make_entity(test_torrents_config, A)
+    client = fake_qbittorrent([qbt_torrent(A, state='downloading', progress=0.5,
+                                           download_path=str(lib.get_media_directory()))], tags=[lib.TAG])
+    with mock.patch.object(lib.Events, 'send_torrent_refused') as send_torrent_refused:
+        done = await lib.reconcile(client, wrol_mode=False)
+    assert done['moved_back'] == [A]
+    assert ('set_download_path', [A], str(lib.get_media_directory() / 'torrents')) in client.calls
+    send_torrent_refused.assert_called_once()
+
+
+async def test_finished_torrent_download_path_is_left_alone(test_torrents_config, fake_qbittorrent):
+    """A finished torrent's files are in its save path; the download path it kept them in is no longer used."""
+    make_entity(test_torrents_config, A)
+    client = fake_qbittorrent([qbt_torrent(A, download_path=str(lib.get_media_directory()))], tags=[lib.TAG])
+    done = await lib.reconcile(client, wrol_mode=False)
+    assert done['moved_back'] == []
+    assert not [c for c in client.calls if c[0] == 'set_download_path']
+
+
 async def test_waits_for_metadata_before_adopting(test_torrents_config, fake_qbittorrent):
     client = fake_qbittorrent([qbt_torrent(A, tags='', state='metaDL', progress=0)], tags=[lib.TAG], metadata=False)
     done = await lib.reconcile(client, wrol_mode=False)

@@ -248,6 +248,14 @@ def save_path_refusal(save_path: str) -> Optional[str]:
     return None
 
 
+def download_path_refusal(torrent: dict) -> Optional[str]:
+    """Why qBittorrent may not keep a downloading torrent's incomplete files in its download path (which the WebUI can
+    set per torrent), or None.  A finished torrent's files are in its save path."""
+    if torrent.get('download_path') and torrent.get('progress', 0) < 1:
+        return save_path_refusal(torrent['download_path'])
+    return None
+
+
 async def add_torrent(save_path: str = None, torrent: bytes = None, magnet: str = None,
                       client: QBittorrent = None, skip_checking: bool = False,
                       allow_media_directory: bool = False) -> dict:
@@ -419,8 +427,11 @@ async def reconcile(client: QBittorrent, wrol_mode: bool, state: ReconcileState 
 
     for slug, torrent in torrents.items():
         tags = {t.strip() for t in (torrent.get('tags') or '').split(',') if t.strip()}
-        if TAG not in tags:
-            if refusal := save_path_refusal(torrent.get('save_path')):
+        if TAG not in tags and slug in entities:
+            # WROLPi's, its tag removed in the WebUI: tagged again, and kept as the config says (below).
+            await client.add_tags([slug], TAG)
+        elif TAG not in tags:
+            if refusal := save_path_refusal(torrent.get('save_path')) or download_path_refusal(torrent):
                 # Added in the WebUI to the media directory itself, or outside the library: removed before it writes
                 # anything more (what it already wrote is kept).
                 await client.delete([slug], delete_files=False)
@@ -446,6 +457,11 @@ async def reconcile(client: QBittorrent, wrol_mode: bool, state: ReconcileState 
             await client.set_location([slug], save_path)
             logger.error(f'Moved torrent {torrent["name"]} back to {save_path}: {refusal}')
             Events.send_torrent_refused(f'{torrent["name"]} was moved back to {save_path}: {refusal}')
+            done['moved_back'].append(slug)
+        elif refusal := download_path_refusal(torrent):
+            await client.set_download_path([slug], save_path)
+            logger.error(f'Torrent {torrent["name"]} keeps its incomplete files in {save_path} again: {refusal}')
+            Events.send_torrent_refused(f'{torrent["name"]} keeps its incomplete files in {save_path} again: {refusal}')
             done['moved_back'].append(slug)
 
         stopped = torrent['state'] in STOPPED_STATES

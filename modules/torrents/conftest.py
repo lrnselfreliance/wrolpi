@@ -96,6 +96,11 @@ class FakeQBittorrent:
         for h in hashes:
             self._torrents[h]['save_path'] = location
 
+    async def set_download_path(self, hashes, path):
+        self.calls.append(('set_download_path', hashes, path))
+        for h in hashes:
+            self._torrents[h]['download_path'] = path
+
     async def export(self, hash_):
         return f'torrent {hash_}'.encode() if self.metadata else None
 

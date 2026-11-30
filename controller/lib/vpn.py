@@ -21,10 +21,10 @@ from controller.vpn import tunnel
 logger = logging.getLogger(__name__)
 
 # Relative to the config directory.
-WIREGUARD_CONFIG = 'vpn/wireguard.conf'
-OPENVPN_CONFIG = 'vpn/openvpn.ovpn'
-OPENVPN_AUTH = 'vpn/openvpn-auth.txt'
-CONFIG_FILES = {'wireguard': WIREGUARD_CONFIG, 'openvpn': OPENVPN_CONFIG}
+WIREGUARD_CONFIG = tunnel.WIREGUARD_CONFIG
+OPENVPN_CONFIG = tunnel.OPENVPN_CONFIG
+OPENVPN_AUTH = tunnel.OPENVPN_AUTH
+CONFIG_FILES = tunnel.CONFIG_FILES
 MAX_CONFIG_BYTES = 256 * 1024
 
 # The tunnel writes its status every 15 seconds; older than this, it is not running.
@@ -59,7 +59,10 @@ def read_vpn_config() -> tuple[str, str] | None:
     if not config_file:
         return None
     try:
-        text = (get_config_directory() / config_file).read_text()
+        text = tunnel.vpn_file(get_config_directory(), config_file, CONFIG_FILES.values()).read_text()
+    except tunnel.VPNConfigError as e:
+        logger.warning(f'Ignoring the VPN config in controller.yaml: {e}')
+        return None
     except FileNotFoundError:
         return None
     return tunnel.config_kind(config_file), text

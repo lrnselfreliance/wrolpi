@@ -329,6 +329,30 @@ class TestPlan:
         with pytest.raises(VPNConfigError, match='not a port'):
             tunnel.make_plan(tunnel.load_settings(media), media / 'config', tunnel.RUN_DIR)
 
+    @pytest.mark.parametrize('config_file', [
+        '/etc/wireguard/wg0.conf',
+        '../../outside.conf',
+        'vpn/../../outside.conf',
+        'vpn/other.conf',
+    ])
+    def test_config_must_be_one_wrolpi_writes(self, media, config_file):
+        """The tunnel runs as root, so controller.yaml may only name the files the Controller writes."""
+        (media / 'outside.conf').write_text(WIREGUARD)
+        (media / 'config/vpn/other.conf').write_text(WIREGUARD)
+        write_settings(media, enabled=True, config_file=config_file)
+        with pytest.raises(VPNConfigError, match='not a VPN file'):
+            tunnel.make_plan(tunnel.load_settings(media), media / 'config', tunnel.RUN_DIR)
+
+    @pytest.mark.parametrize('auth_file', ['/etc/shadow', '../secret.txt', 'vpn/wireguard.conf'])
+    def test_openvpn_login_must_be_the_one_wrolpi_writes(self, media, auth_file):
+        text = 'remote 198.51.100.7 1194\nauth-user-pass\n'
+        (media / 'config/vpn/openvpn.ovpn').write_text(text)
+        (media / 'config/secret.txt').write_text('root\nsecret\n')
+        (media / 'config/vpn/wireguard.conf').write_text(WIREGUARD)
+        write_settings(media, enabled=True, config_file='vpn/openvpn.ovpn', auth_file=auth_file)
+        with pytest.raises(VPNConfigError, match='not a VPN file'):
+            tunnel.make_plan(tunnel.load_settings(media), media / 'config', tunnel.RUN_DIR)
+
     def test_missing_config(self, media):
         write_settings(media, enabled=True, config_file='vpn/wireguard.conf')
         with pytest.raises(VPNConfigError, match='missing'):

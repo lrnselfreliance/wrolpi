@@ -56,6 +56,13 @@ VPN_DEFAULTS = {
     # Fetched through the tunnel to show the address peers see.  None disables the check.
     'public_ip_url': 'https://api.ipify.org',
 }
+# The only VPN files the Controller writes, relative to the config directory.  The tunnel runs as root, so the
+# `config_file` and `auth_file` settings may name no other file.
+WIREGUARD_CONFIG = 'vpn/wireguard.conf'
+OPENVPN_CONFIG = 'vpn/openvpn.ovpn'
+OPENVPN_AUTH = 'vpn/openvpn-auth.txt'
+CONFIG_FILES = {'wireguard': WIREGUARD_CONFIG, 'openvpn': OPENVPN_CONFIG}
+
 PORT_FORWARDING_MODES = ('none', 'fixed', 'natpmp')
 
 TUNNEL_INTERFACE = 'vpn0'
@@ -818,6 +825,13 @@ class Plan:
     openvpn_dns: list[str] = dataclasses.field(default_factory=list)
 
 
+def vpn_file(config_directory: pathlib.Path, name: str, allowed) -> pathlib.Path:
+    """The path of a VPN file named in controller.yaml, which must be one of the `allowed` files WROLPi writes."""
+    if name not in allowed:
+        raise VPNConfigError(f'{name} is not a VPN file WROLPi writes')
+    return config_directory / name
+
+
 def make_plan(settings: dict, config_directory: pathlib.Path, run_dir: pathlib.Path) -> Plan | None:
     """None when the VPN is disabled."""
     if not settings.get('enabled'):
@@ -826,7 +840,7 @@ def make_plan(settings: dict, config_directory: pathlib.Path, run_dir: pathlib.P
         raise VPNConfigError('No VPN config has been uploaded')
     if settings.get('port_forwarding') == 'fixed':
         check_port(settings.get('forwarded_port'))
-    config_path = config_directory / settings['config_file']
+    config_path = vpn_file(config_directory, settings['config_file'], CONFIG_FILES.values())
     kind = config_kind(config_path.name)
     try:
         text = config_path.read_text()
@@ -843,9 +857,11 @@ def make_plan(settings: dict, config_directory: pathlib.Path, run_dir: pathlib.P
         endpoints = endpoints_of(openvpn.remotes, hosts)
         plan_kwargs = {'openvpn_text': sanitize_openvpn(openvpn, hosts), 'openvpn_dns': openvpn.dns}
         if openvpn.wants_auth:
-            if not settings.get('auth_file') or not (config_directory / settings['auth_file']).is_file():
+            if not settings.get('auth_file'):
                 raise VPNConfigError('This OpenVPN config needs a username and password')
-            auth_path = config_directory / settings['auth_file']
+            auth_path = vpn_file(config_directory, settings['auth_file'], (OPENVPN_AUTH,))
+            if not auth_path.is_file():
+                raise VPNConfigError('This OpenVPN config needs a username and password')
             auth_text = auth_path.read_text()
     fingerprint = config_sha256(json.dumps([settings, text, auth_text, hosts], sort_keys=True, default=str))
     return Plan(kind, config_path, auth_path, endpoints, hosts, settings, fingerprint, **plan_kwargs)

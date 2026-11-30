@@ -1,6 +1,6 @@
 import React from 'react';
-import {fireEvent, screen, waitFor} from '@testing-library/react';
-import {OnceDownloadsTable} from './Downloads';
+import {act, fireEvent, screen, waitFor} from '@testing-library/react';
+import {OnceDownloadsTable, RecurringDownloadsTable} from './Downloads';
 import {renderWithProviders} from '../../test-utils';
 
 // Mock the API functions
@@ -21,6 +21,7 @@ import {
     batchDeleteDownloads,
     batchRetryDownloads,
     clearCompletedDownloads,
+    deleteDownload,
     deleteOnceDownloads,
     retryOnceDownloads,
 } from '../../api';
@@ -165,5 +166,38 @@ describe('OnceDownloadsTable', () => {
             // Button label should revert to no count
             expect(screen.getByText('Clear')).toBeInTheDocument();
         });
+    });
+});
+
+describe('RecurringDownloadsTable', () => {
+    beforeEach(() => {
+        jest.clearAllMocks();
+    });
+
+    it('a Git download whose Repo was deleted can be deleted from its edit form', async () => {
+        const fetchDownloads = jest.fn();
+        const onDelete = jest.fn();
+        const downloads = [{
+            id: 16, url: 'https://example.com/repo', downloader: 'git', frequency: 604800, status: 'deferred',
+            collection_id: null,
+        }];
+        renderWithProviders(
+            <RecurringDownloadsTable downloads={downloads} fetchDownloads={fetchDownloads} onDelete={onDelete}/>
+        );
+
+        fireEvent.click(screen.getByLabelText('Edit download'));
+        expect(await screen.findByText(/Repo no longer exists/))
+            .toBeInTheDocument();
+        expect(screen.getByDisplayValue('https://example.com/repo')).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', {name: 'Delete'}));
+        // Confirm the deletion.
+        await screen.findByText('Delete this Download?');
+        const deleteButtons = screen.getAllByRole('button', {name: 'Delete'});
+        expect(deleteButtons.length).toBeGreaterThan(1);
+        await act(async () => fireEvent.click(deleteButtons[deleteButtons.length - 1]));
+
+        await waitFor(() => expect(deleteDownload).toHaveBeenCalledWith(16));
+        await waitFor(() => expect(onDelete).toHaveBeenCalled());
     });
 });

@@ -45,6 +45,7 @@ import {useDownloads} from "../../hooks/customHooks";
 import {
     EditArchiveDownloadForm,
     EditChannelDownloadForm,
+    EditGitDownloadForm,
     EditRSSDownloadForm,
     EditScrapeFilesDownloadForm,
     EditVideosDownloadForm,
@@ -309,6 +310,12 @@ function RecurringDownloadRow({download, fetchDownloads, onDelete}) {
             onDelete={localOnDelete}
             onCancel={handleEditClose}
             onSuccess={onSuccess}
+        />;
+    } else if (downloader === Downloaders.Git) {
+        editForm = <EditGitDownloadForm
+            download={download}
+            onDelete={localOnDelete}
+            onCancel={handleEditClose}
         />;
     } else if (downloader === Downloaders.ScrapeHtml) {
         editForm = <EditScrapeFilesDownloadForm

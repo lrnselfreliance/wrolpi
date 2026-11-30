@@ -1767,6 +1767,29 @@ export function EditScrapeFilesDownloadForm({download, onDelete, onCancel, onSuc
     />
 }
 
+/** A Git Download is created and changed by its Repo, so it can only be deleted here (e.g. after its Repo was
+ * deleted but the Download was not). */
+export function EditGitDownloadForm({download, onDelete, onCancel}) {
+    const orphaned = !download.collection_id;
+    return <Stack gap='md'>
+        <Header as='h3'>Git Repo</Header>
+        <TextInput label='URL' value={download.url} readOnly/>
+        {orphaned
+            ? <Message>This download's Repo no longer exists.  Delete this download to stop it.</Message>
+            : <Message>This download is managed by its Repo.  Change it on the <Link to='/repos'>Repos</Link> page.</Message>}
+        <Group justify='space-between' mt='sm'>
+            <APIButton
+                role='danger'
+                confirmButton='Delete'
+                confirmContent='Delete this Download?'
+                confirmHeader='Delete'
+                onClick={onDelete}
+            >Delete</APIButton>
+            <Button role='cancel' onClick={onCancel}>Cancel</Button>
+        </Group>
+    </Stack>
+}
+
 /** URL field for a single URL. */
 function UrlField({form, required = true, name = 'url', path = 'url', disabled = false}) {
     const validator = (i) => validURL(i) ? null : 'Invalid URL';

@@ -1,0 +1,26 @@
+# WROLPi species pack build (oneshot, driven by wrolpi-inat-build.timer).
+#
+# Builds the iNaturalist species packs, unsigned (release/inat-build.sh).  release/inat-publish.sh, run where the
+# signing key is, signs and publishes them.
+#
+# Install (as root):
+#   cp release/wrolpi-inat-build.service release/wrolpi-inat-build.timer /etc/systemd/system/
+#   # edit the user and paths below to match this host; it must be in the docker group.  Then:
+#   systemctl daemon-reload
+#   systemctl enable --now wrolpi-inat-build.timer
+#
+# INAT_NOTIFY (e.g. a Pushover script) is set in a drop-in.
+
+[Unit]
+Description=Build the iNaturalist species packs
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=wrolpi
+WorkingDirectory=/opt/wrolpi
+ExecStart=/opt/wrolpi/release/inat-build.sh
+# The download and build take a few hours.
+TimeoutStartSec=12h
+Nice=10

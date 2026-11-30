@@ -219,6 +219,9 @@ fi
 systemctl restart wrolpi-help
 # Restarted, not only started: its config may have changed.
 systemctl restart wrolpi-rsyncd || :
+# A running tunnel (and torrents, in its namespace) must load the new code; starting wrolpi.target leaves it as it
+# was.  Only if running: a stopped VPN stays stopped.
+systemctl try-restart wrolpi-vpn.service wrolpi-torrent.service || :
 systemctl start wrolpi.target
 
 set +x

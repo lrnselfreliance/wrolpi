@@ -582,6 +582,15 @@ class TestInstalled:
                        'etc/raspberrypios/wrolpi.target'):
             assert 'wrolpi-vpn.service' in (REPOSITORY / script).read_text(), script
 
+    def test_repair_restarts_a_running_tunnel(self):
+        """An upgrade (which ends with repair.sh) must load a new tunnel.py: `systemctl start wrolpi.target` leaves a
+        running tunnel on the old code.  Torrents are restarted with it (they run in its namespace, behind its kill
+        switch).  try-restart: neither is started if it was not running."""
+        repair = (REPOSITORY / 'repair.sh').read_text()
+        restart = 'systemctl try-restart wrolpi-vpn.service wrolpi-torrent.service'
+        assert restart in repair
+        assert repair.index(restart) < repair.index('systemctl start wrolpi.target')
+
     def test_packages(self):
         for packages in ('pi-gen/stage2/04-wrolpi/01-packages-nr',
                          'debian-live-config/config/package-lists/wrolpi.list.chroot'):

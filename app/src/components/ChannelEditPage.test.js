@@ -53,10 +53,11 @@ const channel = (overrides = {}) => ({
     ...overrides,
 });
 
-const renderChannel = (overrides) => {
+const renderChannel = (overrides, savedDirectory = 'videos/Astronomy/Learn the Sky') => {
     const value = channel(overrides);
     mockUseChannel.mockReturnValue({
         channel: value,
+        savedDirectory,
         form: createTestForm(value, {overrides: {ready: true, loading: false}}),
         fetchChannel: jest.fn(),
     });
@@ -74,5 +75,13 @@ describe('ChannelEditPage Share', () => {
         expect(screen.getByTestId('action-buttons')).toContainElement(share);
         await userEvent.click(share);
         expect(screen.getByTestId('share-torrent-modal')).toHaveTextContent('videos/Astronomy/Learn the Sky');
+    });
+
+    it('shares the saved directory, not one picked in the form but not saved', async () => {
+        // The form (channel = form.formData) already holds the picked directory; the server still has the old one.
+        renderChannel({directory: 'videos/Somewhere Else'}, 'videos/Astronomy/Learn the Sky');
+        await userEvent.click(screen.getByRole('button', {name: /share/i}));
+        expect(screen.getByTestId('share-torrent-modal')).toHaveTextContent('videos/Astronomy/Learn the Sky');
+        expect(screen.getByTestId('share-torrent-modal')).not.toHaveTextContent('Somewhere Else');
     });
 });

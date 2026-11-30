@@ -549,7 +549,7 @@ export function DomainsPage() {
 export function DomainEditPage() {
     const {domainId} = useParams();
     const navigate = useNavigate();
-    const {domain, form, fetchDomain} = useDomain(parseInt(domainId));
+    const {domain, savedDirectory, form, fetchDomain} = useDomain(parseInt(domainId));
 
     // Modal state for tagging
     const [tagEditModalOpen, setTagEditModalOpen] = useState(false);
@@ -681,7 +681,7 @@ export function DomainEditPage() {
         {refreshButton}
         {tagButton}
         {reorganizeButton}
-        <ShareCollectionButton directory={domain?.directory}/>
+        <ShareCollectionButton directory={savedDirectory}/>
     </>;
 
     const [descriptionProps] = form.getCustomProps({name: 'description', path: 'description'});

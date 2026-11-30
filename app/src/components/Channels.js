@@ -90,7 +90,7 @@ export function ChannelEditPage() {
     const [downloadModalOpen, setDownloadModalOpen] = useState(false);
     const [reorganizeModalOpen, setReorganizeModalOpen] = useState(false);
 
-    const {channel, form, fetchChannel} = useChannel(channelId);
+    const {channel, savedDirectory, form, fetchChannel} = useChannel(channelId);
 
     useTitle(_.isEmpty(channel) ? null : `${channel.name} Channel`);
 
@@ -204,7 +204,7 @@ export function ChannelEditPage() {
         {refreshButton}
         {tagButton}
         {reorganizeButton}
-        <ShareCollectionButton directory={channel.directory}/>
+        <ShareCollectionButton directory={savedDirectory}/>
     </>;
 
     const downloadMissingDataInfo = 'Automatically download missing comments, etc, in the background.';

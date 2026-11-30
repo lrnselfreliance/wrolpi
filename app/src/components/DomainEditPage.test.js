@@ -478,10 +478,11 @@ describe('DomainEditPage', () => {
     });
 
     describe('Share', () => {
-        const renderDomain = (directory) => {
+        const renderDomain = (directory, savedDirectory = directory) => {
             const mockDomain = createMockDomain({domain: 'example.com', directory});
             mockUseDomain.mockReturnValue({
                 domain: mockDomain,
+                savedDirectory,
                 form: createTestForm(mockDomain, {overrides: {ready: true, loading: false}}),
                 fetchDomain: jest.fn(),
             });
@@ -494,6 +495,18 @@ describe('DomainEditPage', () => {
             expect(screen.getByTestId('action-buttons')).toContainElement(share);
             await userEvent.click(share);
             expect(screen.getByTestId('share-torrent-modal')).toHaveTextContent('archive/example.com');
+        });
+
+        it('shares the saved directory, not one picked in the form but not saved', async () => {
+            renderDomain('archive/other.com', 'archive/example.com');
+            await userEvent.click(screen.getByRole('button', {name: /share/i}));
+            expect(screen.getByTestId('share-torrent-modal')).toHaveTextContent('archive/example.com');
+            expect(screen.getByTestId('share-torrent-modal')).not.toHaveTextContent('other.com');
+        });
+
+        it('cannot share a domain picked in the form before its directory is saved', () => {
+            renderDomain('archive/example.com', null);
+            expect(screen.getByRole('button', {name: /share/i})).toBeDisabled();
         });
 
         it('cannot share a domain without a directory', () => {

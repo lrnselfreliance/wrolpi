@@ -78,11 +78,16 @@ describe('PlaylistEditPage Share', () => {
         await act(async () => {
         });
 
-        // Typing a new directory (not saved) must not change what is shared.
-        const directoryInputs = screen.queryAllByDisplayValue('playlists/Learning/Astronomy 101');
-        directoryInputs.forEach(input => fireEvent.change(input, {target: {value: 'somewhere/else'}}));
+        // Commit a new directory to the form the way the field does (it calls onSelect on blur), without saving.
+        const directoryInput = screen.getByPlaceholderText('Search directory names...');
+        fireEvent.change(directoryInput, {target: {value: 'somewhere/else'}});
+        fireEvent.blur(directoryInput);
+        await act(async () => {
+        });
+        expect(screen.getByPlaceholderText('Search directory names...')).toHaveValue('somewhere/else');
 
         fireEvent.click(screen.getByRole('button', {name: /share/i}));
         expect(screen.getByTestId('share-torrent-modal')).toHaveTextContent('playlists/Learning/Astronomy 101');
+        expect(screen.getByTestId('share-torrent-modal')).not.toHaveTextContent('somewhere/else');
     });
 });

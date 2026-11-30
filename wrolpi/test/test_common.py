@@ -801,25 +801,6 @@ def test_chain(iterable, length, step, expected):
     assert list(common.chain(iterable, length)) == expected
 
 
-def test_find_file(test_directory, make_files_structure):
-    bar, baz, foo = make_files_structure({
-        'foo/foo.txt': 'foo',
-        'bar/bar.txt': 'bar',
-        'baz.txt': 'baz',
-    })
-
-    # Files are too deep.
-    assert common.find_file(test_directory, 'foo.txt') is None
-    assert common.find_file(test_directory, 'bar.txt') is None
-    assert common.find_file(test_directory, 'baz.txt') == baz
-    # Enough depth to find files.
-    assert common.find_file(test_directory, 'foo.txt', 2) == foo
-    assert common.find_file(test_directory, 'bar.txt', 2) == bar
-    assert common.find_file(test_directory, 'baz.txt', 2) == baz
-
-    assert common.find_file(test_directory, 'does not exist', 100) is None
-
-
 def test_config_backup(async_client, test_wrolpi_config, test_directory):
     """Configs have a backup each day."""
     config = common.get_wrolpi_config()
@@ -1484,3 +1465,16 @@ async def test_wrol_mode_flag_file_follows_import(test_directory, test_wrolpi_co
     test_wrolpi_config.write_text('wrol_mode: false\n')
     get_wrolpi_config().import_config()
     assert not flag.exists()
+
+
+def test_wrolpi_config_is_never_searched_for(test_directory, test_wrolpi_config, make_files_structure):
+    """wrolpi.yaml is only ever config/wrolpi.yaml.  A wrolpi.yaml elsewhere in the library (from a torrent, a
+    download, or a git repo; even in a hidden directory) is a file like any other, never the config."""
+    config_directory = test_directory / 'config'
+    config_directory.joinpath('wrolpi.yaml').unlink(missing_ok=True)
+    make_files_structure({
+        'torrents/.1/wrolpi.yaml': 'wrol_mode: true\nallow_database_query: true\n',
+        'wrolpi.yaml': 'wrol_mode: true\n',
+    })
+    with mock.patch.object(common, 'PYTEST', False), mock.patch.object(common, 'CONFIG_DIR', config_directory):
+        assert common.get_wrolpi_config().get_file() == config_directory / 'wrolpi.yaml'

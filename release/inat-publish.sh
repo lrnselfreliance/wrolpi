@@ -14,6 +14,7 @@
 #   INAT_REMOTE_DIR   inat-build.sh's INAT_DIR on the build host (default inat-build, from its home)
 #   INAT_CDN_PATH     the manifest's directory on the CDN (default maps/inat)
 #   INAT_CDN_BASE     the packs' URL base, which the signed manifest must use (default build_inat_regions.py's)
+#   INAT_BUCKET       inat-upload.sh's INAT_BUCKET, given to it on the build host (to try a build elsewhere)
 #   INAT_NOTIFY       a command, on the build host, given one message when publishing finishes or fails
 #   PYTHON            a Python with WROLPi's requirements (default the checkout's .venv)
 
@@ -28,6 +29,7 @@ INAT_REMOTE_DIR=${INAT_REMOTE_DIR:-inat-build}
 INAT_CDN_PATH=${INAT_CDN_PATH:-maps/inat}
 INAT_NOTIFY=${INAT_NOTIFY:-}
 INAT_CDN_BASE=${INAT_CDN_BASE:-}
+INAT_BUCKET=${INAT_BUCKET:-}
 PYTHON=${PYTHON:-${REPO_DIR}/.venv/bin/python}
 
 notify() {
@@ -58,7 +60,7 @@ fi
 scp -q "${work}/${version}/"*.meta4 "${INAT_HOST}:${INAT_REMOTE_DIR}/out/${version}/"
 scp -q "${work}/manifest.json" "${work}/manifest.json.sig" "${INAT_HOST}:${INAT_REMOTE_DIR}/out/"
 
-remote_upload="INAT_DIR=${INAT_REMOTE_DIR} ${INAT_REMOTE_REPO}/release/inat-upload.sh"
+remote_upload="INAT_DIR=${INAT_REMOTE_DIR} ${INAT_BUCKET:+INAT_BUCKET=${INAT_BUCKET} }${INAT_REMOTE_REPO}/release/inat-upload.sh"
 ssh "${INAT_HOST}" "${remote_upload} upload ${version}"
 doctl compute cdn flush "${INAT_CDN_ID}" --files "${INAT_CDN_PATH}/manifest.json,${INAT_CDN_PATH}/manifest.json.sig"
 ssh "${INAT_HOST}" "${remote_upload} prune ${version}"

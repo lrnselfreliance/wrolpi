@@ -840,6 +840,11 @@ tr.drag-deselecting td {
 }
 
 /* Map popups (POI details and pins) follow the active theme's tokens. */
+/* A species dot's popup is drawn over the Species panel (z-index 1002) it was opened from. */
+.maplibregl-popup.wrolpi-species-popup {
+    z-index: 1003;
+}
+
 /* Scoped under .maplibregl-popup to outrank maplibre-gl.css, which loads after this file. */
 .maplibregl-popup .maplibregl-popup-content {
     background: var(--panel);

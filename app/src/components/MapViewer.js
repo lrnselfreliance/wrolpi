@@ -55,6 +55,7 @@ import {
 import {addMissingOverlayIcon, loadOverlayStyles, OVERLAY_ICONS_SPRITE_ID} from "./mapOverlayStyle";
 import MapQuadPicker, {QUAD_LAYER_PREFIX} from "./MapQuadPicker";
 import FalloutPanel, {targetsUnsaved, WeaponPicker, withSavedTargets, withWeapon} from "./FalloutPanel";
+import MapSpeciesPanel, {RANGE_LAYERS, SPECIES_LAYER_PREFIX} from "./MapSpeciesPanel";
 import {DEFAULT_WEAPON} from "../map-shared/fallout/targets.js";
 import {contourInterval, contourThresholds, DEFAULT_TERRAIN_MAX_ZOOM, terrainMaxZoom} from "../map-shared/terrain.js";
 import {quadAt} from "./mapQuads";
@@ -100,6 +101,8 @@ maplibregl.addProtocol("pmtiles", protocol.tile);
 
 // Planet overview blob — provides global basemap at zoom 0-6.
 const MAP_OVERVIEW_URL = "/blobs/map-overview.pmtiles";
+// Layers the app draws over the map (a quadrangle being chosen, a species' range), which an exported map leaves out.
+const APP_LAYER_PREFIXES = [QUAD_LAYER_PREFIX, SPECIES_LAYER_PREFIX];
 
 // Layers to skip from non-primary sources (they would paint over the primary source's content).
 const SKIP_SECONDARY = new Set(["background", "earth"]);
@@ -748,6 +751,9 @@ export default function MapViewer() {
     const nuclearButtonRef = useRef(null);
     // The fallout view (nuclear mode): open or not.
     const [falloutOpen, setFalloutOpen] = useState(false);
+    // The species view: open or not.  It and nuclear mode share the panel's place: one at a time.
+    const [speciesOpen, setSpeciesOpen] = useState(false);
+    const speciesButtonRef = useRef(null);
     // The saved nuclear targets (map_nuclear.yaml).
     const [savedTargets, setSavedTargets] = useState([]);
     const markersRef = useRef([]);
@@ -957,6 +963,29 @@ export default function MapViewer() {
                     onRemove: () => {},
                 }, "top-right");
 
+                // The species seen around here, and their ranges.
+                const speciesButton = document.createElement("button");
+                speciesButton.type = "button";
+                speciesButton.title = "Species: plants and animals seen here";
+                speciesButton.setAttribute("aria-label", "Species");
+                speciesButton.setAttribute("aria-pressed", "false");
+                speciesButton.textContent = "🌿";
+                speciesButton.style.cssText = pinToggle.style.cssText;
+                speciesButton.addEventListener("click", () => {
+                    if (destroyed) return;
+                    setSpeciesOpen(open => !open);
+                });
+                speciesButtonRef.current = speciesButton;
+                map.addControl({
+                    onAdd: () => {
+                        const container = document.createElement("div");
+                        container.className = "maplibregl-ctrl maplibregl-ctrl-group";
+                        container.appendChild(speciesButton);
+                        return container;
+                    },
+                    onRemove: () => {},
+                }, "top-right");
+
                 // Right-click context menu (desktop).
                 map.on("contextmenu", (e) => {
                     if (destroyed) return;
@@ -986,6 +1015,9 @@ export default function MapViewer() {
                     layers.length ? map.queryRenderedFeatures(point, {layers}) : [];
                 map.on("click", (e) => {
                     if (destroyed || pickingQuadRef.current || placingTargetRef.current) return;
+                    // A species' range dot has its own popup (the Species panel's).
+                    const speciesLayers = Object.values(RANGE_LAYERS).filter(id => map.getLayer(id));
+                    if (featuresAt(e.point, speciesLayers).length) return;
                     const html = overlayPopupHtml(featuresAt(e.point, overlayLayerIds()))
                         || poiPopupHtml(featuresAt(e.point, poiLayerIds()), e.lngLat);
                     if (!html) return;
@@ -1203,8 +1235,10 @@ export default function MapViewer() {
             // A map file which is of somewhere else is not drawn.
             const outside = await sourcesOutside(
                 style, [quad.west, quad.south, quad.east, quad.north], readTileBounds);
+            // The quadrangle's outline and a species' range are of the app: they are not exported.
+            const appLayer = id => APP_LAYER_PREFIXES.some(prefix => id.startsWith(prefix));
             const groups = exportGroups(
-                style.layers.filter(layer => !layer.id.startsWith(QUAD_LAYER_PREFIX) && !outside.has(layer.source)),
+                style.layers.filter(layer => !appLayer(layer.id) && !outside.has(layer.source)),
                 {layerGroups: LAYER_GROUPS, overlayLabels});
             if (!groups.length) throw new Error("No layer of the map is turned on");
             // How sharp the map may be depends on how many images it is, which is not known until
@@ -1218,7 +1252,7 @@ export default function MapViewer() {
                 style,
                 frameFor,
                 groups,
-                ignoredPrefixes: [QUAD_LAYER_PREFIX],
+                ignoredPrefixes: APP_LAYER_PREFIXES,
                 readTile: readVectorTile,
                 setup: exportMap => exportMap.on("styleimagemissing", e => addMissingOverlayIcon(exportMap, e.id)),
                 // Stopped between two layers, as soon as the person exporting asks.
@@ -1409,7 +1443,18 @@ export default function MapViewer() {
         // Nuclear mode opens the fallout panel on its targets step; leaving it closes the panel.
         setFalloutOpen(nuclear);
         if (!nuclear) setPlacingTarget(false);
+        if (nuclear) setSpeciesOpen(false);
     }, [nuclear, showPins]);
+
+    // The species view open or not: the button says so, and it leaves nuclear mode (they share the panel's place).
+    useEffect(() => {
+        const button = speciesButtonRef.current;
+        if (button) {
+            button.style.background = speciesOpen ? "#b2f2bb" : "white";
+            button.setAttribute("aria-pressed", String(speciesOpen));
+        }
+        if (speciesOpen) setNuclear(false);
+    }, [speciesOpen]);
 
     // Global callback for popup delete buttons.
     useEffect(() => {
@@ -1603,6 +1648,10 @@ export default function MapViewer() {
                 setPlacingTarget(false);
                 setFalloutOpen(false);
             }}
+        />}
+        {mapReady && speciesOpen && <MapSpeciesPanel
+            map={mapRef.current}
+            onClose={() => setSpeciesOpen(false)}
         />}
         {addingPin && <AddPinDialog
             lat={addingPin.lat}

@@ -1712,6 +1712,91 @@ export async function mapUnsubscribe(region) {
     }
 }
 
+// The species pack catalog, subscriptions, and downloaded packs: {catalog, subscriptions, files}, or undefined.
+export async function fetchSpeciesSubscriptions() {
+    const response = await apiGet(`${API_URI}/map/species/subscribe`);
+    if (response.ok) {
+        return await response.json();
+    } else {
+        const message = await getErrorMessage(response, 'Could not get species subscriptions');
+        toast({type: 'error', title: 'Species Error', description: message, time: 5000});
+    }
+}
+
+export async function speciesSubscribe(region) {
+    const response = await apiPost(`${API_URI}/map/species/subscribe`, {region});
+    if (!response.ok) {
+        const message = await getErrorMessage(response, 'Could not subscribe to species');
+        toast({type: 'error', title: 'Species Error', description: message, time: 5000});
+    }
+}
+
+export async function speciesUnsubscribe(region) {
+    const response = await apiDelete(`${API_URI}/map/species/subscribe/${encodeURIComponent(region)}`);
+    if (!response.ok) {
+        const message = await getErrorMessage(response, 'Could not unsubscribe from species');
+        toast({type: 'error', title: 'Species Error', description: message, time: 5000});
+    }
+}
+
+// GET a species endpoint: its JSON, or undefined when it failed (a response that was not OK, or no response at
+// all), after an error was shown.
+async function getSpeciesJson(url, failure) {
+    try {
+        const response = await apiGet(url);
+        if (response.ok) {
+            return await response.json();
+        }
+        const message = await getErrorMessage(response, failure);
+        toast({type: 'error', title: 'Species Error', description: message, time: 5000});
+    } catch (e) {
+        console.error(e);
+        toast({type: 'error', title: 'Species Error', description: failure, time: 5000});
+    }
+}
+
+// Search the downloaded species: {q, lat, lon, radius_km, group, limit} (any may be omitted).
+// Returns {species, packs, groups}, or undefined (an error was shown).
+export async function searchSpecies(params) {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+        if (value !== null && value !== undefined && value !== '') query.set(key, value);
+    });
+    return await getSpeciesJson(`${API_URI}/map/species?${query}`, 'Could not search species');
+}
+
+// A species' details and its Wikipedia article: {taxon_id, name, ..., wikipedia}, or undefined.
+export async function getSpecies(taxonId) {
+    return await getSpeciesJson(`${API_URI}/map/species/${encodeURIComponent(taxonId)}`,
+        'Could not get the species');
+}
+
+// What was seen in the ~11 km square of a point: {bbox, species_count, species: [{..., here_count, here_months}]}.
+// `taxonId`: the species clicked, returned as `taxon` however few times it was seen there.
+export async function getSpeciesHere(lat, lon, limit, taxonId) {
+    const query = new URLSearchParams({lat, lon});
+    if (limit) query.set('limit', limit);
+    if (taxonId) query.set('taxon_id', taxonId);
+    return await getSpeciesJson(`${API_URI}/map/species/here?${query}`, 'Could not get the species seen here');
+}
+
+// A species' range: {grid, count, deltas} of grid 'low' (0.1°, every observation) or 'high' (0.02°, precise); see
+// rangeGeoJSON.
+export async function getSpeciesRange(taxonId, grid) {
+    return await getSpeciesJson(`${API_URI}/map/species/${encodeURIComponent(taxonId)}/range?grid=${grid}`,
+        "Could not get the species' range");
+}
+
+// Throws (after showing why) when the pack was not deleted, so the button that asked shows it failed.
+export async function deleteSpeciesFiles(region) {
+    const response = await apiDelete(`${API_URI}/map/species/files/${encodeURIComponent(region)}`);
+    if (!response.ok) {
+        const message = await getErrorMessage(response, 'Could not delete species pack');
+        toast({type: 'error', title: 'Species Error', description: message, time: 5000});
+        throw new Error(message);
+    }
+}
+
 // Which months of the fallout climatology are kept: {version, months, missing, published}, or null.
 export async function getFalloutClimatology() {
     const response = await apiGet(`${API_URI}/map/fallout/climatology`);

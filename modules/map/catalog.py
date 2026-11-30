@@ -3,6 +3,8 @@ MB = 1_000_000
 
 # Manifest URL — points to a JSON file on the CDN that contains the current planet file URL.
 MANIFEST_URL = 'https://wrolpi.nyc3.cdn.digitaloceanspaces.com/maps/manifest.json'
+# The signed manifest of the iNaturalist species packs, one per region (see wrolpi/scripts/build_inat_regions.py).
+SPECIES_MANIFEST_URL = 'https://wrolpi.nyc3.cdn.digitaloceanspaces.com/maps/inat/manifest.json'
 
 # Predefined regions with bounding boxes for pmtiles extract.
 # These regions collectively cover the entire planet.
@@ -230,3 +232,42 @@ MAP_REGIONS = [
 ]
 
 MAP_REGIONS_BY_NAME = {r['name']: r for r in MAP_REGIONS}
+
+# Species pack sizes, measured from the 20261129 packs.  Regions without a pack (terrain) are not listed.  `planet` is
+# every region in one pack.
+SPECIES_SIZE_ESTIMATES = {
+    'planet': 993 * MB,
+    'us-west': 91 * MB,
+    'us-central': 96 * MB,
+    'us-east': 179 * MB,
+    'us-alaska': 6 * MB,
+    'canada-west': 27 * MB,
+    'canada-central': 9 * MB,
+    'canada-east': 62 * MB,
+    'mexico': 73 * MB,
+    'central-america': 27 * MB,
+    'south-america': 62 * MB,
+    'europe-nw': 49 * MB,
+    'europe-sw': 50 * MB,
+    'europe-n-central': 14 * MB,
+    'europe-central': 43 * MB,
+    'europe-s-central': 48 * MB,
+    'europe-ne-central': 35 * MB,
+    'europe-se-central': 26 * MB,
+    'europe-ne': 44 * MB,
+    'europe-se': 19 * MB,
+    'africa-north': 26 * MB,
+    'africa-south': 40 * MB,
+    'middle-east': 16 * MB,
+    'russia-west': 49 * MB,
+    'russia-central': 30 * MB,
+    'russia-east': 9 * MB,
+    'south-asia': 23 * MB,
+    'east-asia-north': 23 * MB,
+    'east-asia-south': 38 * MB,
+    'southeast-asia': 44 * MB,
+    'oceania': 77 * MB,
+    'pacific-islands': 5 * MB,
+    'greenland': 2 * MB,
+    'antarctica': 299_000,
+}

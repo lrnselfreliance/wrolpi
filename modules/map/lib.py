@@ -6,8 +6,10 @@ from typing import List, Dict
 from sqlalchemy.orm import Session
 
 from modules.map import pmtiles
-from modules.map.catalog import MAP_REGIONS, MAP_REGIONS_BY_NAME, MANIFEST_URL
+from modules.map.catalog import MAP_REGIONS, MAP_REGIONS_BY_NAME, MANIFEST_URL, SPECIES_MANIFEST_URL, \
+    SPECIES_SIZE_ESTIMATES
 from modules.map.config import get_maps_config
+from modules.map.species import PLANET, SPECIES_DB_SUFFIX, parse_pack_name
 from wrolpi.common import get_media_directory, walk, logger, get_wrolpi_config, aiohttp_get, verify_gpg_signature
 from wrolpi.downloader import DownloadFrequency, Download, save_downloads_config, download_manager
 
@@ -202,8 +204,105 @@ async def unsubscribe(session: Session, region: str):
     save_downloads_config.activate_switch()
 
 
+# Species packs are kept in this directory of the map directory.
+SPECIES_DIRECTORY = 'inat'
+
+
+def get_species_directory() -> Path:
+    species_directory = get_map_directory() / SPECIES_DIRECTORY
+    species_directory.mkdir(parents=True, exist_ok=True)
+    return species_directory
+
+
+def get_species_catalog() -> List[dict]:
+    """The map regions that have a species pack, and the planet (every region in one pack)."""
+    planet = dict(name='Planet (every region)', region=PLANET, bbox='-180.0,-90.0,180.0,90.0',
+                  size_estimate=SPECIES_SIZE_ESTIMATES[PLANET])
+    return [planet] + [dict(name=i['name'], region=i['region'], bbox=i['bbox'],
+                            size_estimate=SPECIES_SIZE_ESTIMATES[i['region']])
+                       for i in MAP_REGIONS if i['region'] in SPECIES_SIZE_ESTIMATES]
+
+
+def get_species_files() -> List[dict]:
+    """The species packs in the species directory: the newest version of each region.
+
+    An older version left beside a newer one (a download cut short before it deleted the old) is ignored, so its
+    observations are never counted twice."""
+    newest = dict()
+    for path in sorted(get_species_directory().glob(f'*{SPECIES_DB_SUFFIX}')):
+        if path.is_file() and (parsed := parse_pack_name(path.name)):
+            region, version = parsed
+            if region not in newest or version > newest[region]['version']:
+                newest[region] = dict(name=path.name, region=region, version=version, size=path.stat().st_size)
+    return sorted(newest.values(), key=lambda i: i['region'])
+
+
+def delete_species_files(region: str) -> bool:
+    """Delete every version of a region's species pack.  Returns True if any were deleted."""
+    deleted = False
+    for path in get_species_directory().glob(f'*{SPECIES_DB_SUFFIX}'):
+        if (parsed := parse_pack_name(path.name)) and parsed[0] == region:
+            logger.warning(f'Deleting species pack: {path}')
+            path.unlink()
+            deleted = True
+    return deleted
+
+
+def _get_species_download(session: Session) -> Download | None:
+    """The single recurring species download, if it exists."""
+    return session.query(Download).filter_by(url=SPECIES_MANIFEST_URL, downloader='species_catalog').one_or_none()
+
+
+def get_species_subscriptions(session: Session) -> List[dict]:
+    """The subscribed species regions."""
+    download = _get_species_download(session)
+    return list((download.settings or {}).get('regions', [])) if download else []
+
+
+async def species_subscribe(session: Session, region: str):
+    """Subscribe to a region's species pack."""
+    if region not in SPECIES_SIZE_ESTIMATES:
+        raise ValueError(f'{region!r} has no species pack')
+
+    download = _get_species_download(session)
+    if not download:
+        download = download_manager.get_or_create_download(session, SPECIES_MANIFEST_URL, reset_attempts=True,
+                                                           override_skip=True)
+        download.downloader = 'species_catalog'
+        # Packs are built monthly from iNaturalist's export.
+        download.frequency = DownloadFrequency.days30
+        download.settings = {'regions': []}
+        download.location = '/map/manage'
+        download.attempts = 0
+        session.flush([download])
+
+    regions = list(download.settings.get('regions', []))
+    if any(i['region'] == region for i in regions):
+        return
+
+    download.settings = {**download.settings, 'regions': [*regions, {'region': region}]}
+    download.renew(reset_attempts=True)
+    session.commit()
+    save_downloads_config.activate_switch()
+
+
+async def species_unsubscribe(session: Session, region: str):
+    """Stop updating a region's species pack.  A downloaded pack is kept."""
+    download = _get_species_download(session)
+    if not download:
+        raise ValueError('No species subscriptions exist')
+
+    regions = [i for i in download.settings.get('regions', []) if i['region'] != region]
+    if regions:
+        download.settings = {**download.settings, 'regions': regions}
+    else:
+        session.delete(download)
+    session.commit()
+    save_downloads_config.activate_switch()
+
+
 async def fetch_manifest(url: str = None) -> dict:
-    """Fetch the map manifest JSON from the CDN and verify its GPG signature."""
+    """Fetch a manifest JSON (the map manifest by default) from the CDN and verify its GPG signature."""
     url = url or MANIFEST_URL
     sig_url = f'{url}.sig'
 

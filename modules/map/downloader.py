@@ -11,6 +11,7 @@ from xml.sax.saxutils import escape, quoteattr
 from sqlalchemy.orm import Session
 
 from modules.map import lib
+from modules.map.species import pack_name, parse_pack_name
 from wrolpi.common import logger, verify_gpg_signature
 from wrolpi.downloader import (
     Download,
@@ -26,6 +27,8 @@ __all__ = [
     'PreparedMapExtract', 'ExecutedMapExtract',
     'PreparedMapSearchIndex', 'ExecutedMapSearchIndex',
     'map_catalog_downloader', 'map_extract_downloader', 'map_search_index_downloader',
+    'SpeciesCatalogDownloader', 'SpeciesPackDownloader', 'PreparedSpeciesPack', 'ExecutedSpeciesPack',
+    'species_catalog_downloader', 'species_pack_downloader',
 ]
 
 logger = logger.getChild(__name__)
@@ -599,3 +602,167 @@ class MapSearchIndexDownloader(Downloader):
 
 
 map_search_index_downloader = MapSearchIndexDownloader()
+
+
+# ---------------------------------------------------------------------------
+# SpeciesCatalogDownloader
+# ---------------------------------------------------------------------------
+
+
+class SpeciesCatalogDownloader(MapCatalogDownloader):
+    """Fetches the signed species manifest and creates a `species_pack` Download for each subscribed region."""
+
+    name = 'species_catalog'
+    listable = False
+
+    def finalize_download(self, session: Session, download: Download,
+                          executed: ExecutedMapCatalog) -> DownloadResult:
+        if executed.error:
+            return DownloadResult(success=False, error=executed.error)
+
+        manifest = executed.manifest or {}
+        version = manifest.get('version', '')
+        manifest_regions = manifest.get('regions', {})
+        hashes = manifest.get('sha256', {})
+        if not manifest_regions or not version:
+            return DownloadResult(success=False, error='Species manifest does not contain regions and a version')
+        if not executed.subscribed_regions:
+            return DownloadResult(success=True)
+
+        created = 0
+        for subscription in executed.subscribed_regions:
+            region = subscription.get('region', '')
+            if not (url := manifest_regions.get(region)):
+                logger.warning(f'Subscribed species region {region!r} not found in manifest, skipping')
+                continue
+
+            # A new version replaces the Download of the old one.
+            for old in session.query(Download).filter(
+                    Download.downloader == 'species_pack',
+                    Download.settings['region'].as_string() == region,
+                    Download.url != url,
+            ):
+                logger.info(f'Deleting stale species download for {region}: {old.url}')
+                session.delete(old)
+            session.flush()
+
+            child = download_manager.get_or_create_download(session, url, reset_attempts=True, override_skip=True)
+            child.downloader = 'species_pack'
+            child.location = '/map/manage'
+            child.settings = {'region': region, 'version': version, 'sha256': hashes.get(url)}
+            child.renew(reset_attempts=True)
+            created += 1
+
+        if not created:
+            return DownloadResult(success=False, error='No subscribed species regions found in manifest')
+
+        logger.info(f'Created {created} species pack downloads')
+        return DownloadResult(success=True, location='/map/manage')
+
+
+species_catalog_downloader = SpeciesCatalogDownloader()
+
+
+# ---------------------------------------------------------------------------
+# SpeciesPackDownloader
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class PreparedSpeciesPack:
+    region: str
+    output_path: Optional[pathlib.Path] = None
+    sha256: Optional[str] = None  # From the signed manifest.
+    already_done: bool = False
+    error: Optional[str] = None
+
+
+@dataclass
+class ExecutedSpeciesPack:
+    region: str
+    skipped: bool = False
+    error: Optional[str] = None
+
+
+class SpeciesPackDownloader(Downloader):
+    """Downloads a region's species pack into the species directory, checked by aria2c against its signed hash.
+
+    The pack replaces the region's older packs only once it has been downloaded and checked."""
+
+    name = 'species_pack'
+    listable = False
+
+    def prepare_download(self, session: Session, download: Download) -> PreparedSpeciesPack:
+        settings = download.settings or {}
+        region = settings.get('region', '')
+        name = pack_name(region, settings.get('version', ''))
+        # The name must parse back to this region, so a region can never name a path outside the directory.
+        if parse_pack_name(name) is None or parse_pack_name(name)[0] != region:
+            return PreparedSpeciesPack(region=region, error='Invalid region or version in download settings')
+
+        output_path = lib.get_species_directory() / name
+        prepared = PreparedSpeciesPack(region=region, output_path=output_path, sha256=settings.get('sha256'))
+        if output_path.is_file():
+            logger.info(f'{name} already exists, skipping download')
+            # An earlier download may have stopped before it deleted the older versions.
+            remove_old_species_packs(output_path)
+            prepared.already_done = True
+        return prepared
+
+    async def execute_download(self, prepared: PreparedSpeciesPack, ctx: DownloadContext,
+                               download: Download = None) -> ExecutedSpeciesPack:
+        if prepared.error:
+            return ExecutedSpeciesPack(region=prepared.region, error=prepared.error)
+        if prepared.already_done:
+            return ExecutedSpeciesPack(region=prepared.region, skipped=True)
+
+        download = download if download is not None else Download(url=prepared.output_path.name)
+        url = download.url
+
+        # A species pack is never downloaded without a signed hash.
+        label = f'{prepared.region} species'
+        sha256, error = await get_signed_sha256(self, url, prepared.sha256, label)
+        if error:
+            return ExecutedSpeciesPack(region=prepared.region, error=error)
+        if not (name := meta4_file_name(url)):
+            return ExecutedSpeciesPack(region=prepared.region, error=f'No usable file name in {url}')
+
+        logger.warning(f'Downloading {label} from {url}')
+        partial_directory = lib.get_map_directory() / PARTIAL_DIRECTORY
+        partial_directory.mkdir(parents=True, exist_ok=True)
+        try:
+            downloaded_path = await self.download_file(
+                download, url, partial_directory,
+                check_for_meta4=False, concurrent=1, meta4_xml=make_meta4(url, name, sha256),
+                ctx=ctx,
+            )
+            # Only the file aria2c saved under the meta4's name was checked against the signed hash.
+            if downloaded_path != partial_directory / name:
+                raise RuntimeError(f'Downloaded {downloaded_path.name!r}, expected {name!r}')
+            downloaded_path.rename(prepared.output_path)
+        except Exception as e:
+            logger.error(f'Download failed for {label}: {e}')
+            remove_rejected_partial(e, partial_directory / name)
+            return ExecutedSpeciesPack(region=prepared.region, error=f'Download failed: {str(e)[:500]}')
+
+        remove_old_species_packs(prepared.output_path)
+        logger.warning(f'Downloaded {label} ({prepared.output_path.stat().st_size} bytes)')
+        return ExecutedSpeciesPack(region=prepared.region)
+
+    def finalize_download(self, session: Session, download: Download,
+                          executed: ExecutedSpeciesPack) -> DownloadResult:
+        if executed.error:
+            return DownloadResult(success=False, error=executed.error)
+        return DownloadResult(success=True, location='/map/manage')
+
+
+def remove_old_species_packs(current: pathlib.Path):
+    """Delete the other versions of `current`'s region."""
+    region, _ = parse_pack_name(current.name)
+    for path in current.parent.iterdir():
+        if path != current and (parsed := parse_pack_name(path.name)) and parsed[0] == region:
+            logger.warning(f'Deleting old species pack: {path}')
+            path.unlink()
+
+
+species_pack_downloader = SpeciesPackDownloader()

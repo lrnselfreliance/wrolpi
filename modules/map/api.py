@@ -5,7 +5,8 @@ from sanic import Request, response, Blueprint
 from sanic_ext import validate
 from sanic_ext.extensions.openapi import openapi
 
-from modules.map import climatology, export, export_job, lib, quads, schema, search, winds
+from modules.map import climatology, export, export_job, lib, quads, schema, search, species_search, winds
+from modules.map.species import GROUP_NAMES
 from modules.map.nuclear import TargetsChanged, get_map_nuclear_config
 from modules.map.pins import get_map_pins_config
 from modules.map.sheet import legend_as_sent
@@ -86,6 +87,123 @@ async def delete_subscription(request: Request, region: str):
         return response.json({'error': str(e)}, HTTPStatus.NOT_FOUND)
 
     return response.empty(HTTPStatus.NO_CONTENT)
+
+
+@map_bp.get('/species/subscribe')
+@openapi.description('Get the species pack catalog, subscriptions, and downloaded packs')
+def get_species_subscriptions(request: Request):
+    return json_response(dict(
+        catalog=lib.get_species_catalog(),
+        subscriptions=lib.get_species_subscriptions(request.ctx.session),
+        files=lib.get_species_files(),
+    ), HTTPStatus.OK)
+
+
+@map_bp.post('/species/subscribe')
+@openapi.description("Subscribe to a region's species pack")
+@validate(schema.SpeciesSubscribeRequest)
+@wrol_mode_check
+async def post_species_subscribe(request: Request, body: schema.SpeciesSubscribeRequest):
+    try:
+        with request.ctx.db.write() as session:
+            await lib.species_subscribe(session, body.region)
+    except ValueError as e:
+        return response.json({'error': str(e)}, HTTPStatus.BAD_REQUEST)
+
+    Events.send_created(f'Species subscription created for {body.region}')
+    return response.empty(HTTPStatus.CREATED)
+
+
+@map_bp.delete('/species/subscribe/<region:str>')
+@openapi.description("Unsubscribe from a region's species pack; a downloaded pack is kept")
+@wrol_mode_check
+async def delete_species_subscription(request: Request, region: str):
+    try:
+        with request.ctx.db.write() as session:
+            await lib.species_unsubscribe(session, region)
+    except ValueError as e:
+        return response.json({'error': str(e)}, HTTPStatus.NOT_FOUND)
+
+    return response.empty(HTTPStatus.NO_CONTENT)
+
+
+@map_bp.delete('/species/files/<region:str>')
+@openapi.description("Delete a region's downloaded species pack")
+@wrol_mode_check
+async def delete_species_files(request: Request, region: str):
+    if lib.delete_species_files(region):
+        return response.empty()
+    return response.json({'error': 'No species pack for that region'}, HTTPStatus.NOT_FOUND)
+
+
+@map_bp.get('/species')
+@openapi.description('Search the downloaded species by name (q), and/or what lives near a point (lat, lon, radius_km)')
+async def get_species_search(request: Request):
+    args = request.args
+    try:
+        lat = float(args['lat'][0]) if 'lat' in args else None
+        lon = float(args['lon'][0]) if 'lon' in args else None
+        radius_km = float(args.get('radius_km', species_search.DEFAULT_RADIUS_KM))
+        group = int(args['group'][0]) if 'group' in args else None
+        limit = int(args.get('limit', species_search.DEFAULT_LIMIT))
+    except (ValueError, TypeError):
+        return json_response({'error': 'Invalid query parameters'}, HTTPStatus.BAD_REQUEST)
+    if (lat is None) != (lon is None):
+        return json_response({'error': 'lat and lon must be given together'}, HTTPStatus.BAD_REQUEST)
+    if lat is not None and not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return json_response({'error': 'lat or lon is out of range'}, HTTPStatus.BAD_REQUEST)
+    if not 0 < radius_km <= species_search.MAX_RADIUS_KM:
+        return json_response({'error': f'radius_km must be from 0 to {species_search.MAX_RADIUS_KM}'},
+                             HTTPStatus.BAD_REQUEST)
+    if not 0 < limit <= 500:
+        return json_response({'error': 'limit must be from 1 to 500'}, HTTPStatus.BAD_REQUEST)
+
+    species = await asyncio.to_thread(species_search.search_species, args.get('q', '').strip() or None, lat, lon,
+                                      radius_km, group, limit)
+    return json_response(dict(
+        species=species,
+        packs=len(lib.get_species_files()),
+        groups=[dict(code=code, name=name) for code, name in sorted(GROUP_NAMES.items())],
+    ), HTTPStatus.OK)
+
+
+@map_bp.get('/species/here')
+@openapi.description('What was seen in the ~11 km square containing lat, lon: the species most seen there first')
+async def get_species_here(request: Request):
+    try:
+        lat, lon = float(request.args['lat'][0]), float(request.args['lon'][0])
+        limit = int(request.args.get('limit', species_search.DEFAULT_LIMIT))
+        taxon_id = int(request.args['taxon_id'][0]) if 'taxon_id' in request.args else None
+    except (KeyError, ValueError, TypeError):
+        return json_response({'error': 'lat and lon are required'}, HTTPStatus.BAD_REQUEST)
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180) or not 0 < limit <= 500:
+        return json_response({'error': 'Invalid query parameters'}, HTTPStatus.BAD_REQUEST)
+    here = await asyncio.to_thread(species_search.species_here, lat, lon, limit, taxon_id)
+    return json_response(here, HTTPStatus.OK)
+
+
+@map_bp.get('/species/<taxon_id:int>')
+@openapi.description("A species' details, and where to read about it in Wikipedia")
+async def get_species(request: Request, taxon_id: int):
+    species = await asyncio.to_thread(species_search.get_species, taxon_id)
+    if not species:
+        return json_response({'error': 'Unknown species'}, HTTPStatus.NOT_FOUND)
+    species['wikipedia'] = await species_search.find_wikipedia_article(
+        request.ctx.session, species['wiki_title'], species['name'])
+    return json_response(species, HTTPStatus.OK)
+
+
+@map_bp.get('/species/<taxon_id:int>/range')
+@openapi.description("A species' range: the cells (as differences) of grid=low (0.1°, every observation) or high "
+                     "(0.02°, precise ones)")
+async def get_species_range(request: Request, taxon_id: int):
+    grid = request.args.get('grid', 'low')
+    if grid not in ('low', 'high'):
+        return json_response({'error': 'grid must be low or high'}, HTTPStatus.BAD_REQUEST)
+    cells = await asyncio.to_thread(species_search.get_species_range, taxon_id, grid)
+    if cells is None:
+        return json_response({'error': 'Unknown species'}, HTTPStatus.NOT_FOUND)
+    return response.json(cells)
 
 
 @map_bp.get('/pins')

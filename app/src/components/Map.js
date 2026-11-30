@@ -22,6 +22,7 @@ import {Media, StatusContext} from "../contexts/contexts";
 import {MAP_VIEWER_URI} from "./Vars";
 import MapViewer from "./MapViewer";
 import {WeatherSection} from "./MapWeather";
+import {SpeciesSection} from "./MapSpecies";
 import {AddToPlaylistButton} from "./AddToPlaylist";
 import {solarCalculatorPath} from "./calculators/solar";
 import maplibregl from "maplibre-gl";
@@ -268,9 +269,9 @@ function MapCatalogRow({item, subscribedRegions, fetchData}) {
                     aria-label={`Preview ${name}`}
                     onClick={() => setPreviewOpen(true)}
                 />}
+                {/* A `color` would replace the danger role's red, so only Subscribe has one. */}
                 <Button
-                    role={isSubscribed ? 'danger' : undefined}
-                    color={isSubscribed ? undefined : 'violet'}
+                    {...(isSubscribed ? {role: 'danger'} : {color: 'violet'})}
                     size='xs'
                     onClick={handleButton}
                 >
@@ -504,6 +505,10 @@ function ManageMap() {
                    target='_blank'>maps.protomaps.com/builds</a>
             </p>
         </InfoMessage>
+
+        <Divider/>
+
+        <SpeciesSection/>
 
         <Divider/>
 

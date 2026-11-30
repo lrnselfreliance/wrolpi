@@ -1,0 +1,11 @@
+[Unit]
+Description=Monthly iNaturalist species pack build
+
+[Timer]
+# iNaturalist publishes the observations weekly; the packs are rebuilt once a month.
+OnCalendar=*-*-02 02:00:00
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

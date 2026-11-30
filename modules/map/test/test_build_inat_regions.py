@@ -1,5 +1,6 @@
 import csv
 import gzip
+import hashlib
 import io
 import json
 import sqlite3
@@ -361,6 +362,69 @@ def test_write_manifest(test_directory, west_pack):
     assert manifest['license'] == 'CC BY-NC 4.0'
     write_meta4.assert_called_once_with(str(db_path), url)
     sign_manifest.assert_called_once_with(str(manifest_path))
+
+
+def test_write_manifest_unsigned(test_directory, west_pack):
+    """Without signing, the manifest still has each pack's sha256, for `sign_build` to sign elsewhere."""
+    db_path, _ = west_pack
+    with mock.patch.object(build, 'write_meta4') as write_meta4, \
+            mock.patch.object(build, 'sign_manifest') as sign_manifest:
+        manifest_path = build.write_manifest(test_directory, '20261123', 'https://cdn.example/inat',
+                                             {'us-west': db_path}, sign=False)
+    url = 'https://cdn.example/inat/20261123/inat-us-west-20261123.species.db'
+    assert json.loads(manifest_path.read_text())['sha256'] == {url: hashlib.sha256(db_path.read_bytes()).hexdigest()}
+    write_meta4.assert_not_called()
+    sign_manifest.assert_not_called()
+
+
+def unsigned_build(output_dir, sha256='a' * 64):
+    """The output of an unsigned build: a manifest, without the packs (they stay on the build host)."""
+    url = 'https://cdn.example/inat/20261123/inat-us-west-20261123.species.db'
+    manifest = dict(version='20261123', regions={'us-west': url}, sizes={'us-west': 1234}, sha256={url: sha256})
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / 'manifest.json').write_text(json.dumps(manifest))
+    return url
+
+
+def test_sign_build(test_directory):
+    """Signs an unsigned build's hashes (a meta4 per pack) and its manifest, without the packs."""
+    output_dir = test_directory / 'out'
+    url = unsigned_build(output_dir)
+    old_signature = output_dir / 'manifest.json.sig'
+    old_signature.write_text('old')
+    with mock.patch.object(build, 'sign_hash', return_value='SIGNATURE') as sign_hash, \
+            mock.patch.object(build, 'sign_manifest', side_effect=lambda path: assert_not_exists(old_signature)) \
+            as sign_manifest:
+        build.sign_build(output_dir)
+
+    sign_hash.assert_called_once_with('a' * 64)
+    sign_manifest.assert_called_once_with(str(output_dir / 'manifest.json'))
+    meta4 = (output_dir / '20261123' / 'inat-us-west-20261123.species.db.meta4').read_text()
+    assert 'a' * 64 in meta4 and url in meta4 and '<size>1234</size>' in meta4 and 'SIGNATURE' in meta4
+
+
+def test_sign_build_needs_hashes(test_directory):
+    """A manifest from an older unsigned build (no hashes) is refused, not signed."""
+    output_dir = test_directory / 'out'
+    unsigned_build(output_dir, sha256=None)
+    with mock.patch.object(build, 'sign_hash') as sign_hash, \
+            mock.patch.object(build, 'sign_manifest') as sign_manifest, pytest.raises(ValueError):
+        build.sign_build(output_dir)
+    sign_hash.assert_not_called()
+    sign_manifest.assert_not_called()
+
+
+def test_main_sign(test_directory):
+    """--sign signs an unsigned build; it needs no work directory."""
+    with mock.patch('sys.argv', ['build_inat_regions.py', '--sign', str(test_directory)]), \
+            mock.patch.object(build, 'sign_build') as sign_build:
+        build.main()
+    sign_build.assert_called_once_with(test_directory)
+
+
+def test_main_needs_directories():
+    with mock.patch('sys.argv', ['build_inat_regions.py']), pytest.raises(SystemExit):
+        build.main()
 
 
 def test_main(test_directory, dwca_path, taxa_path, taxonomy_path):

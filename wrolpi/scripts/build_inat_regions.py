@@ -6,6 +6,7 @@ Usage:
     python wrolpi/scripts/build_inat_regions.py <work_dir> <output_dir> [--regions us-west,us-central]
                                                 [--dwca FILE] [--taxa FILE] [--taxonomy FILE] [--cdn-base URL]
                                                 [--version YYYYMMDD] [--reuse-split] [--no-sign]
+    python wrolpi/scripts/build_inat_regions.py --sign <output_dir>
 
 Run by the maintainers, monthly, on a machine with the Internet and ~200 GB free.  WROLPi devices never contact
 iNaturalist or Wikidata; they download these packs.
@@ -30,6 +31,8 @@ Steps:
      The planet (`inat-planet-<version>.species.db`) is built like a region, from each observation once; its work
      is split into PLANET_BUCKETS files by species, built one at a time, so it fits in memory.
   5. sha256 + signed meta4 of each pack, and the signed manifest.json.  Upload <output_dir> to the CDN base.
+     With --no-sign, the manifest has the hashes but nothing is signed: `--sign <output_dir>` signs them later, on the
+     machine with the key, from manifest.json alone (release/inat-build.sh and release/inat-publish.sh do this monthly).
 """
 import argparse
 import collections
@@ -57,7 +60,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from modules.map.catalog import MAP_REGIONS
 from modules.map.species import (GROUPS, HIGH_GRID, LOOKUP_GRID, LOW_GRID, PLANET, SCHEMA, SPECIES_DB_SUFFIX, cell_id,
                                  encode_cells, encode_months, month_bit, pack_name, parse_pack_name)
-from wrolpi.scripts.build_map_regions import format_size, sign_manifest, write_meta4
+from wrolpi.scripts.build_map_regions import format_size, generate_meta4, sha256_file, sign_hash, sign_manifest, \
+    write_meta4
 
 DWCA_URL = 'https://static.inaturalist.org/observations/gbif-observations-dwca.zip'
 TAXA_URL = 'https://inaturalist-open-data.s3.amazonaws.com/taxa.csv.gz'
@@ -446,13 +450,15 @@ def _add_work_file(db: sqlite3.Connection, path: Path, taxa: Taxa, wikidata: Dic
 
 
 def write_manifest(output_dir: Path, version: str, cdn_base: str, packs: Dict[str, Path], sign: bool = True) -> Path:
-    """manifest.json: each region's pack URL, size and sha256 (from its signed meta4), then its signature."""
+    """manifest.json: each region's pack URL, size and sha256 (from its signed meta4), then its signature.
+
+    Unsigned, the manifest still has each pack's sha256, so `sign_build` can sign it where the key is."""
     regions, sizes, hashes = dict(), dict(), dict()
     for region, path in sorted(packs.items()):
         url = f'{cdn_base}/{version}/{path.name}'
         regions[region] = url
         sizes[region] = path.stat().st_size
-        hashes[url] = write_meta4(str(path), url) if sign else None
+        hashes[url] = write_meta4(str(path), url) if sign else sha256_file(str(path))
     manifest = dict(version=version, license=LICENSE, attribution=ATTRIBUTION, regions=regions, sizes=sizes,
                     sha256=hashes)
     manifest_path = output_dir / 'manifest.json'
@@ -465,10 +471,33 @@ def write_manifest(output_dir: Path, version: str, cdn_base: str, packs: Dict[st
     return manifest_path
 
 
+def sign_build(output_dir: Path):
+    """Sign an unsigned build (see --no-sign): a signed meta4 for each pack's hash, and the manifest.
+
+    Needs only manifest.json; the packs can stay on the machine that built them, and are uploaded with these files."""
+    manifest_path = output_dir / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text())
+    version, hashes = manifest['version'], manifest.get('sha256') or dict()
+    missing = [region for region, url in manifest['regions'].items() if not hashes.get(url)]
+    if missing:
+        raise ValueError(f'No sha256 in {manifest_path} for: {", ".join(sorted(missing))}')
+    pack_dir = output_dir / version
+    pack_dir.mkdir(parents=True, exist_ok=True)
+    for region, url in sorted(manifest['regions'].items()):
+        name = url.rsplit('/', 1)[-1]
+        print(f'  Signing hash for {name}...')
+        meta4 = generate_meta4(name, url, hashes[url], manifest['sizes'][region], sign_hash(hashes[url]))
+        (pack_dir / f'{name}.meta4').write_text(meta4)
+    # gpg asks before replacing a signature, and no one is there to answer: it would wait forever.
+    manifest_path.with_name(f'{manifest_path.name}.sig').unlink(missing_ok=True)
+    sign_manifest(str(manifest_path))
+
+
 def main():
     parser = argparse.ArgumentParser(description='Build iNaturalist species packs for the map regions.')
-    parser.add_argument('work_dir', help='Downloads, work files and the Wikidata cache (kept between builds)')
-    parser.add_argument('output_dir', help='The packs and manifest.json, to upload to --cdn-base')
+    parser.add_argument('work_dir', nargs='?',
+                        help='Downloads, work files and the Wikidata cache (kept between builds)')
+    parser.add_argument('output_dir', nargs='?', help='The packs and manifest.json, to upload to --cdn-base')
     parser.add_argument('--regions', help=f'Comma separated map regions, and/or {PLANET!r} (default: all of them)')
     parser.add_argument('--dwca', help='Use this DwC-A zip instead of downloading it')
     parser.add_argument('--taxa', help='Use this taxa.csv.gz instead of downloading it')
@@ -478,8 +507,17 @@ def main():
                                           'date; to publish a rebuild of the same observations')
     parser.add_argument('--reuse-split', action='store_true',
                         help="Use the region work files of the last build instead of reading the observations")
-    parser.add_argument('--no-sign', action='store_true', help='Skip the meta4 files and signatures (testing)')
+    parser.add_argument('--no-sign', action='store_true',
+                        help='Write the hashes, but no meta4 files or signatures; sign later with --sign')
+    parser.add_argument('--sign', metavar='OUTPUT_DIR',
+                        help='Only sign the unsigned build in OUTPUT_DIR (its manifest.json); builds nothing')
     args = parser.parse_args()
+
+    if args.sign:
+        sign_build(Path(args.sign))
+        return
+    if not (args.work_dir and args.output_dir):
+        parser.error('work_dir and output_dir are required, unless --sign')
 
     work_dir, output_dir = Path(args.work_dir), Path(args.output_dir)
     work_dir.mkdir(parents=True, exist_ok=True)

@@ -9,6 +9,8 @@ import {SortableTable} from "./SortableTable";
 
 // How often (ms) the table is asked again while a subscribed region has no pack yet.
 export const REFRESH_MS = 10000;
+// The region name of the pack of every region (modules/map/species.py PLANET).
+const PLANET = 'planet';
 
 // A pack's version is the date of iNaturalist's export: 20261123 -> 2026-11-23.
 export const packDate = (version) => version && version.length === 8
@@ -99,7 +101,8 @@ export function SpeciesSection() {
     }, [waiting]);
 
     const headers = [
-        {key: 'name', text: 'Region', sortBy: i => i.name.toLowerCase()},
+        // The planet is every region in one download; it sorts ahead of the regions.
+        {key: 'name', text: 'Region', sortBy: i => i.region === PLANET ? '' : i.name.toLowerCase()},
         {key: 'size', text: 'Size', sortBy: i => i.size_estimate || 0},
         {key: 'version', text: 'Downloaded', sortBy: null},
         {key: 'actions', text: '', sortBy: null},

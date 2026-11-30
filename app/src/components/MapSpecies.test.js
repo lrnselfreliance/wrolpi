@@ -133,3 +133,17 @@ test('a refused delete still refreshes the table', async () => {
     await waitFor(() => expect(api.deleteSpeciesFiles).toHaveBeenCalled());
     await waitFor(() => expect(api.fetchSpeciesSubscriptions).toHaveBeenCalledTimes(2));
 });
+
+test('the planet is listed first, before the regions by name', async () => {
+    api.fetchSpeciesSubscriptions.mockResolvedValue({
+        catalog: [...CATALOG, {name: 'Planet (every region)', region: 'planet', bbox: '-180.0,-90.0,180.0,90.0',
+            size_estimate: 993000000}],
+        subscriptions: [],
+        files: [],
+    });
+    render(<SpeciesSection/>);
+
+    await screen.findByText('Planet (every region)');
+    const names = screen.getAllByRole('row').slice(1).map(row => within(row).getAllByRole('cell')[0].textContent);
+    expect(names).toEqual(['Planet (every region)', 'Alaska', 'United States (West)']);
+});

@@ -343,6 +343,24 @@ class TestPlan:
         with pytest.raises(VPNConfigError, match='not a VPN file'):
             tunnel.make_plan(tunnel.load_settings(media), media / 'config', tunnel.RUN_DIR)
 
+    def test_config_symlink_must_stay_in_vpn_directory(self, media):
+        (media / 'outside.conf').write_text(WIREGUARD)
+        (media / 'config/vpn/wireguard.conf').symlink_to(media / 'outside.conf')
+        write_settings(media, enabled=True, config_file='vpn/wireguard.conf')
+        with pytest.raises(VPNConfigError, match='not a VPN file'):
+            tunnel.make_plan(tunnel.load_settings(media), media / 'config', tunnel.RUN_DIR)
+
+    def test_vpn_directory_may_be_a_symlink(self, media, tmp_path):
+        """The config directory may be reached through a mount point or a symlink; only escaping `vpn/` is refused."""
+        real = tmp_path / 'real-config'
+        real.mkdir()
+        (media / 'config').rename(real / 'config')
+        (media / 'config').symlink_to(real / 'config')
+        (media / 'config/vpn/wireguard.conf').write_text(WIREGUARD)
+        write_endpoints(tunnel.RUN_DIR, WIREGUARD, {'vpn.example.com': ['203.0.113.5']})
+        write_settings(media, enabled=True, config_file='vpn/wireguard.conf')
+        assert tunnel.make_plan(tunnel.load_settings(media), media / 'config', tunnel.RUN_DIR).kind == 'wireguard'
+
     @pytest.mark.parametrize('auth_file', ['/etc/shadow', '../secret.txt', 'vpn/wireguard.conf'])
     def test_openvpn_login_must_be_the_one_wrolpi_writes(self, media, auth_file):
         text = 'remote 198.51.100.7 1194\nauth-user-pass\n'

@@ -826,10 +826,15 @@ class Plan:
 
 
 def vpn_file(config_directory: pathlib.Path, name: str, allowed) -> pathlib.Path:
-    """The path of a VPN file named in controller.yaml, which must be one of the `allowed` files WROLPi writes."""
+    """The path of a VPN file named in controller.yaml, which must be one of the `allowed` files WROLPi writes.
+
+    A symlink may not lead it out of the `vpn` directory."""
     if name not in allowed:
         raise VPNConfigError(f'{name} is not a VPN file WROLPi writes')
-    return config_directory / name
+    path = config_directory / name
+    if not path.resolve().is_relative_to((config_directory / 'vpn').resolve()):
+        raise VPNConfigError(f'{name} is not a VPN file WROLPi writes; it links outside the vpn directory')
+    return path
 
 
 def make_plan(settings: dict, config_directory: pathlib.Path, run_dir: pathlib.Path) -> Plan | None:

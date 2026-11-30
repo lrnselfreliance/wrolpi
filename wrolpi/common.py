@@ -408,24 +408,6 @@ class ModelHelper:
             raise RuntimeError(f'{self} is not in a session!')
 
 
-def find_file(directory: pathlib.Path, name: str, depth=1) -> Optional[pathlib.Path]:
-    """Recursively searches a directory for a
-    file with the provided name."""
-    if depth == 0:
-        return
-
-    try:
-        entries = sorted(directory.iterdir())
-    except PermissionError:
-        return
-
-    for path in entries:
-        if path.is_file() and path.name == name:
-            return path
-        if path.is_dir() and (result := find_file(path, name, depth - 1)):
-            return result
-
-
 TEST_MEDIA_DIRECTORY = None
 
 
@@ -1814,27 +1796,8 @@ class WROLPiConfig(ConfigFile):
         zims_destination='zims',
     )
     validator = WROLPiConfigValidator
-
-    def get_file(self) -> Path:
-        """WROLPiConfig must be discovered so that other config files can be found."""
-        if not self.file_name:
-            raise NotImplementedError(f'You must define a file name for this {self.__class__.__name__} config.')
-
-        if PYTEST:
-            return get_media_directory() / f'config/{self.file_name}'
-
-        # Use the usual "/media/wrolpi/config/wrolpi.yaml" if it exists.
-        default_config_path = CONFIG_DIR / self.file_name
-        if default_config_path.is_file():
-            return default_config_path
-
-        # Search the media directory for the special "wrolpi.yaml" file.  Assume the first one found is the config.
-        # Use a depth of 3; multiple drives may exist and the config directory may be down in a second drive.
-        if config_path := find_file(get_media_directory(), self.file_name, 3):
-            return config_path
-
-        # Not testing, and can't find file deep in media directory.  Use the default.
-        return default_config_path
+    # Always config/wrolpi.yaml (ConfigFile.get_file), never searched for: a wrolpi.yaml anywhere else in the library
+    # came from a download, a torrent, or a repo, and is not trusted.
 
     def import_config(self, file: pathlib.Path = None, send_events=False):
         super().import_config(file, send_events)

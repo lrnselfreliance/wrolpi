@@ -482,6 +482,18 @@ def test_main(test_directory, dwca_path, taxa_path, taxonomy_path):
         assert db.execute('SELECT COUNT(*) FROM species').fetchone() == (4,)
 
 
+@pytest.mark.parametrize('newer_than,built', [('20261122', True), ('20261123', False), ('20261129', False)])
+def test_main_newer_than(test_directory, dwca_path, taxa_path, taxonomy_path, newer_than, built):
+    """--newer-than: observations no newer than those published build nothing, so nothing older is published."""
+    output_dir = test_directory / 'out'
+    argv = ['build_inat_regions.py', str(test_directory / 'work'), str(output_dir), '--dwca', str(dwca_path), '--taxa',
+            str(taxa_path), '--taxonomy', str(taxonomy_path), '--regions', 'us-west', '--no-sign',
+            '--newer-than', newer_than]
+    with mock.patch('sys.argv', argv), mock.patch.object(build, 'query_wikidata', return_value=[]):
+        build.main()
+    assert (output_dir / 'manifest.json').is_file() == built
+
+
 @pytest.mark.parametrize('extra', [['--version', '2026-11-28'], ['--reuse-split']])
 def test_main_invalid(test_directory, dwca_path, taxa_path, taxonomy_path, extra):
     """A version must be YYYYMMDD; --reuse-split needs the work files of a last build."""

@@ -533,6 +533,9 @@ def main():
                         help="Use the region work files of the last build instead of reading the observations")
     parser.add_argument('--no-sign', action='store_true',
                         help='Write the hashes, but no meta4 files or signatures; sign later with --sign')
+    parser.add_argument('--newer-than', metavar='YYYYMMDD',
+                        help='Build nothing (and write no manifest) unless the version is newer than this one, '
+                             'e.g. the published version')
     parser.add_argument('--sign', metavar='OUTPUT_DIR',
                         help='Only sign the unsigned build in OUTPUT_DIR (its manifest.json); builds nothing')
     args = parser.parse_args()
@@ -568,6 +571,9 @@ def main():
     if not re.fullmatch(r'\d{8}', version):
         parser.error(f'The version must be YYYYMMDD, not {version!r}')
     print(f'Version {version}')
+    if args.newer_than and version <= args.newer_than:
+        print(f'Version {version} is not newer than {args.newer_than}; nothing to build')
+        return
     pack_dir = output_dir / version
     pack_dir.mkdir(parents=True, exist_ok=True)
 

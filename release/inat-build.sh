@@ -14,6 +14,8 @@
 # Optional env vars:
 #   INAT_DIR      where the work and output live (default ~/inat-build)
 #   INAT_NOTIFY   a command given one message when the build finishes or fails (e.g. a Pushover script)
+#   INAT_MANIFEST the published manifest; nothing is built unless the observations are newer than its version
+#                 (default the Spaces origin's, which the CDN does not cache)
 
 set -euo pipefail
 
@@ -21,6 +23,7 @@ SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
 REPO_DIR=$(dirname "${SCRIPT_DIR}")
 INAT_DIR=${INAT_DIR:-${HOME}/inat-build}
 INAT_NOTIFY=${INAT_NOTIFY:-}
+INAT_MANIFEST=${INAT_MANIFEST:-https://wrolpi.nyc3.digitaloceanspaces.com/maps/inat/manifest.json}
 
 notify() {
   echo "$1"
@@ -35,9 +38,17 @@ mkdir -p "${INAT_DIR}/work"
 rm -rf "${INAT_DIR}/out"
 mkdir -p "${INAT_DIR}/out"
 
+published=$(curl -fsS "${INAT_MANIFEST}" | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')
+echo "Published version: ${published}"
+
 cd "${REPO_DIR}"
 docker compose run --rm --no-deps -T -v "${INAT_DIR}:/inat" --entrypoint nice api \
-  -n 10 python3 wrolpi/scripts/build_inat_regions.py /inat/work /inat/out --no-sign "$@"
+  -n 10 python3 wrolpi/scripts/build_inat_regions.py /inat/work /inat/out --no-sign --newer-than "${published}" "$@"
+
+if [ ! -f "${INAT_DIR}/out/manifest.json" ]; then
+  notify "No species packs were built: iNaturalist has published no observations newer than ${published}"
+  exit 0
+fi
 
 version=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "${INAT_DIR}/out/manifest.json")
 echo "${version}" > "${INAT_DIR}/out/READY"

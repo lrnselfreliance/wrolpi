@@ -62,16 +62,17 @@ def run_job(job: dict) -> dict:
     result = dict()
     if op == 'estimate':
         query = Query().set_query(job['search_str'])
-        result['estimate'] = Searcher(archive).search(query).getEstimatedMatches()
+        result['estimate'] = Searcher(archive).search(query).get_estimated_matches()
     elif op == 'search':
         search_str, offset, limit = job['search_str'], job['offset'], job['limit']
         query = Query().set_query(search_str)
         # Suggestions search the titles.
-        suggested = list(SuggestionSearcher(archive).suggest(search_str).getResults(offset, limit))
+        suggested = list(SuggestionSearcher(archive).suggest(search_str).get_results(offset, limit))
         search = Searcher(archive).search(query)
-        found = list(search.getResults(offset, limit))
+        # Search results are SearchResult objects; suggestions are paths.
+        found = [i.path for i in search.get_results(offset, limit)]
         paths = unique_paths(*suggested, *found)[:limit]
-        result['estimate'] = search.getEstimatedMatches()
+        result['estimate'] = search.get_estimated_matches()
         result['entries'] = [entry_dict(archive, i) for i in paths]
     elif op == 'entries':
         result['entries'] = [entry_dict(archive, i) for i in job['paths']]

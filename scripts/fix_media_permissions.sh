@@ -15,6 +15,10 @@ MEDIA_DIRECTORY="/media/wrolpi"
 # fixed.
 fix_modes() {
   local media=$1
+  # find prints paths as given, so "/media/wrolpi/" would never match the "/media/wrolpi//config" prune.
+  while [ "${media}" != "/" ] && [ "${media%/}" != "${media}" ]; do
+    media=${media%/}
+  done
   local skip=( \( -path "${media}/config" -o -path "${media}/lost+found" \) -prune -o )
   dirs_fixed=$(find "${media}" "${skip[@]}" -type d ! -perm -755 -print 2>/dev/null | wc -l | tr -d ' ')
   if [ "${dirs_fixed}" -gt 0 ]; then

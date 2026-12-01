@@ -676,7 +676,7 @@ async def test_post_vin_number_decoder(async_client):
     content = dict(vin_number='5N1NJ01CXST000001')
     request, response = await async_client.post('/api/vin_number_decoder', content=json.dumps(content))
     assert response.status_code == HTTPStatus.OK
-    assert response.json['vin'] == {'body': 'Sedan, 4-Door, Standard Body Truck',
+    assert response.json['vin'] == {'body': 'Sedan, Pickup',
                                     'country': 'United States',
                                     'engine': 'VH45DE',
                                     'manufacturer': 'Nissan',

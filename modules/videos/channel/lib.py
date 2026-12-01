@@ -36,6 +36,9 @@ async def get_minimal_channels(session: Session) -> List[dict]:
     with session_curs(session) as curs:
         # Get all channels, even if they don't have videos.  Also get the minimum frequency download because this is the
         # one that will consume the most resources.
+        # A channel row stores its info_json (up to megabytes) before collection_id, so scanning channel to join on
+        # collection_id reads all of it.  CROSS JOIN makes SQLite scan collection and find each channel through
+        # channel_collection_summary_idx, which covers the channel columns read here.
         stmt = '''
                SELECT c.id,
                       col.name AS "name",
@@ -45,8 +48,8 @@ async def get_minimal_channels(session: Session) -> List[dict]:
                       c.video_count,
                       c.total_size,
                       c.minimum_frequency
-               FROM channel AS c
-                        INNER JOIN collection col ON col.id = c.collection_id
+               FROM collection AS col
+                        CROSS JOIN channel AS c ON c.collection_id = col.id
                         LEFT JOIN tag t ON t.id = col.tag_id
                '''
         curs.execute(stmt)

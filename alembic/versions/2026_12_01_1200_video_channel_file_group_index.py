@@ -1,8 +1,8 @@
-"""Cover a Channel's Videos with an index of (channel_id, file_group_id).
+"""Cover a Channel's statistics with indexes: video (channel_id, file_group_id) and file_group (id, size, length).
 
-A Channel's statistics find its Videos' FileGroups.  video rows carry their ffprobe_json, so reading
-`file_group_id` from each row of a Channel with thousands of Videos took seconds from a cold disk cache.
-This index replaces video_channel_id_idx, whose lookups it also serves.
+A Channel's statistics find its Videos' FileGroups and sum their sizes and lengths.  Reading those video and
+file_group rows is a scattered page per Video; a Channel with thousands of Videos took seconds from a cold disk
+cache.  The video index replaces video_channel_id_idx, whose lookups it also serves.
 
 Revision ID: 2026_12_01_1200
 Revises: 2026_10_30_1200
@@ -19,8 +19,10 @@ depends_on = None
 def upgrade():
     op.execute('CREATE INDEX IF NOT EXISTS video_channel_file_group_idx ON video (channel_id, file_group_id)')
     op.execute('DROP INDEX IF EXISTS video_channel_id_idx')
+    op.execute('CREATE INDEX IF NOT EXISTS file_group_size_length_idx ON file_group (id, size, length)')
 
 
 def downgrade():
     op.execute('CREATE INDEX IF NOT EXISTS video_channel_id_idx ON video (channel_id)')
     op.execute('DROP INDEX IF EXISTS video_channel_file_group_idx')
+    op.execute('DROP INDEX IF EXISTS file_group_size_length_idx')

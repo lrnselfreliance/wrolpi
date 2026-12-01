@@ -146,12 +146,11 @@ async def test_channel_statistics_with_tagged_videos(async_client, test_session,
 
 
 @pytest.mark.asyncio
-async def test_channel_statistics_read_no_video_rows(async_client, test_session, channel_factory, video_factory,
+async def test_channel_statistics_read_no_rows(async_client, test_session, channel_factory, video_factory,
                                                      tag_factory):
-    """A Channel's statistics find its Videos in an index, never by reading video rows.
+    """A Channel's statistics are read from indexes, never from video or file_group rows.
 
-    Each video row carries its ffprobe_json, so reading a large Channel's rows from a cold disk cache took
-    seconds."""
+    Reading a large Channel's rows from a cold disk cache is a scattered page per Video, which took seconds."""
     channel = channel_factory()
     video = video_factory(channel_id=channel.id)
     video_factory(channel_id=channel.id)
@@ -176,6 +175,10 @@ async def test_channel_statistics_read_no_video_rows(async_client, test_session,
     assert video_steps, plan
     for step in video_steps:
         assert 'COVERING INDEX video_channel_file_group_idx' in step, plan
+    file_group_steps = [i for i in plan if re.match(r'(SEARCH|SCAN) fg\b', i)]
+    assert file_group_steps, plan
+    for step in file_group_steps:
+        assert 'COVERING INDEX file_group_size_length_idx' in step, plan
 
 
 def test_channel_directory_video_counts(test_session, channel_factory, video_factory):

@@ -16,14 +16,14 @@ psutil>=7.2.2
 pySMART>=1.4.3
 
 # Config file handling
-pyyaml>=6.0.3
+pyyaml>=6.0.4
 
 # Docker management (optional, for Docker mode)
 docker>=7.2.0
-aiohttp==3.14.4
+aiohttp==3.14.5
 
 # Testing
 pytest>=9.2.0
-pytest-asyncio>=1.4.1
+pytest-asyncio>=1.5.0
 pytest-xdist>=3.8.0
 httpx>=0.28.1

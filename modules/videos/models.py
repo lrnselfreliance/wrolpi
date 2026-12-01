@@ -190,13 +190,16 @@ class Video(ModelHelper, Base):
 
         with session_curs(session) as curs:
             if self.file_group.published_datetime:
-                # Get videos next to this Video's upload date.
+                # Get videos next to this Video's upload date.  Every Video in the Channel is numbered, so read
+                # the published dates from indexes: reading each video and file_group row is a scattered page.
                 stmt = '''
                        WITH numbered_videos AS (SELECT fg.id                                               AS fg_id,
                                                        v.id                                                AS v_id,
                                                        ROW_NUMBER() OVER (ORDER BY published_datetime ASC) AS row_number
-                                                FROM file_group fg
-                                                         LEFT OUTER JOIN video v on fg.id = v.file_group_id
+                                                FROM video v
+                                                         CROSS JOIN file_group fg
+                                                    INDEXED BY file_group_published_size_length_idx
+                                                         ON fg.id = v.file_group_id
                                                 WHERE v.channel_id = :channel_id
                                                   AND fg.published_datetime IS NOT NULL)
                        SELECT v_id
@@ -204,7 +207,8 @@ class Video(ModelHelper, Base):
                        WHERE row_number IN (SELECT row_number + i
                                             FROM numbered_videos
                                                      CROSS JOIN (SELECT -1 AS i UNION ALL SELECT 0 UNION ALL SELECT 1) n
-                                            WHERE fg_id = :fg_id) \
+                                            WHERE fg_id = :fg_id)
+                       ORDER BY row_number \
                        '''
             else:
                 # No videos near this Video with upload dates, recommend the files next to this Video.

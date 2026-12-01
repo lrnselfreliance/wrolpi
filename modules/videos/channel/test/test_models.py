@@ -1,4 +1,5 @@
 import json
+import re
 from http import HTTPStatus
 
 import pytest
@@ -142,6 +143,42 @@ async def test_channel_statistics_with_tagged_videos(async_client, test_session,
     assert statistics['video_count'] == 3
     assert statistics['size'] == expected_size
     assert statistics['video_tags'] == 2
+
+
+@pytest.mark.asyncio
+async def test_channel_statistics_read_no_rows(async_client, test_session, channel_factory, video_factory,
+                                                     tag_factory):
+    """A Channel's statistics are read from indexes, never from video or file_group rows.
+
+    Reading a large Channel's rows from a cold disk cache is a scattered page per Video, which took seconds."""
+    channel = channel_factory()
+    video = video_factory(channel_id=channel.id)
+    video_factory(channel_id=channel.id)
+    video.add_tag(test_session, (await tag_factory()).name)
+    test_session.commit()
+
+    # get_statistics uses a raw cursor, so trace the sqlite3 connection itself; the traced SQL has its
+    # parameters filled in.
+    statements = []
+    connection = test_session.connection().connection.dbapi_connection
+    connection.set_trace_callback(lambda sql: statements.append(sql) if 'video_tags' in sql else None)
+    try:
+        statistics = channel.get_statistics()
+    finally:
+        connection.set_trace_callback(None)
+    assert statistics['video_count'] == 2
+    assert statistics['video_tags'] == 1
+
+    assert len(statements) == 1
+    plan = [i[3] for i in connection.execute(f'EXPLAIN QUERY PLAN {statements[0]}')]
+    video_steps = [i for i in plan if re.match(r'(SEARCH|SCAN) (video|v)\b', i)]
+    assert video_steps, plan
+    for step in video_steps:
+        assert 'COVERING INDEX video_channel_file_group_idx' in step, plan
+    file_group_steps = [i for i in plan if re.match(r'(SEARCH|SCAN) fg\b', i)]
+    assert file_group_steps, plan
+    for step in file_group_steps:
+        assert 'COVERING INDEX file_group_published_size_length_idx' in step, plan
 
 
 def test_channel_directory_video_counts(test_session, channel_factory, video_factory):

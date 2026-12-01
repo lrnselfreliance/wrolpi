@@ -84,6 +84,10 @@ class FileGroup(ModelHelper, Base):
         Index('file_group_published_datetime_idx', 'published_datetime'),
         Index('file_group_published_modified_datetime_idx', 'published_modified_datetime'),
         Index('file_group_size_ix', 'size'),
+        # Covers reading the published date, size, and length of FileGroups looked up by id (a Channel's statistics,
+        # a Video's neighbors): reading those rows themselves is a scattered page per FileGroup.  SQLite prefers the
+        # rowid, so a query must name this index with INDEXED BY.
+        Index('file_group_published_size_length_idx', 'id', 'published_datetime', 'size', 'length'),
         Index('file_group_url_idx', 'url'),
         Index('file_group_viewed_idx', 'viewed'),
         # Identity of a FileGroup.  Duplicates are collapsed by

@@ -3,9 +3,12 @@ import sqlite3
 
 import mock
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 
 from wrolpi import db_bootstrap
 from wrolpi.db import get_db_file
+from wrolpi.vars import PROJECT_DIR
 
 
 @pytest.fixture(autouse=True)
@@ -375,6 +378,18 @@ def test_strip_tag_names_migration_merges_tags(test_directory):
     channels_config = yaml.safe_load((config_directory / 'channels.yaml').read_text())
     assert channels_config['channels'][0]['tag_name'] == 'one'
     assert (config_directory / 'domains.yaml').read_text() == domains
+
+
+def test_migrations_have_one_head():
+    """The migrations form a single line, so startup's `upgrade head` can run.
+
+    Two branches that each add a migration after the same revision pass their tests alone, and leave two
+    heads once both merge; a WROLPi then refuses to start.  The newer migration's `down_revision` must name
+    the other head."""
+    config = Config(str(PROJECT_DIR / 'alembic.ini'))
+    config.set_main_option('script_location', str(PROJECT_DIR / 'alembic'))
+    heads = ScriptDirectory.from_config(config).get_heads()
+    assert len(heads) == 1, f'Alembic migrations have {len(heads)} heads: {sorted(heads)}'
 
 
 def test_migrations_match_models(test_directory):

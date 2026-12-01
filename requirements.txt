@@ -12,7 +12,7 @@ cryptography==50.0.2
 ebooklib==0.21
 feedparser==6.0.14
 jc==1.26.2
-libzim==3.13.1
+libzim==4.1.0
 mock==5.2.0
 # MapLibre Native, for the map tile service (tiles/).  Linux only: no wheels for macOS.
 mapli==0.5.0 ; sys_platform == "linux"

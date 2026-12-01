@@ -2,11 +2,11 @@ import React from 'react';
 import {act, renderHook} from '@testing-library/react';
 import {render, screen} from '../test-utils';
 import {
-    useBrowseFiles, usePages, useDriveTemperature, useDriveHealth, useSearchArchives, useSearchChannels,
+    useBrowseFiles, useChannel, useDomain, usePages, useDriveTemperature, useDriveHealth, useSearchArchives, useSearchChannels,
     useSearchDocs, useSearchFiles, useSearchRecentFiles, useSearchVideos, useSettings, useStatistics, useStatus, useVideoExtras,
 } from './customHooks';
 import {
-    ApiDownError, fetchDomains, filesSearch, getFiles, getSettings, getStatistics, getStatus, getVideoComments,
+    ApiDownError, fetchDomains, filesSearch, getChannel, getDomain, getFiles, getSettings, getStatistics, getStatus, getVideoComments,
     getVideoDescription, searchArchives, searchChannels, searchDocs, searchVideos,
 } from '../api';
 import {getControllerStats} from '../api/controller';
@@ -53,6 +53,8 @@ jest.mock('../api', () => ({
     filesSearch: jest.fn(),
     getFiles: jest.fn(),
     fetchDomains: jest.fn(),
+    getChannel: jest.fn(),
+    getDomain: jest.fn(),
     searchArchives: jest.fn(),
     searchDocs: jest.fn(),
     searchVideos: jest.fn(),
@@ -840,5 +842,50 @@ describe('useSearchFiles', () => {
             jest.advanceTimersByTime(1000);
         });
         expect(filesSearch).not.toHaveBeenCalled();
+    });
+});
+
+// Share uses the directory the server has, never one picked in the edit form but not yet saved (the files are not
+// there until Save).
+describe('saved directory', () => {
+    beforeEach(() => jest.clearAllMocks());
+
+    it('useChannel: an edited directory is not the saved one until it is fetched again', async () => {
+        getChannel.mockResolvedValue({id: 1, name: 'Learn the Sky', directory: 'videos/Astronomy/Learn the Sky'});
+        const {result} = renderHook(() => useChannel(1));
+        await act(async () => {
+        });
+        expect(result.current.savedDirectory).toBe('videos/Astronomy/Learn the Sky');
+
+        act(() => result.current.form.setValue('directory', 'videos/Somewhere Else'));
+        expect(result.current.channel.directory).toBe('videos/Somewhere Else');
+        expect(result.current.savedDirectory).toBe('videos/Astronomy/Learn the Sky');
+
+        // Saved: the next fetch has it.
+        getChannel.mockResolvedValue({id: 1, name: 'Learn the Sky', directory: 'videos/Somewhere Else'});
+        await act(async () => {
+            await result.current.fetchChannel();
+        });
+        expect(result.current.savedDirectory).toBe('videos/Somewhere Else');
+    });
+
+    it('useDomain: an edited directory is not the saved one until it is fetched again', async () => {
+        getDomain.mockResolvedValue({id: 2, domain: 'example.com', directory: 'archive/example.com'});
+        const {result} = renderHook(() => useDomain(2));
+        await act(async () => {
+        });
+        expect(result.current.savedDirectory).toBe('archive/example.com');
+
+        act(() => result.current.form.setValue('directory', 'archive/other.com'));
+        expect(result.current.domain.directory).toBe('archive/other.com');
+        expect(result.current.savedDirectory).toBe('archive/example.com');
+    });
+
+    it('useDomain: no saved directory', async () => {
+        getDomain.mockResolvedValue({id: 3, domain: 'yahoo.com', directory: null});
+        const {result} = renderHook(() => useDomain(3));
+        await act(async () => {
+        });
+        expect(result.current.savedDirectory).toBeFalsy();
     });
 });

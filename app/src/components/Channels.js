@@ -3,6 +3,7 @@ import {useHotkeys} from "react-hotkeys-hook";
 import {createChannel, deleteChannel, refreshChannel, tagChannel, tagChannelInfo} from "../api";
 import {CollectionTagModal} from "./collections/CollectionTagModal";
 import {CollectionReorganizeModal} from "./collections/CollectionReorganizeModal";
+import {ShareCollectionButton} from "./collections/ShareCollectionButton";
 import {
     APIButton,
     BackButton,
@@ -89,7 +90,7 @@ export function ChannelEditPage() {
     const [downloadModalOpen, setDownloadModalOpen] = useState(false);
     const [reorganizeModalOpen, setReorganizeModalOpen] = useState(false);
 
-    const {channel, form, fetchChannel} = useChannel(channelId);
+    const {channel, savedDirectory, form, fetchChannel} = useChannel(channelId);
 
     useTitle(_.isEmpty(channel) ? null : `${channel.name} Channel`);
 
@@ -203,6 +204,7 @@ export function ChannelEditPage() {
         {refreshButton}
         {tagButton}
         {reorganizeButton}
+        <ShareCollectionButton directory={savedDirectory}/>
     </>;
 
     const downloadMissingDataInfo = 'Automatically download missing comments, etc, in the background.';

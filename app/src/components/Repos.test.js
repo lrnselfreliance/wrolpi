@@ -44,6 +44,11 @@ jest.mock('./MarkdownPreview', () => ({
     MarkdownPreview: ({url}) => <div data-testid='markdown-preview'>{url}</div>,
 }));
 
+// Which directory is shared is this spec's concern; the modal has its own.
+jest.mock('./ShareTorrentModal', () => ({
+    ShareTorrentModal: ({open, path}) => open ? <div data-testid='share-torrent-modal'>{path}</div> : null,
+}));
+
 const repoFixture = (overrides = {}) => ({
     id: 1, collection_id: 10, name: 'kiwix-tools', tag_name: null, description: null,
     url: 'https://github.com/kiwix/kiwix-tools', mode: 'full', branch: null, default_branch: 'main',
@@ -303,6 +308,13 @@ describe('RepoEditPage', () => {
         fireEvent.click(screen.getByText('Save'));
         await flush();
         expect(updateRepo).toHaveBeenCalledWith('1', expect.objectContaining({frequency: 0}));
+    });
+
+    it('shares the repo directory as a torrent', async () => {
+        renderEditPage(repoFixture());
+        await flush();
+        fireEvent.click(screen.getByRole('button', {name: /share/i}));
+        expect(screen.getByTestId('share-torrent-modal')).toHaveTextContent('repos/kiwix-tools');
     });
 
     it('deletes the repo, and its files only when asked', async () => {

@@ -443,6 +443,8 @@ export const useDomain = (domainId) => {
         description: '',
         tag_name: null,
     };
+    // The directory the server has; the form's may be a pick not yet saved.
+    const [savedDirectory, setSavedDirectory] = React.useState(null);
 
     const fetchDomain = async () => {
         if (!domainId) {
@@ -450,6 +452,7 @@ export const useDomain = (domainId) => {
             return;
         }
         const d = await getDomain(domainId);
+        setSavedDirectory(d.directory || null);
         // Prevent controlled to uncontrolled
         d.directory = d.directory || '';
         d.description = d.description || '';
@@ -480,7 +483,7 @@ export const useDomain = (domainId) => {
 
     const domain = form.formData;
 
-    return {domain, form, fetchDomain: form.fetcher};
+    return {domain, savedDirectory, form, fetchDomain: form.fetcher};
 }
 
 export const useArchive = (fileGroupId) => {
@@ -865,6 +868,8 @@ export const useChannel = (channel_id) => {
         tag_name: null,
         download_missing_data: null,
     };
+    // The directory the server has; the form's may be a pick not yet saved (its files are not there until Save).
+    const [savedDirectory, setSavedDirectory] = React.useState(null);
 
     const fetchChannel = async () => {
         if (!channel_id) {
@@ -877,6 +882,7 @@ export const useChannel = (channel_id) => {
         c['download_frequency'] = c['download_frequency'] || '';
         c['match_regex'] = c['match_regex'] || '';
         c['download_missing_data'] = c['download_missing_data'] ?? true;
+        setSavedDirectory(c.directory || null);
         return c;
     }
 
@@ -911,6 +917,7 @@ export const useChannel = (channel_id) => {
 
     return {
         channel: form.formData,
+        savedDirectory,
         form,
         fetchChannel: form.fetcher,
     };

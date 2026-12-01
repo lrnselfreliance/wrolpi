@@ -35,6 +35,13 @@ describe('ShareTorrentModal', () => {
         expect(screen.getByText('maps/planet.pmtiles')).toBeInTheDocument();
     });
 
+    test('names the torrent after the last part of the path, not the directories above it', async () => {
+        render(<ShareTorrentModal open path='playlists/Radio/Sigint' onClose={jest.fn()}/>);
+        await waitFor(() => expect(getTorrents).toHaveBeenCalled());
+        expect(screen.getByText('Sigint')).toBeInTheDocument();
+        expect(screen.getByText('playlists/Radio/Sigint')).toBeInTheDocument();
+    });
+
     test('warns while the VPN is down', async () => {
         getTorrents.mockResolvedValue({vpn: {state: 'stopped'}, trackers: [], torrents: []});
         render(<ShareTorrentModal open path='maps/planet.pmtiles' onClose={jest.fn()}/>);

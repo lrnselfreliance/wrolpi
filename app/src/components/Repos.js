@@ -38,6 +38,7 @@ import {
 import {useOneQuery, useWROLMode} from "../hooks/customHooks";
 import {CollectionTable} from "./collections/CollectionTable";
 import {CollectionTagModal} from "./collections/CollectionTagModal";
+import {ShareCollectionButton} from "./collections/ShareCollectionButton";
 import {
     createRepo,
     deleteRepo,
@@ -1028,6 +1029,7 @@ export function RepoEditPage() {
                             <Button role='save' type='submit' disabled={wrolMode}>Save</Button>
                             <Button type='button' color='violet' disabled={wrolMode}
                                     onClick={() => setTagModalOpen(true)}>Tag</Button>
+                            <ShareCollectionButton directory={repo.directory} size='sm'/>
                             <Button type='button' role='danger' disabled={wrolMode}
                                     onClick={() => setDeleteModalOpen(true)}>Delete</Button>
                         </div>

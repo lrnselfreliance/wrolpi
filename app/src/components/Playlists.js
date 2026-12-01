@@ -33,6 +33,7 @@ import {useOneQuery, useWROLMode} from "../hooks/customHooks";
 import {CollectionTable} from "./collections/CollectionTable";
 import {CollectionEditForm} from "./collections/CollectionEditForm";
 import {CollectionTagModal} from "./collections/CollectionTagModal";
+import {ShareCollectionButton} from "./collections/ShareCollectionButton";
 import {
     addPlaylistItem,
     createPlaylist,
@@ -494,6 +495,8 @@ export function PlaylistEditPage() {
     const actionButtons = <>
         {deleteButton}
         {tagButton}
+        {/* The saved directory: the playlist's hard links, as synced, not the field being edited. */}
+        <ShareCollectionButton directory={playlist.directory}/>
     </>;
 
     // Minimal form object for CollectionEditForm (mirrors the useForm interface it consumes).

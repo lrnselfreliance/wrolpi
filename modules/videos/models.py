@@ -33,7 +33,9 @@ AUDIO_PLAYLIST_MIMETYPES = ('audio/x-mpegurl', 'audio/mpegurl', 'audio/x-scpls',
 class Video(ModelHelper, Base):
     __tablename__ = 'video'
     __table_args__ = (
-        Index('video_channel_id_idx', 'channel_id'),
+        # Covers a Channel's Videos: video rows are wide (ffprobe_json), so finding a Channel's FileGroups must not
+        # read them.
+        Index('video_channel_file_group_idx', 'channel_id', 'file_group_id'),
         Index('video_source_id_idx', 'source_id'),
         Index('video_view_count_idx', 'view_count'),
         # Do not reuse ids of deleted Videos (AUTOINCREMENT keeps a sequence table).
@@ -949,8 +951,8 @@ class Channel(ModelHelper, Base):
                           -- Count Videos with at least one Tag; a Video may use multiple Tags.
                           (SELECT COUNT(DISTINCT tf.file_group_id)
                            FROM tag_file tf
-                                    INNER JOIN video v ON v.file_group_id = tf.file_group_id
-                           WHERE v.channel_id = :id) AS "video_tags"
+                           WHERE tf.file_group_id IN (SELECT v.file_group_id FROM video v
+                                                      WHERE v.channel_id = :id)) AS "video_tags"
                    FROM video
                             LEFT JOIN file_group fg on fg.id = video.file_group_id
                    WHERE channel_id = :id \

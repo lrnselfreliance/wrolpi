@@ -16,7 +16,7 @@ psutil>=7.2.2
 pySMART>=1.4.3
 
 # Config file handling
-pyyaml>=6.0.3
+pyyaml>=6.0.4
 
 # Docker management (optional, for Docker mode)
 docker>=7.2.0

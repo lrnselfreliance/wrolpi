@@ -21,7 +21,7 @@
     "maplibre-gl": "^5.24.1",
     "markdown-it": "^15.0.3",
     "mathjs": "^15.3.0",
-    "pbf": "^4.0.1",
+    "pbf": "^5.2.1",
     "pmtiles": "^4.5.0",
     "protomaps-themes-base": "^4.5.0",
     "query-string": "^10.0.0",

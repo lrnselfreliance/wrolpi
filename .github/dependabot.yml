@@ -47,9 +47,10 @@ updates:
       # maplibre-gl 6: /map build depends on pinned babel/terser handling.
       - dependency-name: "maplibre-gl"
         versions: [">=6"]
-      # style-spec validates overlays for the renderer, so it must match maplibre-gl's major (5.x → 24).
+      # style-spec validates overlays for the renderer, so it must match the spec maplibre-gl 5.24 bundles (24.8);
+      # 24.10 already accepts paint properties the renderer rejects.
       - dependency-name: "@maplibre/maplibre-gl-style-spec"
-        versions: [">=25"]
+        versions: [">=24.9"]
       # react-dropzone 15+ changed the accept API; 20 requires Node >=22.
       - dependency-name: "react-dropzone"
         versions: [">=15"]

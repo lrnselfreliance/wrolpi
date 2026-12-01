@@ -10,7 +10,7 @@
     "@mantine/hooks": "^8.3.18",
     "@mantine/notifications": "^8.3.18",
     "@mapbox/vector-tile": "^3.0.0",
-    "@maplibre/maplibre-gl-style-spec": "^24.8.5",
+    "@maplibre/maplibre-gl-style-spec": "^24.10.0",
     "@tabler/icons-react": "^3.53.0",
     "@testing-library/react": "^13.4.0",
     "@testing-library/user-event": "^14.6.13",

@@ -954,7 +954,7 @@ class Channel(ModelHelper, Base):
                            WHERE tf.file_group_id IN (SELECT v.file_group_id FROM video v
                                                       WHERE v.channel_id = :id)) AS "video_tags"
                    FROM video
-                            LEFT JOIN file_group fg INDEXED BY file_group_size_length_idx
+                            LEFT JOIN file_group fg INDEXED BY file_group_published_size_length_idx
                                       ON fg.id = video.file_group_id
                    WHERE channel_id = :id \
                    '''

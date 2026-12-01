@@ -178,7 +178,7 @@ async def test_channel_statistics_read_no_rows(async_client, test_session, chann
     file_group_steps = [i for i in plan if re.match(r'(SEARCH|SCAN) fg\b', i)]
     assert file_group_steps, plan
     for step in file_group_steps:
-        assert 'COVERING INDEX file_group_size_length_idx' in step, plan
+        assert 'COVERING INDEX file_group_published_size_length_idx' in step, plan
 
 
 def test_channel_directory_video_counts(test_session, channel_factory, video_factory):

@@ -1,3 +1,4 @@
+import re
 from typing import List
 
 import pytest
@@ -285,3 +286,32 @@ async def test_tag_channel_move_background_task(
     assert channel.directory == new_dir, f"Channel directory should be {new_dir}, got {channel.directory}"
     assert (new_dir / 'test_video.mp4').exists(), "File should have been moved to new directory"
     assert not test_file.exists(), "File should no longer exist in original directory"
+
+
+@pytest.mark.asyncio
+async def test_get_minimal_channels_reads_no_info_json(async_client, test_session, channel_factory, tag_factory):
+    """The Channel list finds each Channel through an index on collection_id that covers what it reads.
+
+    A channel row stores its yt-dlp info_json (up to megabytes) before collection_id; scanning the channel table
+    to join on collection_id walked all of it, which took seconds from a cold disk cache."""
+    await tag_factory('one')
+    channel_factory(name='b channel', tag_name='one')
+    channel_factory(name='A channel')
+    test_session.commit()
+
+    statements = []
+    connection = test_session.connection().connection.dbapi_connection
+    connection.set_trace_callback(lambda sql: statements.append(sql) if 'minimum_frequency' in sql else None)
+    try:
+        channels = await lib.get_minimal_channels(test_session)
+    finally:
+        connection.set_trace_callback(None)
+
+    assert [(i['name'], i['tag_name']) for i in channels] == [('A channel', None), ('b channel', 'one')]
+    assert all(i['directory'] and i['url'] for i in channels)
+    assert all(i['video_count'] == 0 and i['total_size'] == 0 for i in channels)
+
+    assert len(statements) == 1
+    plan = [i[3] for i in connection.execute(f'EXPLAIN QUERY PLAN {statements[0]}')]
+    assert not any(re.match(r'SCAN c\b', i) for i in plan), plan
+    assert any(i.startswith('SEARCH c USING COVERING INDEX channel_collection_summary_idx') for i in plan), plan

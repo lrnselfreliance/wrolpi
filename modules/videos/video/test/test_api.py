@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import timedelta
 from http import HTTPStatus
 from json import dumps
@@ -67,6 +68,33 @@ def test_get_video_prev_next(async_client, test_session, channel_factory, video_
                 assert next_video and next_video.file_group.title == next_title
         except AssertionError as e:
             raise AssertionError(f'Assert failed for {id_=} {prev_title=} {next_title=}') from e
+
+
+def test_get_video_prev_next_reads_no_rows(async_client, test_session, channel_factory, video_factory):
+    """A Video's neighbors by published date are found from indexes, never from video or file_group rows.
+
+    Every Video in the Channel is numbered by its published date; reading each of their rows from a cold disk
+    cache took seconds on a large Channel."""
+    channel = channel_factory()
+    now_ = now()
+    videos = [video_factory(channel.id, upload_date=now_ + timedelta(seconds=i), title=f'vid{i}') for i in range(3)]
+    test_session.commit()
+
+    statements = []
+    connection = test_session.connection().connection.dbapi_connection
+    connection.set_trace_callback(lambda sql: statements.append(sql) if 'numbered_videos' in sql else None)
+    try:
+        prev_video, next_video = videos[1].get_surrounding_videos()
+    finally:
+        connection.set_trace_callback(None)
+    assert (prev_video, next_video) == (videos[0], videos[2])
+
+    assert len(statements) == 1
+    plan = [i[3] for i in connection.execute(f'EXPLAIN QUERY PLAN {statements[0]}')]
+    row_steps = [i for i in plan if re.match(r'(SEARCH|SCAN) (v|fg)\b', i)]
+    assert row_steps, plan
+    for step in row_steps:
+        assert 'COVERING INDEX' in step, plan
 
 
 def test_get_video_prev_next_no_upload_date(async_client, test_session, video_factory, channel_factory):

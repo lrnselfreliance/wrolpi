@@ -242,9 +242,12 @@ function VideoPage({videoFile, prevFile, nextFile, fetchVideo, ...props}) {
         videoRef.current.currentTime = seconds;
     }
 
-    // Get the Video's channel, fallback to the URL's channel id.
+    // The video response carries its Channel's id and name; fetch a Channel only for the URL's channel id
+    // when the Video has none.  Fetching the whole Channel computes its statistics, slow on a large Channel.
     const {channelId} = useParams();
-    const {channel} = useChannel(video && video.channel_id ? video.channel_id : channelId);
+    const {channel: urlChannel} = useChannel(videoFile && !video?.channel ? channelId : null);
+    // useChannel returns an empty form until it fetches.
+    const channel = video?.channel || (urlChannel?.id ? urlChannel : null);
     const {comments, description: videoDescription, fetchDescription} = useVideoExtras(videoFile?.id);
     const {captions, captionsLoading, fetchCaptions} = useVideoCaptions(videoFile?.id);
 

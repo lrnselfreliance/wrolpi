@@ -1,7 +1,7 @@
 import React, {useEffect, useState} from 'react';
 import {useHotkeys} from 'react-hotkeys-hook';
 import {deleteFileGroups, downloadVideoMetadata, tagFileGroup, untagFileGroup} from "../api";
-import {Link, useNavigate, useParams} from "react-router";
+import {Link, useNavigate} from "react-router";
 import _ from "lodash";
 import {
     APIButton,
@@ -19,7 +19,7 @@ import {
     useTitle
 } from "./Common";
 import {VideoPlaceholder} from "./Placeholder";
-import {useChannel, useOneQuery, useVideoCaptions, useVideoExtras} from "../hooks/customHooks";
+import {useOneQuery, useVideoCaptions, useVideoExtras} from "../hooks/customHooks";
 import {useMediaProgress} from "../hooks/useFileProgress";
 import {Button, Grid, Header, Icon, Label, Loading, Panel, Placeholder, Tabs, TextInput} from "./ui";
 import {VideoCard} from "./Videos";
@@ -242,12 +242,9 @@ function VideoPage({videoFile, prevFile, nextFile, fetchVideo, ...props}) {
         videoRef.current.currentTime = seconds;
     }
 
-    // The video response carries its Channel's id and name; fetch a Channel only for the URL's channel id
-    // when the Video has none.  Fetching the whole Channel computes its statistics, slow on a large Channel.
-    const {channelId} = useParams();
-    const {channel: urlChannel} = useChannel(videoFile && !video?.channel ? channelId : null);
-    // useChannel returns an empty form until it fetches.
-    const channel = video?.channel || (urlChannel?.id ? urlChannel : null);
+    // The video response carries its Channel's id and name.  Never fetch the whole Channel here, it computes
+    // the Channel's statistics, which is slow on a large Channel.
+    const channel = video?.channel || null;
     const {comments, description: videoDescription, fetchDescription} = useVideoExtras(videoFile?.id);
     const {captions, captionsLoading, fetchCaptions} = useVideoCaptions(videoFile?.id);
 

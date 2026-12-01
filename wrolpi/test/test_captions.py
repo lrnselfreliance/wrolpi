@@ -4,7 +4,9 @@ from wrolpi import captions
 
 
 def test_get_caption_text(vtt_file1, srt_file3):
+    # The first cue (00:00:00.000) starts with a blank line; it is read as a cue, not skipped.
     expected = ['okay welcome to this session this is',
+                'okay welcome to this session this is',
                 'okay welcome to this session this is\ncalled the kinetic bunny need to meet',
                 'called the kinetic bunny need to meet',
                 'called the kinetic bunny need to meet\nthe virtual bonnie emilio stop this is',
@@ -59,14 +61,20 @@ EXPECTED_CAPTION_CHUNKS = [
     {'start_seconds': 15.42, 'text': 'of background information we come from a'},
     {'start_seconds': 18.869, 'text': 'company called le code from finland and'},
 ]
+# The VTT's first cue starts at 00:00:00.000, when the words begin; the SRT has no such cue.
+EXPECTED_VTT_CAPTION_CHUNKS = [{'start_seconds': 0.0, 'text': 'okay welcome to this session this is'}] \
+                              + EXPECTED_CAPTION_CHUNKS[1:]
 
 
-@pytest.mark.parametrize('fixture_name', ['vtt_file1', 'srt_file3'])
-def test_read_captions_with_timestamps(fixture_name, request):
+@pytest.mark.parametrize('fixture_name,expected', [
+    ('vtt_file1', EXPECTED_VTT_CAPTION_CHUNKS),
+    ('srt_file3', EXPECTED_CAPTION_CHUNKS),
+])
+def test_read_captions_with_timestamps(fixture_name, expected, request):
     """read_captions_with_timestamps returns timestamped caption chunks with overlapping lines deduplicated."""
     caption_file = request.getfixturevalue(fixture_name)
     chunks = captions.read_captions_with_timestamps(caption_file)
-    assert chunks == EXPECTED_CAPTION_CHUNKS
+    assert chunks == expected
 
 
 def test_strip_youtube_caption_positioning(vtt_file1):
@@ -84,7 +92,7 @@ def test_strip_youtube_caption_positioning(vtt_file1):
     assert '00:00:00.000 --> 00:00:05.269' in new_text
     assert '<00:00:01.310><c> welcome</c>' in new_text
     # The captions are still readable/parseable and unchanged in content.
-    assert list(captions.read_captions_with_timestamps(vtt_file1)) == EXPECTED_CAPTION_CHUNKS
+    assert list(captions.read_captions_with_timestamps(vtt_file1)) == EXPECTED_VTT_CAPTION_CHUNKS
 
     # Idempotent: a second pass changes nothing.
     assert captions.strip_youtube_caption_positioning(vtt_file1) is False

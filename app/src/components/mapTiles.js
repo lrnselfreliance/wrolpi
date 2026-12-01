@@ -2,7 +2,7 @@
 
 import {PMTiles} from "pmtiles";
 import {VectorTile} from "@mapbox/vector-tile";
-import Pbf from "pbf";
+import {PbfReader} from "pbf";
 
 const PROTOCOL = "pmtiles://";
 const archives = new Map();
@@ -17,7 +17,7 @@ function archive(url) {
 // the file has no such tile (it is not of that place, or does not go that deep).
 export async function readVectorTile(url, {z, x, y}) {
     const tile = await archive(url).getZxy(z, x, y);
-    return tile?.data ? new VectorTile(new Pbf(new Uint8Array(tile.data))) : null;
+    return tile?.data ? new VectorTile(new PbfReader(new Uint8Array(tile.data))) : null;
 }
 
 // The west, south, east and north edges (degrees) of what a map file is of, as the file says; null

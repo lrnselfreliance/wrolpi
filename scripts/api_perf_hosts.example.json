@@ -24,6 +24,7 @@
       "IdentitiesOnly=yes"
     ],
     "restart": "sudo -n systemctl stop wrolpi-api.service && sudo -n systemctl start wrolpi-api.service",
-    "drop_caches": null
+    "drop_caches": null,
+    "production": true
   }
 }

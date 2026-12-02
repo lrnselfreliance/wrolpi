@@ -216,6 +216,8 @@ def test_unavailable_api_marks_run_busy(history):
     """Requests redirected to the fallback UI (the API was down) make the run untrustworthy."""
     rows = rows_for({'a': 10, 'b': 10})
     assert not api_perf_history.mark_unavailable({}, rows).get('busy')
+    rows[0]['status'] = 503  # one endpoint timed out; the API was up
+    assert not api_perf_history.mark_unavailable({}, rows).get('busy')
     rows[-1]['status'] = 302
     context = api_perf_history.mark_unavailable(dict(busy=True, busy_reason='load 9 > 4 cores'), rows)
     assert context['busy'] and context['busy_reason'] == 'load 9 > 4 cores; API unavailable for 1 of 6 requests'

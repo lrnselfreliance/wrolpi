@@ -178,9 +178,10 @@ def context_from_api(status: Optional[dict], stats: Optional[dict], load: Option
 
 
 def mark_unavailable(context: dict, rows: List[dict]) -> dict:
-    """A run during which the API could not answer (redirected to the fallback UI, refused, timed out) says
-    nothing about endpoint speed; mark it busy so it is never a baseline."""
-    down = [r for r in rows if str(r['status']) in ('301', '302', 'HTML', 'None', '502', '503', '504')]
+    """A run during which the API could not answer (redirected to the fallback UI, refused, no response) says
+    nothing about endpoint speed; mark it busy so it is never a baseline.  A 5xx is the endpoint's own error
+    (Sanic answers 503 when one request exceeds its response timeout) and is reported as such."""
+    down = [r for r in rows if str(r['status']) in ('301', '302', 'HTML', 'None', '')]
     if down:
         reasons = [context['busy_reason']] if context.get('busy_reason') else []
         reasons.append(f'API unavailable for {len(down)} of {len(rows)} requests')

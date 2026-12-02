@@ -17,7 +17,20 @@ from wrolpi import fts
     ('or', None),  # a lone OR is not a search
     ('cat OR OR dog', '(("cat")) OR (("dog"))'),
     ('OR cat', '(("cat"))'),
-    ("don't", '(("don t"))'),  # punctuation-joined tokens become a phrase, like websearch
+    ("don't", None),  # punctuation-joined tokens become a phrase; "don" and "t" are both stopwords
+    ("o'brien", '(("o brien"))'),  # punctuation-joined tokens become a phrase, like websearch
+    # Stopwords are dropped from unquoted terms, like Postgres' english websearch_to_tsquery.
+    ('the', None),
+    ('The', None),
+    ('the solar panel', '(("solar" AND "panel"))'),
+    ('how to fish', '(("fish"))'),
+    ('to be OR not to be', None),
+    ('the cat OR the dog', '(("cat")) OR (("dog"))'),
+    ('solar -the', '(("solar"))'),
+    ("won't stop", '(("won" AND "stop"))'),
+    # Quoted phrases keep their stopwords so the phrase still has to match in order.
+    ('"the matrix"', '(("the matrix"))'),
+    ('"the" solar', '(("the" AND "solar"))'),
     ('!!! ...', None),  # pure punctuation
     ('', None),
     (None, None),
@@ -25,6 +38,29 @@ from wrolpi import fts
 ])
 def test_translate_websearch(search_str, expected):
     assert fts.translate_websearch(search_str) == expected
+
+
+def test_stopwords_match_postgres_english():
+    """The stopword list is Postgres' english list (snowball), so searches behave as they did before SQLite."""
+    assert len(fts.STOPWORDS) == 127
+    assert {'the', 'and', 'of', 'to', 'a', 'is', 'not'} <= fts.STOPWORDS
+    assert not {'solar', 'fish', 'matrix', 'water'} & fts.STOPWORDS
+
+
+def test_stopwords_search(fts_db):
+    """A stopword in a query no longer narrows the results: documents that lack it still match."""
+    docs = {1: 'the solar panel', 2: 'solar panel wiring', 3: 'the garden'}
+    for rowid, text in docs.items():
+        fts_db.execute('INSERT INTO file_group (id, a_text) VALUES (?, ?)', (rowid, text))
+
+    def search(query):
+        match = fts.translate_websearch(query)
+        return [row[0] for row in fts_db.execute(
+            'SELECT rowid FROM file_group_fts WHERE file_group_fts MATCH ? ORDER BY rowid', (match,))]
+
+    assert search('the solar panel') == [1, 2]
+    assert search('solar panel') == [1, 2]
+    assert search('"the solar"') == [1]
 
 
 def test_translate_websearch_columns():

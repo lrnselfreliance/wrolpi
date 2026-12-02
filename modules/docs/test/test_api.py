@@ -163,6 +163,23 @@ async def test_docs_search_title_order(async_client, test_session, doc_factory):
 
 
 @pytest.mark.asyncio
+async def test_docs_search_stopwords(async_client, test_session, doc_factory):
+    """Stopwords are dropped from a search; a search of only stopwords matches nothing (as Postgres did)."""
+    solar, garden = doc_factory(), doc_factory()
+    solar.file_group.title = solar.file_group.a_text = 'the solar panel'
+    garden.file_group.title = garden.file_group.a_text = 'the garden'
+    test_session.commit()
+
+    async def search_ids(**body):
+        request, response = await async_client.post('/api/docs/search', content=json.dumps(body))
+        assert response.status_code == HTTPStatus.OK, response.json
+        return [i['id'] for i in response.json['file_groups']]
+
+    assert await search_ids(search_str='the') == []
+    assert await search_ids(search_str='the solar') == [solar.file_group_id]
+
+
+@pytest.mark.asyncio
 async def test_docs_search_defaults_to_rank(async_client, test_session, doc_factory):
     """A Docs search without an order puts the most relevant Docs first."""
     import datetime

@@ -236,14 +236,19 @@ def _normalize_roots(roots: Path | list[Path] | None) -> list[Path]:
 
 
 def _directory_in_roots_sql(roots: list[Path], column: str = 'fg.directory') -> Tuple[str, dict]:
-    """SQL fragment: `column` is any of the roots or a subdirectory of one."""
+    """SQL fragment: `column` is any of the roots or a subdirectory of one.
+
+    A range is used instead of `LIKE 'root/%'` so SQLite can use the column's index (it cannot for a
+    case-insensitive LIKE), and so `_` and `%` in a path are not wildcards.  '0' is the character after '/'.
+    See `directory_or_descendant`."""
     clauses = []
     params = {}
     for i, root in enumerate(roots):
         root_str = str(root)
-        clauses.append(f'({column} = :root_{i} OR {column} LIKE :root_pat_{i})')
+        clauses.append(f'({column} = :root_{i} OR ({column} >= :root_lo_{i} AND {column} < :root_hi_{i}))')
         params[f'root_{i}'] = root_str
-        params[f'root_pat_{i}'] = f'{root_str}/%'
+        params[f'root_lo_{i}'] = f'{root_str}/'
+        params[f'root_hi_{i}'] = f'{root_str}0'
     return '(' + ' OR '.join(clauses) + ')', params
 
 

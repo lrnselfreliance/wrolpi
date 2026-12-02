@@ -5,10 +5,11 @@ import sqlite3
 from unittest.mock import patch
 
 import pytest
+import sqlalchemy
 from PIL import Image
 from sqlalchemy.exc import OperationalError
 
-from modules.docs import doc_modeler
+from modules.docs import doc_modeler, _doc_candidate_filter, _select_doc_ids
 from modules.docs.models import Doc, DocSection
 from wrolpi.files import lib as files_lib
 from wrolpi.files.models import FileGroup
@@ -435,3 +436,31 @@ async def test_doc_modeler_pdf_poster(test_session, example_pdf):
     assert file_group.data.get('cover_path') == poster_path.name
 
 
+
+
+def test_select_doc_ids_uses_indexes(test_session):
+    """The modeler's candidate query reads file_group through its indexes, never by scanning every row.
+
+    A scan of a large library with a cold page cache held each refresh (and the move waiting behind it) for
+    minutes even when there was nothing to model."""
+    statement = test_session.query(FileGroup.id) \
+        .outerjoin(Doc, Doc.file_group_id == FileGroup.id) \
+        .filter(_doc_candidate_filter()).statement \
+        .compile(compile_kwargs={'literal_binds': True})
+    plan = ' '.join(row[3] for row in test_session.execute(sqlalchemy.text(f'EXPLAIN QUERY PLAN {statement}')))
+    assert 'SCAN file_group' not in plan, plan
+
+
+@pytest.mark.asyncio
+async def test_doc_modeler_models_comic_by_suffix(async_client, test_session, test_directory, example_cbz):
+    """A comic book whose mimetype was not detected as a comic is still modeled by its suffix."""
+    upper = example_cbz.with_name('Upper Comic.CBZ')
+    example_cbz.rename(upper)
+    file_group = FileGroup.from_paths(test_session, upper)
+    file_group.mimetype = 'application/zip'
+    test_session.commit()
+
+    assert _select_doc_ids(test_session, set()) == [file_group.id]
+
+    await doc_modeler()
+    assert test_session.query(Doc).one().file_group_id == file_group.id

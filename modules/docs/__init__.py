@@ -1,7 +1,7 @@
 import logging
 from typing import Callable
 
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from wrolpi.common import register_modeler, register_refresh_cleanup, \
@@ -23,13 +23,13 @@ DOC_PROCESSING_LIMIT = 10
 DOC_LOCK_RETRIES = 3
 
 
-def _select_doc_ids(session, skip_ids: set) -> list[int]:
-    query = session.query(FileGroup.id) \
-        .outerjoin(Doc, Doc.file_group_id == FileGroup.id) \
-        .filter(
+def _doc_candidate_filter():
+    return and_(
         or_(
             *[FileGroup.mimetype == mt for mt in DOC_MIMETYPES],
-            *[FileGroup.primary_path.like(f'%{suffix}') for suffix in COMIC_BOOK_SUFFIXES],
+            # A comic whose mimetype was not detected is found by its suffix.  `suffix` is indexed and
+            # lowercased; `primary_path LIKE '%.cbz'` read every row of file_group.
+            FileGroup.suffix.in_(COMIC_BOOK_SUFFIXES),
         ),
         # Model any doc that has no Doc row yet (even if `apply_indexers` already set
         # `indexed=True` before this modeler ran), or any doc explicitly flagged for
@@ -40,6 +40,12 @@ def _select_doc_ids(session, skip_ids: set) -> list[int]:
             FileGroup.indexed != True,
         ),
     )
+
+
+def _select_doc_ids(session, skip_ids: set) -> list[int]:
+    query = session.query(FileGroup.id) \
+        .outerjoin(Doc, Doc.file_group_id == FileGroup.id) \
+        .filter(_doc_candidate_filter())
     query = skip_clause(query, FileGroup.id, skip_ids)
     return [row[0] for row in query.limit(DOC_PROCESSING_LIMIT).all()]
 

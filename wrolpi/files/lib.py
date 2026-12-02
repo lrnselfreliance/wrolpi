@@ -1498,12 +1498,6 @@ def search_files(session: Session, search_str: str, limit: int, offset: int, mim
         # Nothing usable to search (punctuation-only or all-negated query); match nothing, like
         # an empty websearch_to_tsquery did.
         return [], 0
-    if fts_search:
-        joins.append(fts_search.join)
-        selects.append(fts_search.rank_select)
-        params.update(fts_search.params)
-        order_by = '2 DESC'
-
     wheres, params = mimetypes_to_sql_wheres(wheres, params, mimetypes)
     if model:
         params['model'] = model
@@ -1531,6 +1525,7 @@ def search_files(session: Session, search_str: str, limit: int, offset: int, mim
     if in_progress:
         wheres.append('fg.progress > 0 AND fg.progress < 1')
 
+    with_headlines = bool(headline)
     if fts_search and headline:
         # b/c/d headlines come from FTS5 snippets (computed in the fts subquery); the title
         # headline is computed in Python by `handle_file_group_search_results` (title is not an
@@ -1549,6 +1544,21 @@ def search_files(session: Session, search_str: str, limit: int, offset: int, mim
         # Only filter out unviewed files if search_str is not provided.
         wheres.append('viewed IS NOT NULL')
 
+    # With nothing but the search to filter by, rank, page and count inside the FTS index: a common term can match
+    # most of the library, and joining every match to file_group reads one large row per match.
+    fts_only = bool(fts_search) and not wheres and order not in ('viewed', '-viewed')
+    page_offset = offset
+    if fts_search:
+        if fts_only:
+            fts_search = fts.file_group_search_join(search_str, deep=deep, headlines=with_headlines, paged=True)
+            page_offset = 0
+        joins.append(fts_search.join)
+        selects.append(fts_search.rank_select)
+        params.update(fts_search.params)
+        if order not in ('viewed', '-viewed'):
+            order_by = '2 DESC'
+    params['page_offset'] = page_offset
+
     where_sql = ('WHERE\n' + '\n AND '.join(wheres)) if wheres else ''
     extra_selects = f', {", ".join(selects)}' if selects else ''
     join = '\n'.join(joins)
@@ -1559,7 +1569,7 @@ def search_files(session: Session, search_str: str, limit: int, offset: int, mim
         {join}
         {where_sql}
         ORDER BY {order_by}
-        LIMIT :limit OFFSET :offset
+        LIMIT :limit OFFSET :page_offset
     '''
     logger.debug(stmt)
 
@@ -1570,6 +1580,9 @@ def search_files(session: Session, search_str: str, limit: int, offset: int, mim
             and not path and not viewed_only and not in_progress:
         count_stmt = 'SELECT COUNT(*) AS total FROM file_group'
         count_params = dict()
+    elif fts_only:
+        count_stmt = 'SELECT COUNT(*) AS total FROM file_group_fts WHERE file_group_fts MATCH :fts_match'
+        count_params = dict(fts_match=params['fts_match'])
     elif fts_search:
         # Count via a direct FTS join (no ranking) rather than the snippet subquery.
         fts_count = fts.file_group_search(search_str, deep=deep)

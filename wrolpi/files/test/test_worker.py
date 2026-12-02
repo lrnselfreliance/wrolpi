@@ -25,6 +25,7 @@ from wrolpi.files.worker import (
 from wrolpi.files.refresh import (
     _split_nul_field_triples,
     _entry_from_printf_fields,
+    _directory_in_roots_sql,
     _normalize_roots,
     GNU_FIND_PRINTF,
     _stream_gnu_find_entries,
@@ -2033,3 +2034,34 @@ async def test_refresh_missing_path_keeps_lookalike_directories(
 
     test_session.expire_all()
     assert [i.primary_path for i in test_session.query(FileGroup)] == [kept]
+
+
+@pytest.mark.asyncio
+async def test_compare_file_groups_ignores_lookalike_directories(test_session, test_directory, make_files_structure):
+    """Comparing one directory never reports a directory whose name differs by a character `LIKE` would treat as a
+    wildcard (`_` matches any one character)."""
+    make_files_structure(['a_b/kept.txt', 'aXb/lookalike.txt', 'aXb/sub/deep.txt'])
+    for path in (test_directory / 'a_b/kept.txt', test_directory / 'aXb/lookalike.txt',
+                 test_directory / 'aXb/sub/deep.txt'):
+        FileGroup.from_paths(test_session, path)
+    test_session.commit()
+    # The lookalike's files are gone from disk; only a refresh of `aXb` may report them deleted.
+    (test_directory / 'aXb/lookalike.txt').unlink()
+    (test_directory / 'aXb/sub/deep.txt').unlink()
+
+    result = await compare_file_groups(test_directory / 'a_b')
+
+    assert result.deleted == []
+    assert [d.stem for d in result.unchanged] == ['kept']
+
+
+def test_directory_in_roots_sql_uses_directory_index(test_session):
+    """The compare's directory filter reads file_group through the directory index, never by scanning every row.
+
+    A scan of a large library with a cold page cache held a refresh of one empty directory (and the move waiting
+    behind it) for most of a minute."""
+    roots_sql, params = _directory_in_roots_sql([pathlib.Path('/media/a'), pathlib.Path('/media/b')])
+    rows = test_session.execute(text(f'EXPLAIN QUERY PLAN SELECT fg.id FROM file_group fg WHERE {roots_sql}'), params)
+    plan = ' '.join(row[3] for row in rows)
+    assert 'SCAN fg' not in plan and 'SCAN file_group' not in plan, plan
+    assert 'file_group_directory' in plan, plan

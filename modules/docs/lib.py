@@ -491,6 +491,8 @@ def _fetch_section_hints(session, file_group_ids, search_str):
 
     # FTS5 auxiliary functions (snippet, rank) must be evaluated in the innermost SELECT that scans the
     # FTS table; the window function must live in a separate outer layer.
+    # The match is limited to the rowids of the requested docs' sections (read from covering indexes), so only
+    # those sections are joined; a common word may match thousands of sections elsewhere in the library.
     sql = text('''
         SELECT fg_id, kind, ordinal, label, snippet FROM (
             SELECT fg_id, kind, ordinal, label, snippet,
@@ -506,7 +508,11 @@ def _fetch_section_hints(session, file_group_ids, search_str):
                 FROM doc_section_fts
                 JOIN doc_section ds ON ds.id = doc_section_fts.rowid
                 JOIN doc d ON d.id = ds.doc_id
-                WHERE doc_section_fts MATCH :q AND d.file_group_id IN :ids
+                WHERE doc_section_fts MATCH :q
+                  AND doc_section_fts.rowid IN (
+                      SELECT s.id FROM doc page_doc
+                      JOIN doc_section s ON s.doc_id = page_doc.id
+                      WHERE page_doc.file_group_id IN :ids)
             )
         ) WHERE rn = 1
     ''').bindparams(bindparam('ids', expanding=True))

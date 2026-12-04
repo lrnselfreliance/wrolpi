@@ -1,8 +1,12 @@
 """Tests for wrolpi.db_bootstrap: DB auto-creation, migration, and the drive-portability guard."""
+import re
 import sqlite3
 
 import mock
 import pytest
+from sqlalchemy import Column
+from sqlalchemy.dialects import sqlite
+from sqlalchemy.schema import CreateIndex
 
 from wrolpi import db_bootstrap
 from wrolpi.db import get_db_file
@@ -410,11 +414,22 @@ def test_migrations_match_models(test_directory):
     with engine.connect() as conn:
         context = MigrationContext.configure(conn, opts={'include_object': include_object, 'render_as_batch': True})
         diffs = compare_metadata(context, Base.metadata)
-        # compare_metadata skips expression indexes, so check by name that every model index was migrated.
-        db_indexes = {i for i, in conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type = 'index'")}
+        # compare_metadata skips expression indexes, so check by name that every model index was migrated, and
+        # compare an expression index's terms (their order decides which queries SQLite can use it for).
+        db_indexes = dict(conn.exec_driver_sql("SELECT name, sql FROM sqlite_master WHERE type = 'index'").fetchall())
     assert not diffs, diffs
-    model_indexes = {i.name for name in model_tables for i in Base.metadata.tables[name].indexes}
-    assert model_indexes <= db_indexes, f'Model indexes without a migration: {model_indexes - db_indexes}'
+    model_indexes = {i.name: i for name in model_tables for i in Base.metadata.tables[name].indexes}
+    missing = set(model_indexes) - set(db_indexes)
+    assert not missing, f'Model indexes without a migration: {missing}'
+
+    def terms(create_sql: str) -> str:
+        return re.sub(r'\s+', '', create_sql[create_sql.index('(') + 1:create_sql.rindex(')')])
+
+    for name, index in model_indexes.items():
+        if all(isinstance(e, Column) for e in index.expressions):
+            continue
+        model_sql = str(CreateIndex(index).compile(dialect=sqlite.dialect()))
+        assert terms(model_sql) == terms(db_indexes[name]), f'{name}: model {model_sql!r}, migrated {db_indexes[name]!r}'
 
 
 def test_bootstrap_lock(test_directory):

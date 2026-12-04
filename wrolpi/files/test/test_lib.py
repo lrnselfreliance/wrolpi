@@ -17,6 +17,7 @@ from PIL import Image
 
 import wrolpi.common
 from modules.videos import Video
+from modules.videos.video.lib import search_videos
 from wrolpi.common import timer, get_wrolpi_config
 from wrolpi.config_version import get_config_version, set_config_version
 from wrolpi.conftest import await_switches, await_file_worker
@@ -2359,3 +2360,41 @@ def test_search_files_pages_inside_fts(test_session, test_directory, headline):
         assert re.search(r'ORDER BY rank\s+LIMIT :limit OFFSET :offset\s*\)', statement), statement
     for call in count_query.call_args_list:
         assert 'file_group fg' not in call.args[1] and 'file_group_fts' in call.args[1], call.args[1]
+
+
+def test_file_statistics_index_does_not_serve_mimetype_lookups(test_session, video_factory):
+    """file_group_statistics_idx covers only the full statistics scan.  It must not be chosen for a mimetype lookup:
+    the newest-videos page needs file_group_mimetype_effective_idx to read just one page in date order, instead of
+    reading and sorting every video's row."""
+    for _ in range(3):
+        video_factory()
+    test_session.commit()
+
+    # Plan as on a large library whose statistics predate this index: ANALYZE rows say a mimetype matches many
+    # rows, and there is no row for file_group_statistics_idx, so SQLite guesses that index is selective.
+    connection = test_session.connection().connection.dbapi_connection
+    connection.execute('ANALYZE')
+    connection.execute("DELETE FROM sqlite_stat1 WHERE tbl = 'file_group'")
+    connection.executemany("INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES ('file_group', ?, ?)", [
+        ('file_group_mimetype_idx', '200000 1000'),
+        ('file_group_mimetype_effective_idx', '200000 1000 1000'),
+    ])
+    connection.execute('ANALYZE sqlite_schema')  # reload the statistics
+
+    statements = []
+    connection.set_trace_callback(lambda sql: statements.append(sql) if 'UNION ALL' in sql or 'LIMIT 20)' in sql else None)
+    try:
+        videos, total = search_videos(test_session, order='-published_datetime', limit=20, offset=0)
+    finally:
+        connection.set_trace_callback(None)
+    assert total == 3
+
+    [statement] = statements
+    plan = [i[3] for i in connection.execute(f'EXPLAIN QUERY PLAN {statement}')]
+    file_group_steps = [i for i in plan if re.match(r'(SEARCH|SCAN) fg\b', i)]
+    assert file_group_steps, plan
+    for step in file_group_steps:
+        assert 'file_group_mimetype_effective_idx' in step, plan
+
+    plan = [i[3] for i in connection.execute("EXPLAIN QUERY PLAN SELECT COUNT(*) FROM file_group WHERE mimetype = 'a/b'")]
+    assert not any('file_group_statistics_idx' in i for i in plan), plan

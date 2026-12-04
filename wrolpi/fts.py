@@ -270,13 +270,18 @@ def file_group_search(search_str: str, deep: bool = False,
 
 def file_group_search_join(search_str: str, deep: bool = False, headlines: bool = False,
                            fg_alias: str = 'fg', param_name: str = 'fts_match',
-                           start: str = '<b>', stop: str = '</b>', tokens: int = 16) -> Optional[FileGroupSearch]:
+                           start: str = '<b>', stop: str = '</b>', tokens: int = 16,
+                           paged: bool = False) -> Optional[FileGroupSearch]:
     """Subquery-join form of `file_group_search`.
 
     SQLite refuses FTS5 auxiliary functions (snippet) in a query that also uses window functions
     (e.g. COUNT(*) OVER()), so the rank and snippets are computed inside a subquery and joined.
     The returned `join` both filters (INNER JOIN on the MATCH) and provides `fts.ts_rank` (and
-    `fts.b_headline`/`c_headline`/`d_headline` when `headlines`); `where` is empty."""
+    `fts.b_headline`/`c_headline`/`d_headline` when `headlines`); `where` is empty.
+
+    `paged` ranks and pages inside the subquery (`:limit`/`:offset`), so only that page is joined to file_group and
+    snippets are computed for that page only.  Use it only when nothing else filters the matches; the caller's
+    query must not apply the offset again."""
     columns = None if deep else ABC_COLUMNS
     match = translate_websearch(search_str, columns=columns)
     if match is None:
@@ -286,8 +291,9 @@ def file_group_search_join(search_str: str, deep: bool = False, headlines: bool 
         snippet_selects = (f", snippet(file_group_fts, 1, '{start}', '{stop}', '…', {tokens}) AS b_headline"
                            f", snippet(file_group_fts, 2, '{start}', '{stop}', '…', {tokens}) AS c_headline"
                            f", snippet(file_group_fts, 3, '{start}', '{stop}', '…', {tokens}) AS d_headline")
+    page = ' ORDER BY rank LIMIT :limit OFFSET :offset' if paged else ''
     join = (f'JOIN (SELECT rowid, -rank AS ts_rank{snippet_selects} FROM file_group_fts '
-            f'WHERE file_group_fts MATCH :{param_name}) fts ON fts.rowid = {fg_alias}.id')
+            f'WHERE file_group_fts MATCH :{param_name}{page}) fts ON fts.rowid = {fg_alias}.id')
     return FileGroupSearch(join=join, where='', rank_select='fts.ts_rank AS ts_rank',
                            params={param_name: match})
 

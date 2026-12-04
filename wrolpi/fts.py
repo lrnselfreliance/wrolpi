@@ -163,6 +163,26 @@ def _render_phrase(words: List[str]) -> str:
     return '"' + ' '.join(words) + '"'
 
 
+def _render_runs(runs: List[List[str]]) -> str:
+    """Render one search item: a single run of words is a phrase; several runs (split where a stopword was dropped)
+    are ANDed, because the dropped stopword is still indexed between them, so they are not adjacent."""
+    if len(runs) == 1:
+        return _render_phrase(runs[0])
+    return '(' + ' AND '.join(_render_phrase(run) for run in runs) + ')'
+
+
+def _drop_stopwords(words: List[str]) -> List[List[str]]:
+    """Split `words` into the runs of words between stopwords, e.g. mother-in-law -> [['mother'], ['law']]."""
+    runs = [[]]
+    for word in words:
+        if word.lower() in STOPWORDS:
+            if runs[-1]:
+                runs.append([])
+        else:
+            runs[-1].append(word)
+    return [run for run in runs if run]
+
+
 def translate_websearch(search_str: Optional[str], columns: Optional[Tuple[str, ...]] = None) -> Optional[str]:
     """Translate a websearch-style query (Postgres `websearch_to_tsquery` semantics) to FTS5.
 
@@ -191,34 +211,37 @@ def translate_websearch(search_str: Optional[str], columns: Optional[Tuple[str, 
         return None
 
     # Lex into items: quoted phrases (optionally negated) or bare tokens.
-    items = []  # (negated: bool, words: List[str])
+    items = []  # (negated: bool, runs: List[List[str]])
     for token in _ITEM_RE.findall(search_str):
         negated = token.startswith('-')
         if negated:
             token = token[1:]
         words = _WORD_RE.findall(token)
-        if not token.startswith('"') and token.lower() != 'or':  # a lone OR is an operator, handled below
-            words = [word for word in words if word.lower() not in STOPWORDS]
-        if not words:
+        if token.startswith('"') or (not negated and token.lower() == 'or'):
+            # A quoted phrase keeps its stopwords; a bare OR is an operator, handled below.
+            runs = [words] if words else []
+        else:
+            runs = _drop_stopwords(words)
+        if not runs:
             continue  # pure punctuation, or only stopwords
-        items.append((negated, words))
+        items.append((negated, runs))
 
     if not items:
         return None
 
     # Split on OR (websearch: a bare, un-negated, unquoted "or"; we accept any lone "or" token).
-    groups: List[List[Tuple[bool, List[str]]]] = [[]]
-    for negated, words in items:
-        if not negated and len(words) == 1 and words[0].lower() == 'or':
+    groups: List[List[Tuple[bool, List[List[str]]]]] = [[]]
+    for negated, runs in items:
+        if not negated and len(runs) == 1 and [word.lower() for word in runs[0]] == ['or']:
             if groups[-1]:
                 groups.append([])
             continue
-        groups[-1].append((negated, words))
+        groups[-1].append((negated, runs))
 
     rendered_groups = []
     for group in groups:
-        positives = [_render_phrase(words) for negated, words in group if not negated]
-        negatives = [_render_phrase(words) for negated, words in group if negated]
+        positives = [_render_runs(runs) for negated, runs in group if not negated]
+        negatives = [_render_runs(runs) for negated, runs in group if negated]
         if not positives:
             # FTS5 NOT is binary; a group with only negatives is not expressible.  Postgres
             # would match "everything not containing the term" -- accepted divergence: skip.

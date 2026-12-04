@@ -1,11 +1,11 @@
 from datetime import datetime, timezone
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from modules.docs.lib import is_valid_author, split_authors, get_or_create_author_collection, \
     get_or_create_subject_collection, normalize_author, normalize_subject, split_subjects, is_valid_subject, \
-    search_authors_by_name, search_subjects_by_name, _search_docs
+    search_authors_by_name, search_subjects_by_name, _search_docs, _fetch_section_hints
 from modules.docs.models import Doc, DocSection
 from wrolpi.files.models import FileGroup
 
@@ -335,6 +335,44 @@ async def test_search_docs_attaches_section_hint_pdf(test_session, test_director
     assert hint['kind'] == 'pdf_page'
     assert hint['ordinal'] == 3
     assert hint['label'] == 'Page 3'
+
+
+@pytest.mark.asyncio
+async def test_section_hints_read_only_the_page_sections(test_session, test_directory):
+    """Hints are looked up among the sections of the requested FileGroups only.  The FTS match is limited to
+    those sections' rowids, so a word that matches thousands of sections elsewhere in the library is not
+    joined to every one of them (each join is a random read of a large section row)."""
+    page_fg, _ = _make_doc_with_sections(test_session, test_directory, 'page.pdf', 'application/pdf', [
+        (1, 'Page 1', 'cover page text'),
+        (2, 'Page 2', 'here is where mullen shows up'),
+    ])
+    other_fg, _ = _make_doc_with_sections(test_session, test_directory, 'other.pdf', 'application/pdf', [
+        (1, 'Page 1', 'mullen again'),
+        (2, 'Page 2', 'and mullen once more'),
+    ])
+
+    statements = []
+    engine = test_session.get_bind()
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        if 'doc_section_fts' in statement:
+            statements.append((statement, parameters))
+
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        hints = _fetch_section_hints(test_session, [page_fg.id], 'mullen')
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+
+    assert hints == {page_fg.id: dict(kind='pdf_page', ordinal=2, label='Page 2',
+                                      snippet='here is where [[WROLPI_HL]]mullen[[/WROLPI_HL]] shows up')}
+    assert other_fg.id not in hints
+
+    [(statement, parameters)] = statements
+    plan = test_session.connection().exec_driver_sql(f'EXPLAIN QUERY PLAN {statement}', parameters).fetchall()
+    [fts_step] = [row[3] for row in plan if 'doc_section_fts VIRTUAL TABLE' in row[3]]
+    # FTS5 writes "=" in its index string when the scan is limited by rowid: "INDEX 0:=M1", not "INDEX 0:M1".
+    assert ':=' in fts_step, f'The section match is not limited to the page: {plan}'
 
 
 @pytest.mark.asyncio

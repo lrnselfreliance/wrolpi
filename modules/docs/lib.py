@@ -491,9 +491,18 @@ def _fetch_section_hints(session, file_group_ids, search_str):
 
     # FTS5 auxiliary functions (snippet, rank) must be evaluated in the innermost SELECT that scans the
     # FTS table; the window function must live in a separate outer layer.
-    # The match is limited to the rowids of the requested docs' sections (read from covering indexes), so only
-    # those sections are joined; a common word may match thousands of sections elsewhere in the library.
+    # The match is limited to each requested doc's range of section rowids (read from covering indexes): a common
+    # word matches thousands of sections elsewhere in the library, and joining each to its large row is slow cold.
+    # One range per doc, not one lookup per section: FTS5 runs the whole MATCH again for every lookup.  A doc's
+    # sections are inserted together, so the range rarely holds another doc's; `ds.doc_id` drops those.
     sql = text('''
+        WITH page AS (
+            SELECT s.doc_id AS doc_id, MIN(s.id) AS first_id, MAX(s.id) AS last_id
+            FROM doc page_doc
+            JOIN doc_section s ON s.doc_id = page_doc.id
+            WHERE page_doc.file_group_id IN :ids
+            GROUP BY s.doc_id
+        )
         SELECT fg_id, kind, ordinal, label, snippet FROM (
             SELECT fg_id, kind, ordinal, label, snippet,
                    row_number() OVER (PARTITION BY fg_id
@@ -505,14 +514,13 @@ def _fetch_section_hints(session, file_group_ids, search_str):
                        ds.label AS label,
                        snippet(doc_section_fts, 0, '[[WROLPI_HL]]', '[[/WROLPI_HL]]', '…', 20) AS snippet,
                        doc_section_fts.rank AS fts_rank
-                FROM doc_section_fts
+                FROM page
+                CROSS JOIN doc_section_fts
                 JOIN doc_section ds ON ds.id = doc_section_fts.rowid
                 JOIN doc d ON d.id = ds.doc_id
                 WHERE doc_section_fts MATCH :q
-                  AND doc_section_fts.rowid IN (
-                      SELECT s.id FROM doc page_doc
-                      JOIN doc_section s ON s.doc_id = page_doc.id
-                      WHERE page_doc.file_group_id IN :ids)
+                  AND doc_section_fts.rowid BETWEEN page.first_id AND page.last_id
+                  AND ds.doc_id = page.doc_id
             )
         ) WHERE rn = 1
     ''').bindparams(bindparam('ids', expanding=True))

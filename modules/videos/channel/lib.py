@@ -217,30 +217,34 @@ async def search_channels_by_name(session: Session, name: str, limit: int = 5,
     # SQLite sorts by byte value; emulate the old locale-aware (en_US.UTF-8) ordering: compare
     # names case-insensitively and without spaces, ties broken with lowercase names first.
     name_order = (func.lower(func.replace(Collection.name, ' ', '')).asc(), Collection.name.desc())
+    # Choose the matching Channels by id (Collection names and covering indexes), then read only their rows: a
+    # channel row holds its yt-dlp info_json, so reading every row is slow from a cold disk cache.
+    name_filter = or_(
+        Collection.name.ilike(f'%{name}%'),
+        Collection.name.ilike(f'%{name_no_spaces}%'),
+    )
     if order_by_video_count:
-        stmt = session.query(Channel, func.count(Video.id).label('video_count')) \
-            .options(*Channel.json_options()) \
+        # A correlated count, not GROUP BY channel.id: grouping walks the channel table in rowid order, reading
+        # every row.
+        video_count = session.query(func.count(Video.id)).filter(Video.channel_id == Channel.id) \
+            .correlate(Channel).scalar_subquery()
+        stmt = session.query(Channel.id, video_count.label('video_count')) \
             .join(Collection) \
-            .filter(or_(
-            Collection.name.ilike(f'%{name}%'),
-            Collection.name.ilike(f'%{name_no_spaces}%'),
-        )) \
-            .outerjoin(Video, Video.channel_id == Channel.id) \
-            .group_by(Channel.id, Collection.id, Collection.name) \
+            .filter(name_filter) \
             .order_by(desc('video_count'), *name_order) \
             .limit(limit)
-        channels = [i[0] for i in stmt]
     else:
-        stmt = session.query(Channel) \
-            .options(*Channel.json_options()) \
+        stmt = session.query(Channel.id) \
             .join(Collection) \
-            .filter(or_(
-            Collection.name.ilike(f'%{name}%'),
-            Collection.name.ilike(f'%{name_no_spaces}%'),
-        )) \
+            .filter(name_filter) \
             .order_by(*name_order) \
             .limit(limit)
-        channels = stmt.all()
+    channel_ids = [i[0] for i in stmt]
+    if not channel_ids:
+        return []
+    by_id = {i.id: i for i in session.query(Channel).options(*Channel.json_options())
+             .filter(Channel.id.in_(channel_ids))}
+    channels = [by_id[i] for i in channel_ids]
     return channels
 
 

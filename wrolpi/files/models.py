@@ -84,6 +84,9 @@ class FileGroup(ModelHelper, Base):
         Index('file_group_published_datetime_idx', 'published_datetime'),
         Index('file_group_published_modified_datetime_idx', 'published_modified_datetime'),
         Index('file_group_size_ix', 'size'),
+        # Covers the file statistics (counts by mimetype, total size, total file count), so they are counted without
+        # reading every (large) file_group row.  The query must use this exact expression: json_array_length(files).
+        Index('file_group_statistics_idx', 'mimetype', 'size', text('json_array_length(files)')),
         # Covers reading the published date, size, and length of FileGroups looked up by id (a Channel's statistics,
         # a Video's neighbors): reading those rows themselves is a scattered page per FileGroup.  SQLite prefers the
         # rowid, so a query must name this index with INDEXED BY.

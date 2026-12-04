@@ -2,9 +2,9 @@
 """
 Merge the CSVs written by scripts/api_perf.py into one cross-host table.
 
-    python3 scripts/api_perf_compare.py perf_results/*.csv
-    python3 scripts/api_perf_compare.py perf_results/*.csv --sort hot --top 25
-    python3 scripts/api_perf_compare.py perf_results/*.csv --markdown > perf_results/summary.md
+    python3 scripts/api_perf_compare.py ~/.local/share/wrolpi-bench/runs/*.csv
+    python3 scripts/api_perf_compare.py ~/.local/share/wrolpi-bench/runs/*.csv --sort hot --top 25
+    python3 scripts/api_perf_compare.py ~/.local/share/wrolpi-bench/runs/*.csv --markdown > summary.md
 
 For each endpoint and host prints cold (ms, first request after an API restart) and hot median
 (ms, over the hot passes).  When several CSVs exist for the same host the newest one wins.

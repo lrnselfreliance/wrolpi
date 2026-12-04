@@ -685,7 +685,7 @@ async def test_search_videos_default_page_pagination(test_session, video_factory
         await assert_video_search(order_by='-published_datetime', assert_total=6)
         assert fast_path.called, 'the unfiltered date-ordered page should take the fast path'
         fast_path.reset_mock()
-        await assert_video_search(order_by='-published_datetime', search_str='a', assert_total=1)
+        await assert_video_search(order_by='-published_datetime', search_str='b', assert_total=1)
         await assert_video_search(order_by='-size', assert_total=6)
         assert not fast_path.called, 'searches and other orders use the generic query'
 
@@ -786,3 +786,14 @@ async def test_video_json_does_not_read_info_json(async_client, test_session, vi
         request, response = await async_client.get(f'/api/videos/{video.file_group_id}')
         assert response.status_code == HTTPStatus.OK
         assert 'description' not in response.json['file_group']['video']
+
+
+@pytest.mark.asyncio
+async def test_search_videos_stopwords(test_session, video_factory, assert_video_search):
+    """Stopwords are dropped from a search; a search of only stopwords matches nothing (as Postgres did)."""
+    solar = video_factory(title='the solar panel', with_video_file=True)
+    video_factory(title='the garden', with_video_file=True)
+    test_session.commit()
+
+    await assert_video_search(search_str='the', assert_ids=[])
+    await assert_video_search(search_str='the solar', assert_ids=[solar.id])

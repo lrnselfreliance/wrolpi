@@ -385,6 +385,9 @@ def _search_docs(session: Session, search_str=None, author=None, subject=None, l
     # Deep search matches all FTS columns (including d_text, the document contents); the default matches only
     # the much smaller a/b/c columns.
     match = fts.translate_websearch(search_str, None if deep else fts.ABC_COLUMNS) if search_str else None
+    if search_str and match is None:
+        # Nothing to search (punctuation or stopwords only); match nothing, like an empty websearch_to_tsquery.
+        return [], 0
 
     query = session.query(FileGroup).options(*FileGroup.json_options()).join(Doc, Doc.file_group_id == FileGroup.id)
 
@@ -488,6 +491,8 @@ def _fetch_section_hints(session, file_group_ids, search_str):
 
     # FTS5 auxiliary functions (snippet, rank) must be evaluated in the innermost SELECT that scans the
     # FTS table; the window function must live in a separate outer layer.
+    # The match is limited to the rowids of the requested docs' sections (read from covering indexes), so only
+    # those sections are joined; a common word may match thousands of sections elsewhere in the library.
     sql = text('''
         SELECT fg_id, kind, ordinal, label, snippet FROM (
             SELECT fg_id, kind, ordinal, label, snippet,
@@ -503,7 +508,11 @@ def _fetch_section_hints(session, file_group_ids, search_str):
                 FROM doc_section_fts
                 JOIN doc_section ds ON ds.id = doc_section_fts.rowid
                 JOIN doc d ON d.id = ds.doc_id
-                WHERE doc_section_fts MATCH :q AND d.file_group_id IN :ids
+                WHERE doc_section_fts MATCH :q
+                  AND doc_section_fts.rowid IN (
+                      SELECT s.id FROM doc page_doc
+                      JOIN doc_section s ON s.doc_id = page_doc.id
+                      WHERE page_doc.file_group_id IN :ids)
             )
         ) WHERE rn = 1
     ''').bindparams(bindparam('ids', expanding=True))

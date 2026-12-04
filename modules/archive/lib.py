@@ -1323,9 +1323,11 @@ def search_archives(session: Session, search_str: str, domain: str, limit: int, 
     fts_join = ''
     headline_columns = ''
     # The fast (deep=False) search only matches the a/b/c FTS columns; deep also matches d
-    # (page contents).  `file_group_search` returns None when the search string is unusable, in
-    # which case we behave as if no search was requested.
+    # (page contents).  `file_group_search` returns None when the search string has nothing to search
+    # (punctuation or stopwords only); that matches nothing, like an empty websearch_to_tsquery did.
     file_group_search = fts.file_group_search(search_str, deep=deep) if search_str else None
+    if search_str and not file_group_search:
+        return [], 0
     if file_group_search:
         # A search_str was provided by the user, modify the query to filter by it.  Rank and
         # snippets come from a subquery (FTS5 auxiliary functions cannot mix with some SELECT shapes).

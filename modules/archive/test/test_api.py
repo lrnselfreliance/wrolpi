@@ -80,9 +80,16 @@ async def test_archives_search(test_session, archive_directory, archive_factory,
     data = {'search_str': 'baz', 'domain': 'example.org', 'deep': True}
     await check_results(async_client, data, [3, ])
 
-    # 1's title contains "my".  Postgres ignored this stopword; FTS5 has no stopwords, so it matches.
+    # 1's title contains "my", a stopword.  A search of only stopwords matches nothing (as Postgres did), rather
+    # than listing every archive.
     data = {'search_str': 'my', 'deep': True}
-    await check_results(async_client, data, [1, ])
+    await check_results(async_client, data, [])
+    # "my archive" is a search for "archive", which all three titles contain.
+    request, response = await async_client.post('/api/archive/search',
+                                                content=json.dumps({'search_str': 'archive', 'deep': True}))
+    archive_ids = [i['id'] for i in response.json['file_groups']]
+    assert len(archive_ids) == 3
+    await check_results(async_client, {'search_str': 'my archive', 'deep': True}, archive_ids)
 
     # 3's title contains "third", found by the default (fast) search and the deep search.
     data = {'search_str': 'third'}

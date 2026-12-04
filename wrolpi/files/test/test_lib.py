@@ -2317,3 +2317,45 @@ def test_file_statistics_read_only_an_index(test_session, test_directory, make_f
     table_cursors = {i[2] for i in program if i[1] == 'OpenRead' and i[3] == root_page[0]}
     table_reads = [i for i in program if i[1] in ('Column', 'SeekRowid', 'NotExists', 'Seek') and i[2] in table_cursors]
     assert not table_reads, table_reads
+
+
+@pytest.mark.parametrize('headline', [False, True])
+def test_search_files_pages_inside_fts(test_session, test_directory, headline):
+    """A search with no other filters ranks, pages and counts inside the FTS index, so only the page's rows are read
+    from file_group (a common term can match most of the library).  Results match the filtered (joined) query."""
+    for i in range(1, 7):
+        path = test_directory / f'doc{i}.txt'
+        path.write_text('x')
+        file_group = FileGroup.from_paths(test_session, path)
+        # Each file mentions "solar" a different number of times, so the ranking is strict.
+        file_group.title = file_group.a_text = ' '.join(['solar'] * i + ['filler'] * 10)
+    unrelated = test_directory / 'unrelated.txt'
+    unrelated.write_text('x')
+    FileGroup.from_paths(test_session, unrelated).a_text = 'garden'
+    test_session.commit()
+
+    # Oracle: the same search with a filter that matches every file takes the joined query.
+    expected, expected_total = lib.search_files(test_session, 'solar', 10, 0, path='doc', headline=headline)
+    expected_ids = [i['id'] for i in expected]
+    assert expected_total == 6 and len(expected_ids) == 6
+
+    with mock.patch.object(lib, 'handle_file_group_search_results', wraps=lib.handle_file_group_search_results) \
+            as page_query, \
+            mock.patch.object(lib, 'count_file_groups', wraps=lib.count_file_groups) as count_query:
+        pages = [lib.search_files(test_session, 'solar', 2, offset, headline=headline) for offset in (0, 2, 4, 6)]
+
+    assert [total for _, total in pages] == [6, 6, 6, 6]
+    assert [[i['id'] for i in files] for files, _ in pages] == [expected_ids[0:2], expected_ids[2:4], expected_ids[4:6], []]
+    if headline:
+        def headlines(files):
+            return [(i['title_headline'], i['b_headline'], i['c_headline'], i['d_headline']) for i in files]
+
+        assert headlines([i for files, _ in pages for i in files]) == headlines(expected)
+        assert all('<b>solar</b>' in i['title_headline'] for i in expected)
+
+    # Paged inside the FTS subquery; counted without touching file_group.
+    for call in page_query.call_args_list:
+        statement = call.args[1]
+        assert re.search(r'ORDER BY rank\s+LIMIT :limit OFFSET :offset\s*\)', statement), statement
+    for call in count_query.call_args_list:
+        assert 'file_group fg' not in call.args[1] and 'file_group_fts' in call.args[1], call.args[1]

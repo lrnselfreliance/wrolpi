@@ -385,6 +385,9 @@ def _search_docs(session: Session, search_str=None, author=None, subject=None, l
     # Deep search matches all FTS columns (including d_text, the document contents); the default matches only
     # the much smaller a/b/c columns.
     match = fts.translate_websearch(search_str, None if deep else fts.ABC_COLUMNS) if search_str else None
+    if search_str and match is None:
+        # Nothing to search (punctuation or stopwords only); match nothing, like an empty websearch_to_tsquery.
+        return [], 0
 
     query = session.query(FileGroup).options(*FileGroup.json_options()).join(Doc, Doc.file_group_id == FileGroup.id)
 

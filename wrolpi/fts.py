@@ -144,6 +144,19 @@ FTS_TABLE_PREFIXES = ('file_group_fts', 'doc_section_fts', 'repository_fts')
 _ITEM_RE = re.compile(r'-?"[^"]*"?|\S+')
 _WORD_RE = re.compile(r'\w+', re.UNICODE)
 
+# Postgres' english stopword list (snowball `english.stop`), which `websearch_to_tsquery('english', ...)` dropped
+# from every query.  FTS5 indexes these words, so unquoted terms drop them at query time: a stopword matches most
+# of the library, which made it slow (its doclist is read in full) and narrowed results to files that happen to
+# contain it.  Quoted phrases keep them.
+STOPWORDS = frozenset('''
+    i me my myself we our ours ourselves you your yours yourself yourselves he him his himself she her hers herself
+    it its itself they them their theirs themselves what which who whom this that these those am is are was were be
+    been being have has had having do does did doing a an the and but if or because as until while of at by for with
+    about against between into through during before after above below to from up down in out on off over under
+    again further then once here there when where why how all any both each few more most other some such no nor
+    not only own same so than too very s t can will just don should now
+'''.split())
+
 
 def _render_phrase(words: List[str]) -> str:
     """Render sanitized words as a (safe) FTS5 phrase: every term is double-quoted."""
@@ -154,7 +167,7 @@ def translate_websearch(search_str: Optional[str], columns: Optional[Tuple[str, 
     """Translate a websearch-style query (Postgres `websearch_to_tsquery` semantics) to FTS5.
 
     Supported semantics: bare words are ANDed, "double quotes" form phrases, `-term` excludes,
-    a bare OR separates groups.  All user tokens end up inside double-quotes so no FTS5 syntax
+    a bare OR separates groups.  Unquoted `STOPWORDS` are dropped, as Postgres did.  All user tokens end up inside double-quotes so no FTS5 syntax
     can be injected; the output either parses or is None (nothing usable to search).
 
     Punctuation is stripped from terms (`C++` -> `"C"`, `e.g.` -> the phrase `"e g"`).  This is
@@ -166,11 +179,13 @@ def translate_websearch(search_str: Optional[str], columns: Optional[Tuple[str, 
     `columns` restricts matching to the given FTS columns (the fast/abc path).
 
     >>> translate_websearch('two words')
-    '("two" AND "words")'
+    '(("two" AND "words"))'
     >>> translate_websearch('"a phrase" -excluded')
-    '(("a phrase") NOT "excluded")'
+    '((("a phrase") NOT "excluded"))'
     >>> translate_websearch('cat OR dog')
-    '("cat") OR ("dog")'
+    '(("cat")) OR (("dog"))'
+    >>> translate_websearch('the cat') == translate_websearch('cat')
+    True
     """
     if not search_str or not search_str.strip():
         return None
@@ -182,8 +197,10 @@ def translate_websearch(search_str: Optional[str], columns: Optional[Tuple[str, 
         if negated:
             token = token[1:]
         words = _WORD_RE.findall(token)
+        if not token.startswith('"') and token.lower() != 'or':  # a lone OR is an operator, handled below
+            words = [word for word in words if word.lower() not in STOPWORDS]
         if not words:
-            continue  # pure punctuation
+            continue  # pure punctuation, or only stopwords
         items.append((negated, words))
 
     if not items:

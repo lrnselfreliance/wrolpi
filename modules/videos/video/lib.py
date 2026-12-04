@@ -227,6 +227,9 @@ def search_videos(
     # Rank/snippets come from a subquery so they stay valid if a caller adds window functions.
     fts_search = fts.file_group_search_join(search_str, deep=deep, headlines=bool(headline)) \
         if search_str else None
+    if search_str and not fts_search:
+        # Nothing to search (punctuation or stopwords only); match nothing, like an empty websearch_to_tsquery.
+        return [], 0
     if fts_search:
         select_columns = f'fg.id, {fts_search.rank_select}'
         joins.append(fts_search.join)

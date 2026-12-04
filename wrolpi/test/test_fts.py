@@ -28,6 +28,16 @@ from wrolpi import fts
     ('the cat OR the dog', '(("cat")) OR (("dog"))'),
     ('solar -the', '(("solar"))'),
     ("won't stop", '(("won" AND "stop"))'),
+    # A stopword inside a punctuation-joined token is still indexed between its neighbors, so the words around it
+    # are not adjacent: each run of kept words is ANDed instead of being joined into one phrase.
+    ('mother-in-law', '((("mother" AND "law")))'),
+    ('end-to-end', '((("end" AND "end")))'),
+    ('state-of-the-art design', '((("state" AND "art") AND "design"))'),
+    ('cooking -mother-in-law', '((("cooking") NOT ("mother" AND "law")))'),
+    ('the-solar-panel', '(("solar panel"))'),  # leading and trailing stopwords leave one run
+    # Only a bare "or" is the OR operator; a negated "or" is a stopword like any other.
+    ('-or', None),
+    ('solar -or', '(("solar"))'),
     # Quoted phrases keep their stopwords so the phrase still has to match in order.
     ('"the matrix"', '(("the matrix"))'),
     ('"the" solar', '(("the" AND "solar"))'),
@@ -61,6 +71,33 @@ def test_stopwords_search(fts_db):
     assert search('the solar panel') == [1, 2]
     assert search('solar panel') == [1, 2]
     assert search('"the solar"') == [1]
+
+
+def test_stopwords_inside_compound_words_search(fts_db):
+    """A hyphenated word with a stopword inside it matches the text it was indexed from, and can be excluded."""
+    docs = {
+        1: 'my mother-in-law visits',
+        2: 'an end-to-end test',
+        3: 'rock-and-roll music',
+        4: 'cooking with my mother',
+        5: 'cooking for my mother-in-law',
+        6: 'solar or wind',
+        7: 'solar panel',
+    }
+    for rowid, text in docs.items():
+        fts_db.execute('INSERT INTO file_group (id, a_text) VALUES (?, ?)', (rowid, text))
+
+    def search(query):
+        match = fts.translate_websearch(query)
+        return [row[0] for row in fts_db.execute(
+            'SELECT rowid FROM file_group_fts WHERE file_group_fts MATCH ? ORDER BY rowid', (match,))]
+
+    assert search('mother-in-law') == [1, 5]
+    assert search('end-to-end') == [2]
+    assert search('rock-and-roll') == [3]
+    assert search('cooking -mother-in-law') == [4]
+    # A negated "or" is dropped like any stopword; it does not exclude documents that contain "or".
+    assert search('solar -or') == search('solar') == [6, 7]
 
 
 def test_translate_websearch_columns():

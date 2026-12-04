@@ -2285,6 +2285,40 @@ def test_sha256_files(test_directory):
     assert lib.sha256_files([video], known=known) == {video: (0, hashlib.sha256(b'video changed').hexdigest())}
 
 
+def test_file_statistics_read_only_an_index(test_session, test_directory, make_files_structure):
+    """The file statistics are counted from a covering index, never from the file_group rows.  A row holds the
+    file's indexed text, so reading every row of a large library from a cold disk cache took minutes."""
+    make_files_structure(['video.mp4', 'doc.pdf', 'doc.txt'])
+    FileGroup.from_paths(test_session, test_directory / 'video.mp4')
+    FileGroup.from_paths(test_session, test_directory / 'doc.pdf', test_directory / 'doc.txt')
+    test_session.commit()
+
+    statements = []
+    connection = test_session.connection().connection.dbapi_connection
+    connection.set_trace_callback(lambda sql: statements.append(sql) if 'total_count' in sql else None)
+    try:
+        statistics = lib.get_file_statistics(test_session)
+    finally:
+        connection.set_trace_callback(None)
+    assert statistics['total_count'] == 3
+
+    [statement] = statements
+    plan = [i[3] for i in connection.execute(f'EXPLAIN QUERY PLAN {statement}')]
+    file_group_steps = [i for i in plan if re.match(r'(SEARCH|SCAN) file_group\b', i)]
+    assert file_group_steps, plan
+    for step in file_group_steps:
+        assert 'INDEX file_group_statistics_idx' in step, plan
+
+    # Older SQLite (3.46) labels this step "USING INDEX", not "COVERING INDEX", because it opens the table with a
+    # deferred seek; the seek happens only if a table column is read.  So check the bytecode: nothing reads a
+    # column (or seeks a row) from the file_group table cursor.
+    [root_page] = connection.execute("SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = 'file_group'")
+    program = list(connection.execute(f'EXPLAIN {statement}'))
+    table_cursors = {i[2] for i in program if i[1] == 'OpenRead' and i[3] == root_page[0]}
+    table_reads = [i for i in program if i[1] in ('Column', 'SeekRowid', 'NotExists', 'Seek') and i[2] in table_cursors]
+    assert not table_reads, table_reads
+
+
 @pytest.mark.parametrize('headline', [False, True])
 def test_search_files_pages_inside_fts(test_session, test_directory, headline):
     """A search with no other filters ranks, pages and counts inside the FTS index, so only the page's rows are read

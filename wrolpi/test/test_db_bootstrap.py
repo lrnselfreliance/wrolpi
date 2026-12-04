@@ -410,7 +410,11 @@ def test_migrations_match_models(test_directory):
     with engine.connect() as conn:
         context = MigrationContext.configure(conn, opts={'include_object': include_object, 'render_as_batch': True})
         diffs = compare_metadata(context, Base.metadata)
+        # compare_metadata skips expression indexes, so check by name that every model index was migrated.
+        db_indexes = {i for i, in conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type = 'index'")}
     assert not diffs, diffs
+    model_indexes = {i.name for name in model_tables for i in Base.metadata.tables[name].indexes}
+    assert model_indexes <= db_indexes, f'Model indexes without a migration: {model_indexes - db_indexes}'
 
 
 def test_bootstrap_lock(test_directory):

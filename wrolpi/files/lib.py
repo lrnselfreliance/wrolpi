@@ -1912,14 +1912,19 @@ async def search_file_suggestion_count(session: Session, search_str: str, tag_na
     wheres, params = months_selector_to_where(wheres, params, months)
     wheres, params = date_range_to_where(wheres, params, from_year, to_year)
 
-    joins = "\n".join(joins)
-    wheres = 'WHERE ' + "\nAND ".join(wheres) if wheres else ''
-    stmt = f'''
-        SELECT COUNT(*) AS estimate
-        FROM file_group fg
-            {joins}
-        {wheres}
-    '''
+    if deep_match and len(wheres) == 1:
+        # Only the search string: count inside the FTS index.  Joining each match to its (large) file_group row is
+        # a random read per match, which is slow from a cold disk cache for a common word.
+        stmt = 'SELECT COUNT(*) AS estimate FROM file_group_fts WHERE file_group_fts MATCH :fts_match'
+    else:
+        joins = "\n".join(joins)
+        wheres = 'WHERE ' + "\nAND ".join(wheres) if wheres else ''
+        stmt = f'''
+            SELECT COUNT(*) AS estimate
+            FROM file_group fg
+                {joins}
+            {wheres}
+        '''
     logger.debug(f'search_file_suggestion_count: {stmt} {params}')
 
     with session_curs(session) as curs:

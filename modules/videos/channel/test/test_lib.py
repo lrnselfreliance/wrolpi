@@ -166,6 +166,35 @@ async def test_search_channels_by_name(test_session, channel_factory, video_fact
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('order_by_video_count', [False, True])
+async def test_search_channels_by_name_reads_only_matching_rows(test_session, channel_factory, video_factory,
+                                                               order_by_video_count):
+    """Matching Channels are found from their Collection names and indexes; only the matches' channel rows are read.
+    A channel row holds its yt-dlp info_json, so scanning every row took seconds from a cold disk cache."""
+    foo = channel_factory(name='Foo')
+    channel_factory(name='Bar')
+    video_factory(channel_id=foo.id)
+    test_session.commit()
+
+    statements = []
+    connection = test_session.connection().connection.dbapi_connection
+    connection.set_trace_callback(lambda sql: statements.append(sql) if 'channel' in sql else None)
+    try:
+        channels = await lib.search_channels_by_name(test_session, 'foo', order_by_video_count=order_by_video_count)
+    finally:
+        connection.set_trace_callback(None)
+    assert [i.name for i in channels] == ['Foo']
+
+    for statement in statements:
+        if not statement.lstrip().upper().startswith(('SELECT', 'WITH')):
+            continue
+        plan = [i[3] for i in connection.execute(f'EXPLAIN QUERY PLAN {statement}')]
+        for step in plan:
+            if re.match(r'(SEARCH|SCAN) channel\b', step):
+                assert 'COVERING INDEX' in step or 'INTEGER PRIMARY KEY' in step, (statement, plan)
+
+
+@pytest.mark.asyncio
 async def test_tag_channel_existing(async_client, test_session, test_directory, channel_factory, tag_factory,
                                     video_factory, test_channels_config, await_switches):
     """A Channel already in a Tag's directory can still be tagged."""

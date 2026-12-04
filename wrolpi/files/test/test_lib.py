@@ -2398,3 +2398,38 @@ def test_file_statistics_index_does_not_serve_mimetype_lookups(test_session, vid
 
     plan = [i[3] for i in connection.execute("EXPLAIN QUERY PLAN SELECT COUNT(*) FROM file_group WHERE mimetype = 'a/b'")]
     assert not any('file_group_statistics_idx' in i for i in plan), plan
+
+
+@pytest.mark.asyncio
+async def test_search_file_suggestion_count_counts_inside_fts(test_session, test_directory, make_files_structure):
+    """With only a search string, the estimates are counted from the FTS index alone: joining each match to its
+    (large) file_group row is a random read per match, which took most of a minute from a cold disk cache."""
+    make_files_structure(['solar panel.txt', 'solar wiring.txt', 'garden.txt'])
+    for path, text in [('solar panel.txt', 'roof'), ('solar wiring.txt', 'the roof wiring'), ('garden.txt', 'roof')]:
+        file_group = FileGroup.from_paths(test_session, test_directory / path)
+        file_group.a_text = path
+        file_group.d_text = text
+        file_group.mimetype = 'text/plain'
+    test_session.commit()
+
+    statements = []
+    connection = test_session.connection().connection.dbapi_connection
+    connection.set_trace_callback(lambda sql: statements.append(sql) if 'estimate' in sql else None)
+    try:
+        assert await lib.search_file_suggestion_count(test_session, 'solar', [], []) == \
+               dict(file_groups=2, file_groups_deep=2)
+        assert await lib.search_file_suggestion_count(test_session, 'roof', [], []) == \
+               dict(file_groups=0, file_groups_deep=3)
+    finally:
+        connection.set_trace_callback(None)
+
+    assert statements
+    for statement in statements:
+        plan = [i[3] for i in connection.execute(f'EXPLAIN QUERY PLAN {statement}')]
+        assert not any(re.match(r'(SEARCH|SCAN) (file_group|fg)\b', i) for i in plan), plan
+
+    # Other filters still apply to the matches.
+    assert await lib.search_file_suggestion_count(test_session, 'roof', [], ['text']) == \
+           dict(file_groups=0, file_groups_deep=3)
+    assert await lib.search_file_suggestion_count(test_session, 'roof', [], ['video']) == \
+           dict(file_groups=0, file_groups_deep=0)

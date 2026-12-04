@@ -1163,9 +1163,9 @@ async def get_statistics(session: Session):
                          -- total videos
                          COUNT(v.id)                                                                        AS "videos",
                          -- total videos downloaded over the past week/month/year
-                         COUNT(v.id) FILTER (WHERE published_datetime >= datetime('now', '-7 days'))  AS "week",
-                         COUNT(v.id) FILTER (WHERE published_datetime >= datetime('now', '-1 month')) AS "month",
-                         COUNT(v.id) FILTER (WHERE published_datetime >= datetime('now', '-1 year'))  AS "year",
+                         COUNT(v.id) FILTER (WHERE fg.published_datetime >= datetime('now', '-7 days'))  AS "week",
+                         COUNT(v.id) FILTER (WHERE fg.published_datetime >= datetime('now', '-1 month')) AS "month",
+                         COUNT(v.id) FILTER (WHERE fg.published_datetime >= datetime('now', '-1 year'))  AS "year",
                          -- sum of all video lengths in seconds
                          COALESCE(SUM(fg.length), 0)                                                  AS "sum_duration",
                          -- sum of all video file sizes
@@ -1175,12 +1175,13 @@ async def get_statistics(session: Session):
                          -- Videos may or may not have comments.
                          COUNT(v.id) FILTER ( WHERE v.have_comments = TRUE )                                AS "have_comments",
                          COUNT(v.id) FILTER ( WHERE v.have_comments = FALSE AND v.comments_failed = FALSE
-                             and fg.censored = false and
-                                                    fg.url is not null)                                     AS "missing_comments",
+                             AND fg.censored = FALSE AND fg.url IS NOT NULL)                                AS "missing_comments",
                          COUNT(v.id) FILTER ( WHERE v.comments_failed = TRUE )                              AS "failed_comments",
                          COUNT(v.id) FILTER ( WHERE fg.censored = TRUE )                                    as "censored_videos"
-                     FROM video v
-                              LEFT JOIN file_group fg on v.file_group_id = fg.id
+                     -- Both tables' rows are wide (ffprobe_json, indexed text); read only their covering indexes.
+                     FROM video v INDEXED BY video_statistics_idx
+                              LEFT JOIN file_group fg INDEXED BY file_group_published_size_length_idx
+                                        ON v.file_group_id = fg.id
                      ''')
         video_stats = dict(curs.fetchone())
 
@@ -1191,8 +1192,9 @@ async def get_statistics(session: Session):
                      SELECT strftime('%Y-%m-01 00:00:00', fg.published_datetime) AS "month",
                             COUNT(video.id)                                      AS "count",
                             SUM(fg.size)                                         AS "size"
-                     FROM video
-                              LEFT JOIN file_group fg on video.file_group_id = fg.id
+                     FROM video INDEXED BY video_statistics_idx
+                              LEFT JOIN file_group fg INDEXED BY file_group_published_size_length_idx
+                                        ON video.file_group_id = fg.id
                      WHERE fg.published_datetime IS NOT NULL
                        AND fg.published_datetime >= datetime('now', 'start of month', '-24 months')
                        AND fg.published_datetime < datetime('now', 'start of month')

@@ -36,6 +36,8 @@ class Video(ModelHelper, Base):
         # Covers a Channel's Videos: video rows are wide (ffprobe_json), so finding a Channel's FileGroups must not
         # read them.
         Index('video_channel_file_group_idx', 'channel_id', 'file_group_id'),
+        # Covers the Video statistics (every Video's FileGroup and comment state) without reading the wide rows.
+        Index('video_statistics_idx', 'file_group_id', 'have_comments', 'comments_failed'),
         Index('video_source_id_idx', 'source_id'),
         Index('video_view_count_idx', 'view_count'),
         # Do not reuse ids of deleted Videos (AUTOINCREMENT keeps a sequence table).

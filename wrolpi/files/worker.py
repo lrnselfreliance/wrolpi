@@ -24,6 +24,8 @@ from wrolpi.common import apply_modelers, apply_refresh_cleanup
 from wrolpi.common import get_media_directory, logger, wrol_mode_enabled
 from wrolpi.config_version import count_config_change_curs
 from wrolpi.db import get_db_session, get_db_curs, session_curs
+from wrolpi.db_vacuum import vacuum_skip_reason, vacuum_database
+from wrolpi.downloader import download_manager
 from wrolpi.events import Events
 from wrolpi.vars import PYTEST
 from wrolpi.files.progress import save_recently_viewed_config
@@ -51,6 +53,9 @@ PROGRESS_UPDATE_INTERVAL = 100
 
 # Log if jobs sit queued while the worker reports idle for this long.
 QUEUE_STALL_SECONDS = 30
+
+# How long a vacuum after a global refresh waits for running downloads to finish before giving up until the next one.
+VACUUM_DOWNLOAD_WAIT = 600
 
 __all__ = [
     'FileGroupDiff',
@@ -684,6 +689,7 @@ class FileWorker(FileMoveMixin, FileReorganizeMixin):
             from wrolpi.db import get_db_curs
             with get_db_curs(commit=True) as curs:
                 curs.execute('PRAGMA optimize')
+            await self._vacuum_if_scattered()
 
             flags.refresh_complete.set()
             flags.global_refresh_active.clear()
@@ -696,6 +702,36 @@ class FileWorker(FileMoveMixin, FileReorganizeMixin):
         self._complete_job(task.job_id)
 
         self.reset_status()
+
+    async def _vacuum_if_scattered(self):
+        """Rewrite the database when its indexes have scattered, after downloads stop (see wrolpi.db_vacuum)."""
+        if wrol_mode_enabled():
+            return
+        try:
+            if reason := await asyncio.to_thread(vacuum_skip_reason):
+                logger.info(f'Not vacuuming the database: {reason}')
+                return
+            self.update_status(status='optimizing', operation_total=0, operation_processed=0, operation_percent=0)
+            flags.db_vacuum_active.set()
+            try:
+                if not await self._wait_for_downloads_to_stop():
+                    logger.warning('Not vacuuming the database: downloads did not stop')
+                    return
+                await asyncio.to_thread(vacuum_database)
+            finally:
+                flags.db_vacuum_active.clear()
+        except Exception as e:
+            logger.error('Failed to vacuum the database', exc_info=e)
+
+    @staticmethod
+    async def _wait_for_downloads_to_stop() -> bool:
+        """Wait for running downloads to finish (`db_vacuum_active` keeps new ones from starting)."""
+        deadline = time.monotonic() + VACUUM_DOWNLOAD_WAIT
+        while download_manager.processing_domains:
+            if time.monotonic() > deadline:
+                return False
+            await asyncio.sleep(5)
+        return True
 
     async def _upsert_file_groups(self, diffs: list[FileGroupDiff]):
         """Insert new FileGroups or update modified ones."""

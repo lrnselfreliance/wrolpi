@@ -10,6 +10,7 @@ from sqlalchemy import text
 from wrolpi import flags
 from wrolpi.conftest import await_switches
 from wrolpi.dates import from_timestamp
+from wrolpi.downloader import download_manager
 from wrolpi.vars import IS_MACOS
 from wrolpi.files.models import FileGroup
 from wrolpi.files.worker import (
@@ -1330,6 +1331,64 @@ async def test_refresh_complete_flag_not_set_on_partial_refresh(async_client, te
 
     # Flag should NOT be set after partial refresh
     assert flags.refresh_complete.is_set() is False
+
+
+@pytest.mark.asyncio
+async def test_global_refresh_vacuums_scattered_database(async_client, test_session, test_directory,
+                                                         make_files_structure, flags_lock):
+    """A global refresh vacuums a scattered database while downloads are held back, before it completes."""
+    flags.refresh_complete.clear()
+    make_files_structure(['docs/file1.txt'])
+    during = dict()
+
+    def vacuum(*_):
+        during['refresh_complete'] = flags.refresh_complete.is_set()
+        during['db_vacuum_active'] = flags.db_vacuum_active.is_set()
+        during['status'] = file_worker.status['status']
+
+    with mock.patch('wrolpi.files.worker.vacuum_skip_reason', return_value=None), \
+            mock.patch('wrolpi.files.worker.vacuum_database', side_effect=vacuum):
+        file_worker.private_queue.put_nowait(FileTask(FileTaskType.refresh, [test_directory], count=1))
+        await file_worker.process_queue()
+
+    assert during == {'refresh_complete': False, 'db_vacuum_active': True, 'status': 'optimizing'}
+    assert flags.db_vacuum_active.is_set() is False
+    assert flags.refresh_complete.is_set() is True
+
+
+@pytest.mark.asyncio
+async def test_vacuum_skipped(async_client, test_session, flags_lock):
+    """No vacuum when the database is in order, or when downloads do not stop in time; downloads resume after."""
+    with mock.patch('wrolpi.files.worker.vacuum_skip_reason', return_value='The sampled indexes are in order'), \
+            mock.patch('wrolpi.files.worker.vacuum_database') as vacuum_database:
+        await file_worker._vacuum_if_scattered()
+    vacuum_database.assert_not_called()
+
+    with mock.patch('wrolpi.files.worker.vacuum_skip_reason', return_value=None), \
+            mock.patch('wrolpi.files.worker.vacuum_database') as vacuum_database, \
+            mock.patch('wrolpi.files.worker.VACUUM_DOWNLOAD_WAIT', 0), \
+            mock.patch.object(type(download_manager), 'processing_domains', ['example.com']):
+        await file_worker._vacuum_if_scattered()
+    vacuum_database.assert_not_called()
+    assert flags.db_vacuum_active.is_set() is False
+
+    # A failed VACUUM does not fail the refresh, and releases the downloads.
+    with mock.patch('wrolpi.files.worker.vacuum_skip_reason', return_value=None), \
+            mock.patch('wrolpi.files.worker.vacuum_database', side_effect=OSError('disk full')):
+        await file_worker._vacuum_if_scattered()
+    assert flags.db_vacuum_active.is_set() is False
+
+
+def test_downloads_wait_for_vacuum(flags_lock):
+    flags.db_vacuum_active.set()
+    try:
+        with mock.patch('wrolpi.downloader.PYTEST', False), \
+                mock.patch.object(type(download_manager), 'is_disabled', False), \
+                mock.patch.object(type(download_manager), 'is_stopped', False), \
+                mock.patch('wrolpi.downloader.is_secondary', return_value=False):
+            assert download_manager.blocked_download_reason() == 'database is being vacuumed'
+    finally:
+        flags.db_vacuum_active.clear()
 
 
 @pytest.mark.asyncio

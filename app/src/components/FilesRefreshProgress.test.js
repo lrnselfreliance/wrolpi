@@ -37,6 +37,15 @@ describe('FilesRefreshProgress', () => {
         expect(screen.getByText('Rename tools: Planning')).toBeInTheDocument();
     });
 
+    it('labels the database vacuum that ends a global refresh', () => {
+        renderProgress({
+            ...moving, status: 'optimizing', task_type: 'refresh', paths: ['/media/wrolpi'], operation_total: 0,
+            operation_processed: 0, operation_percent: 0,
+        });
+        expect(screen.getByText('Optimizing database')).toBeInTheDocument();
+        expect(screen.getByText('Optimizing database...')).toBeInTheDocument();
+    });
+
     it('shows nothing while idle', () => {
         renderProgress({...moving, status: 'idle'});
         expect(screen.queryByText(/Move|Rename/)).not.toBeInTheDocument();

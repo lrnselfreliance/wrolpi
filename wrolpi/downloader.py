@@ -850,6 +850,9 @@ class DownloadManager:
         if self.is_stopped:
             # DownloadManager has been stopped and system is probably restarting.
             return 'download manager stopped'
+        if flags.db_vacuum_active.is_set():
+            # A download's writes would wait for the VACUUM, and fail after `busy_timeout`.
+            return 'database is being vacuumed'
         if not flags.have_internet.is_set():
             # Do not download without internet.
             return 'no internet'

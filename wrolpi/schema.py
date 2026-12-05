@@ -132,6 +132,7 @@ class SettingsRequest:
 class FlagsStatusResponse:
     backup_running: bool
     db_up: bool
+    db_vacuum_active: bool
     file_worker_busy: bool
     file_worker_cleanup: bool
     file_worker_counting: bool

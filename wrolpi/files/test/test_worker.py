@@ -1379,16 +1379,51 @@ async def test_vacuum_skipped(async_client, test_session, flags_lock):
     assert flags.db_vacuum_active.is_set() is False
 
 
-def test_downloads_wait_for_vacuum(flags_lock):
+def test_vacuum_blocks_new_downloads_only(flags_lock):
+    """While the database is vacuumed no download starts, but `can_download`, which `cancel_wrapper` polls to cancel
+    running downloads, does not change."""
+    with mock.patch('wrolpi.downloader.PYTEST', False), \
+            mock.patch.object(type(download_manager), 'is_disabled', False), \
+            mock.patch.object(type(download_manager), 'is_stopped', False), \
+            mock.patch('wrolpi.downloader.is_secondary', return_value=False):
+        before = download_manager.blocked_download_reason()
+        flags.db_vacuum_active.set()
+        try:
+            assert download_manager.blocked_start_reason() == 'database is being vacuumed'
+            assert download_manager.blocked_download_reason() == before
+        finally:
+            flags.db_vacuum_active.clear()
+
+
+@pytest.mark.asyncio
+async def test_vacuum_dispatches_no_downloads(async_client, test_session, flags_lock):
     flags.db_vacuum_active.set()
     try:
-        with mock.patch('wrolpi.downloader.PYTEST', False), \
-                mock.patch.object(type(download_manager), 'is_disabled', False), \
-                mock.patch.object(type(download_manager), 'is_stopped', False), \
-                mock.patch('wrolpi.downloader.is_secondary', return_value=False):
-            assert download_manager.blocked_download_reason() == 'database is being vacuumed'
+        with mock.patch.object(download_manager, '_dispatch_new_downloads') as dispatch:
+            await download_manager.dispatch_downloads()
+        dispatch.assert_not_called()
     finally:
         flags.db_vacuum_active.clear()
+
+
+@pytest.mark.asyncio
+async def test_vacuum_waits_for_running_download(async_client, test_session, flags_lock):
+    """The VACUUM starts only after a running download has finished."""
+    domains = ['example.com']
+    with mock.patch('wrolpi.files.worker.vacuum_skip_reason', return_value=None), \
+            mock.patch('wrolpi.files.worker.vacuum_database') as vacuum_database, \
+            mock.patch('wrolpi.files.worker.VACUUM_DOWNLOAD_POLL', 0.01), \
+            mock.patch.object(type(download_manager), 'processing_domains', new_callable=mock.PropertyMock,
+                              return_value=domains):
+        task = asyncio.create_task(file_worker._vacuum_if_scattered())
+        await asyncio.sleep(0.1)
+        assert flags.db_vacuum_active.is_set() is True
+        vacuum_database.assert_not_called()
+
+        domains.clear()  # The download finished.
+        await asyncio.wait_for(task, 5)
+    vacuum_database.assert_called_once()
+    assert flags.db_vacuum_active.is_set() is False
 
 
 @pytest.mark.asyncio

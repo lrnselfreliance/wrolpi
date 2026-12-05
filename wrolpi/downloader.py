@@ -850,9 +850,6 @@ class DownloadManager:
         if self.is_stopped:
             # DownloadManager has been stopped and system is probably restarting.
             return 'download manager stopped'
-        if flags.db_vacuum_active.is_set():
-            # A download's writes would wait for the VACUUM, and fail after `busy_timeout`.
-            return 'database is being vacuumed'
         if not flags.have_internet.is_set():
             # Do not download without internet.
             return 'no internet'
@@ -876,6 +873,16 @@ class DownloadManager:
             return 'download config not imported'
         # All steps necessary for downloading have been met.
         return None
+
+    def blocked_start_reason(self) -> Optional[str]:
+        """Why no new download may start now, or None.
+
+        Unlike `blocked_download_reason`, this does not cancel the downloads that are running (`cancel_wrapper`
+        polls `can_download`): while the database is vacuumed, running downloads finish, then nothing starts."""
+        if flags.db_vacuum_active.is_set():
+            # A new download's writes would wait for the VACUUM, and fail after `busy_timeout`.
+            return 'database is being vacuumed'
+        return self.blocked_download_reason()
 
     @property
     def can_download(self) -> bool:
@@ -1102,7 +1109,7 @@ class DownloadManager:
     async def dispatch_downloads(self):
         """Dispatch Sanic signals to start downloads.  This only starts as many downloads as the
          SIMULTANEOUS_DOWNLOAD_DOMAINS variable."""
-        if reason := self.blocked_download_reason():
+        if reason := self.blocked_start_reason():
             # Don't queue downloads when blocked.  Log the reason only when it changes so the
             # 5-second dispatch cadence doesn't flood the logs (and the transition into/out of a
             # blocked state stays visible).
@@ -1275,7 +1282,7 @@ class DownloadManager:
 
         Warning: Downloads will still be running even after this returns!  See `wait_for_all_downloads`.
         """
-        if not self.can_download:
+        if self.blocked_start_reason():
             return
 
         try:

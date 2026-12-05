@@ -56,6 +56,7 @@ QUEUE_STALL_SECONDS = 30
 
 # How long a vacuum after a global refresh waits for running downloads to finish before giving up until the next one.
 VACUUM_DOWNLOAD_WAIT = 600
+VACUUM_DOWNLOAD_POLL = 5
 
 __all__ = [
     'FileGroupDiff',
@@ -730,7 +731,7 @@ class FileWorker(FileMoveMixin, FileReorganizeMixin):
         while download_manager.processing_domains:
             if time.monotonic() > deadline:
                 return False
-            await asyncio.sleep(5)
+            await asyncio.sleep(VACUUM_DOWNLOAD_POLL)
         return True
 
     async def _upsert_file_groups(self, diffs: list[FileGroupDiff]):

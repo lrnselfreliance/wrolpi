@@ -161,6 +161,9 @@ map_search_building = Flag('map_search_building')
 # The global refresh has been performed.  This is False on a fresh instance of WROLPi.
 refresh_complete = Flag('refresh_complete', store_db=True)
 
+# The database is being rewritten after a global refresh (see wrolpi.db_vacuum); downloads wait for it.
+db_vacuum_active = Flag('db_vacuum_active')
+
 # This WROLPi is copying its media directory to its backup drive (see wrolpi.sync.backup).
 backup_running = Flag('backup_running')
 
@@ -176,6 +179,7 @@ def get_flags() -> dict:
         cookies_unlocked=cookies_unlocked.is_set(),
         backup_running=backup_running.is_set(),
         db_up=db_up.is_set(),
+        db_vacuum_active=db_vacuum_active.is_set(),
         file_worker_busy=file_worker_busy.is_set(),
         file_worker_cleanup=file_worker_cleanup.is_set(),
         file_worker_counting=file_worker_counting.is_set(),

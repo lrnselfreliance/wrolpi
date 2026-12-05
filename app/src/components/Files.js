@@ -940,6 +940,8 @@ function getPhaseLabel(status, renameFrom) {
             return 'Indexing';
         case 'cleanup':
             return 'Cleanup';
+        case 'optimizing':
+            return 'Optimizing database';
         case 'planning':
             return 'Move: Planning';
         case 'moving':
@@ -971,6 +973,7 @@ function getRefreshPhase(status) {
         case 'indexing':
             return 4;
         case 'cleanup':
+        case 'optimizing':
             return 5;
         default:
             return 0;
@@ -1039,6 +1042,8 @@ export function RefreshSteps({progress}) {
                     description = 'Updating files...';
                 } else if (status === 'deleting') {
                     description = 'Removing deleted...';
+                } else if (status === 'optimizing') {
+                    description = 'Optimizing database...';
                 }
             }
 

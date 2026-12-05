@@ -660,6 +660,48 @@ async def test_search_videos_does_not_block_event_loop(async_client):
     assert search_response.status_code == HTTPStatus.OK
 
 
+def test_search_videos_by_view_count_reads_only_indexes(test_session, video_factory):
+    """Ordering by view count reads each Video's view_count from video_statistics_idx, never from the video row.
+    Video rows are wide (ffprobe_json); reading every one from a cold disk cache took over a minute."""
+    view_counts = [5, None, 50, 20]
+    videos = [video_factory() for _ in view_counts]
+    for video, view_count in zip(videos, view_counts):
+        video.view_count = view_count
+    test_session.commit()
+    most_viewed = [videos[2].file_group_id, videos[3].file_group_id, videos[0].file_group_id]
+
+    # Plan as on a large library: the mimetype matches many rows, and each FileGroup has one Video.
+    connection = test_session.connection().connection.dbapi_connection
+    connection.execute('ANALYZE')
+    connection.execute("DELETE FROM sqlite_stat1 WHERE tbl IN ('file_group', 'video')")
+    connection.executemany('INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES (?, ?, ?)', [
+        ('file_group', 'file_group_mimetype_idx', '200000 1000'),
+        ('video', 'sqlite_autoindex_video_1', '100000 1'),
+        ('video', 'video_statistics_idx', '100000 1 1 1 1'),
+    ])
+    connection.execute('ANALYZE sqlite_schema')  # reload the statistics
+
+    statements = []
+    connection.set_trace_callback(lambda sql: statements.append(sql) if 'v.view_count IS NOT NULL' in sql else None)
+    try:
+        results, total = video_lib.search_videos(test_session, order='-view_count', limit=24, offset=0)
+        assert [i['id'] for i in results] == most_viewed and total == 3
+        results, total = video_lib.search_videos(test_session, order='view_count', limit=24, offset=0)
+        assert [i['id'] for i in results] == most_viewed[::-1] and total == 3
+    finally:
+        connection.set_trace_callback(None)
+
+    # The page and its count, for both orders.
+    assert len(statements) == 4, statements
+    root_page = connection.execute("SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = 'video'").fetchone()
+    for statement in statements:
+        program = list(connection.execute(f'EXPLAIN {statement}'))
+        video_cursors = {i[2] for i in program if i[1] == 'OpenRead' and i[3] == root_page[0]}
+        video_reads = [i for i in program
+                       if i[1] in ('Column', 'SeekRowid', 'NotExists', 'Seek') and i[2] in video_cursors]
+        assert not video_reads, (statement, video_reads)
+
+
 @pytest.mark.asyncio
 async def test_search_videos_default_page_pagination(test_session, video_factory, audio_factory, assert_video_search):
     """The unfiltered Videos page (no search/tags/channel) pages through every video and audio file in

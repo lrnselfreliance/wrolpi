@@ -1,6 +1,7 @@
 """Tests for the API benchmark scripts: scripts/api_perf.py (endpoint catalog) and scripts/api_perf_history.py
 (history and regression detection).  No requests are made; history is synthetic."""
 import importlib
+import json
 import re
 import sys
 
@@ -58,8 +59,33 @@ def test_catalog_needs_are_discovered():
     """Every id a catalog entry needs is discovered at runtime (or the entry would always be skipped)."""
     source = (PROJECT_DIR / 'scripts/api_perf.py').read_text()
     discovered = set(re.findall(r"probe\('(\w+)'", source))
+    discovered |= set(re.findall(r"ids\['(\w+)'\] = ", source))
+    discovered |= {key for key, _ in api_perf.LARGEST_COLLECTION_KEYS.values()}
     needs = {e['needs'] for e in api_perf.CATALOG if e.get('needs')}
     assert needs <= discovered, f'Not discovered: {needs - discovered}'
+
+
+def test_largest_collections():
+    """Searching within a collection is timed against the largest of each kind."""
+    payload = json.dumps({'collections': [
+        dict(id=1, kind='domain', name='small.example', item_count=3),
+        dict(id=2, kind='domain', name='big.example', item_count=30),
+        dict(id=3, kind='author', name='An Author', item_count=None),
+        dict(id=4, kind='author', name='Prolific Author', item_count=9),
+        dict(id=5, kind='playlist', name='ignored', item_count=99),
+    ]}).encode()
+    assert api_perf._largest_collections(payload) == dict(
+        largest_domain='big.example', largest_author='Prolific Author', largest_subject=None)
+    assert api_perf._largest_collections(None) == dict(largest_domain=None, largest_author=None,
+                                                       largest_subject=None)
+
+
+def test_largest_channel_id():
+    payload = json.dumps({'channels': [dict(id=7, video_count=2), dict(id=8, video_count=20),
+                                       dict(id=9, video_count=None)]}).encode()
+    assert api_perf._largest_channel_id(payload) == 8
+    assert api_perf._largest_channel_id(json.dumps({'channels': []}).encode()) is None
+    assert api_perf._largest_channel_id(b'not json') is None
 
 
 # ----------------------------------------------------------------------------------------------

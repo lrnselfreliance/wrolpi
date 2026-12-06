@@ -8,7 +8,7 @@ import pathlib
 from typing import List, Optional, Dict
 
 from sqlalchemy import func
-from sqlalchemy.orm import Query, Session, selectinload, noload
+from sqlalchemy.orm import Query, Session
 
 from wrolpi import flags
 from wrolpi.common import get_media_directory, logger, get_relative_to_media_directory, TRACE_LEVEL, background_task
@@ -17,7 +17,8 @@ from wrolpi.errors import FileWorkerConflict
 from wrolpi.errors import UnknownCollection, ValidationError
 from wrolpi.events import Events
 from wrolpi.tags import Tag
-from .models import Collection, validate_collection_directory
+from .models import Collection, validate_collection_directory, collection_directory_json, \
+    collection_needs_reorganization
 from .types import collection_type_registry
 
 logger = logger.getChild(__name__)
@@ -96,11 +97,13 @@ def get_collections(session: Session, kind: Optional[str] = None) -> List[dict]:
     # Local imports to avoid circular import: collections -> videos -> collections
     from modules.videos.models import Channel
 
-    # Serializing a Collection reads its tag; load them in one batch query rather than one lazy
-    # query per Collection (thousands of Collections on a large library).  Downloads are NOT
-    # loaded: download rows are wide (yt-dlp info_json) and the listing only needs the minimum
-    # frequency, which comes from a covering index below.
-    query = session.query(Collection).options(selectinload(Collection.tag), noload(Collection.downloads))
+    # Read the columns, not Collection objects: building an ORM object per Collection dominated this listing (thousands
+    # of authors on a large library).  Each dict matches `Collection.__json__`, without the Downloads: download rows are
+    # wide (yt-dlp info_json) and the listing only needs the minimum frequency, which comes from a covering index below.
+    query = session.query(
+        Collection.id, Collection.name, Collection.kind, Collection.directory, Collection.description,
+        Collection.item_count, Collection.total_size, Collection.file_format, Tag.name.label('tag_name'),
+    ).outerjoin(Tag, Tag.id == Collection.tag_id)
 
     if kind:
         query = query.filter(Collection.kind == kind)
@@ -113,45 +116,50 @@ def get_collections(session: Session, kind: Optional[str] = None) -> List[dict]:
     # Batch query: minimum recurring download frequency per collection.  Answered entirely by
     # `download_collection_frequency_idx` (a covering index), so no download row is read.
     from wrolpi.downloader import Download
-    collection_ids = [c.id for c in collections]
+    # The batch queries below select the same Collections in SQL: binding thousands of ids into IN lists cost more
+    # than the queries.
+    listed_ids = session.query(Collection.id)
+    if kind:
+        listed_ids = listed_ids.filter(Collection.kind == kind)
+    listed_ids = listed_ids.scalar_subquery()
     min_frequency_map = dict(session.query(
         Download.collection_id,
         func.min(Download.frequency),
     ).filter(
-        Download.collection_id.in_(collection_ids),
+        Download.collection_id.in_(listed_ids),
         Download.frequency > 0,
     ).group_by(Download.collection_id).all())
 
     # Separate collections by kind for batch processing
-    channel_ids = [c.id for c in collections if c.kind == 'channel']
-    generic_ids = [c.id for c in collections if c.kind not in ('domain', 'channel')]
+    has_channels = any(c.kind == 'channel' for c in collections)
+    has_generic = any(c.kind not in ('domain', 'channel') for c in collections)
 
     # Batch query: Get channel info and video stats for all channel collections at once.
     # `channel.video_count` and `channel.total_size` are maintained by triggers (see
     # wrolpi/schema_ddl.py); summing FileGroup sizes here instead read a random page of the
     # file_group table per video, which took minutes from a cold disk cache on a large library.
     channel_stats_map = {}
-    if channel_ids:
+    if has_channels:
         channel_stats = session.query(
             Channel.collection_id,
             Channel.id.label('channel_id'),
             Channel.video_count,
             Channel.total_size.label('size'),
         ).filter(
-            Channel.collection_id.in_(channel_ids)
+            Channel.collection_id.in_(listed_ids)
         ).all()
 
         channel_stats_map = {s.collection_id: s for s in channel_stats}
 
     # Batch query: Get item counts for generic collections (author, subject, etc.)
     generic_stats_map = {}
-    if generic_ids:
+    if has_generic:
         from .models import CollectionItem
         generic_stats = session.query(
             CollectionItem.collection_id,
             func.count(CollectionItem.id).label('item_count'),
         ).filter(
-            CollectionItem.collection_id.in_(generic_ids)
+            CollectionItem.collection_id.in_(listed_ids)
         ).group_by(CollectionItem.collection_id).all()
 
         generic_stats_map = {s.collection_id: s.item_count for s in generic_stats}
@@ -159,10 +167,20 @@ def get_collections(session: Session, kind: Optional[str] = None) -> List[dict]:
     # Convert to JSON and merge batch statistics
     result = []
     for collection in collections:
-        data = collection.__json__()
-        # The listing does not carry each Collection's Downloads (see above); the detail endpoint does.
-        data.pop('downloads', None)
-        data['min_download_frequency'] = min_frequency_map.get(collection.id)
+        data = {
+            'id': collection.id,
+            'name': collection.name,
+            'kind': collection.kind,
+            'directory': collection_directory_json(collection.kind, collection.name, collection.tag_name,
+                                                   collection.directory),
+            'description': collection.description,
+            'tag_name': collection.tag_name,
+            'item_count': collection.item_count,
+            'total_size': collection.total_size,
+            'file_format': collection.file_format,
+            'needs_reorganization': collection_needs_reorganization(collection.kind, collection.file_format),
+            'min_download_frequency': min_frequency_map.get(collection.id),
+        }
 
         # Add type-specific statistics from batch query results
         if collection.kind == 'domain':

@@ -3,6 +3,7 @@ import errno
 import os
 import pathlib
 import shutil
+import types
 from typing import Optional, List
 
 from sqlalchemy import Column, Integer, String, ForeignKey, Text, DateTime, Index, UniqueConstraint, func, BigInteger, \
@@ -80,6 +81,48 @@ def _move_directory(source: pathlib.Path, destination: pathlib.Path):
         shutil.move(source, destination)
 
 
+def current_file_format(kind: str) -> Optional[str]:
+    """The file_name_format the config currently gives a Collection of this kind, or None if it has none."""
+    if kind == 'channel':
+        from modules.videos.lib import get_videos_downloader_config
+        return get_videos_downloader_config().file_name_format
+    elif kind == 'domain':
+        from modules.archive.lib import get_archive_downloader_config
+        return get_archive_downloader_config().file_name_format
+    return None
+
+
+def collection_needs_reorganization(kind: str, file_format: Optional[str]) -> bool:
+    """True when a Collection's files were placed by a file_format other than the config's current one.
+
+    When a user changes the file_name_format in their config, existing files remain in their old locations; the UI
+    offers to reorganize them.  A Collection that was never reorganized (no file_format) needs it too."""
+    current = current_file_format(kind)
+    if not current:
+        return False
+    if not file_format:
+        return True
+    return current != file_format
+
+
+def collection_directory_json(kind: str, name: str, tag_name: Optional[str],
+                              directory: Optional[pathlib.Path]) -> Optional[str]:
+    """A Collection's directory for the API: relative to the media directory when it is inside it.  A playlist
+    without an explicit directory reports its managed location, so it is known before the sync creates it (the DB
+    keeps None so the sync auto-manages it)."""
+    if directory:
+        try:
+            return str(get_relative_to_media_directory(directory))
+        except ValueError:
+            # Directory is not relative to media directory, return as-is
+            return str(directory)
+    if kind == 'playlist':
+        from wrolpi.collections.sync import get_playlists_directory, _default_playlist_subdir
+        location = types.SimpleNamespace(name=name, tag_name=tag_name)
+        return str(get_relative_to_media_directory(_default_playlist_subdir(get_playlists_directory(), location)))
+    return None
+
+
 class Collection(ModelHelper, Base):
     """
     A Collection is a grouping of FileGroups (videos, archives, docs, etc).
@@ -151,33 +194,12 @@ class Collection(ModelHelper, Base):
 
     @property
     def needs_reorganization(self) -> bool:
-        """Returns True if collection's file_format differs from current config.
-
-        When a user changes the file_name_format in their config, existing files
-        remain in their old locations. This property detects that mismatch so the
-        UI can offer to reorganize files.
-
-        Returns True when:
-        - file_format is None (collection has never been synced to config)
-        - file_format differs from current config format
-        """
-        current = self._get_current_file_format()
-        if not current:
-            return False
-        if not self.file_format:
-            # Never been reorganized - needs to sync to current config
-            return True
-        return current != self.file_format
+        """Returns True if collection's file_format differs from current config."""
+        return collection_needs_reorganization(self.kind, self.file_format)
 
     def _get_current_file_format(self) -> str | None:
         """Get current file_name_format from config based on collection kind."""
-        if self.kind == 'channel':
-            from modules.videos.lib import get_videos_downloader_config
-            return get_videos_downloader_config().file_name_format
-        elif self.kind == 'domain':
-            from modules.archive.lib import get_archive_downloader_config
-            return get_archive_downloader_config().file_name_format
-        return None
+        return current_file_format(self.kind)
 
     @property
     def location(self) -> str:
@@ -905,21 +927,7 @@ class Collection(ModelHelper, Base):
 
         Returns directory as a string relative to media directory if applicable.
         """
-        # Get directory as string, relative to media directory
-        directory_str = None
-        if self.directory:
-            try:
-                directory_str = str(get_relative_to_media_directory(self.directory))
-            except ValueError:
-                # Directory is not relative to media directory, return as-is
-                directory_str = str(self.directory)
-        elif self.kind == 'playlist':
-            # A playlist without an explicit directory lives at the managed location
-            # (<playlists>/<tag>/<name>).  Report that location so the directory is known even
-            # before the sync creates it; the DB keeps None so the sync auto-manages it.
-            from wrolpi.collections.sync import get_playlists_directory, _default_playlist_subdir
-            directory_str = str(get_relative_to_media_directory(
-                _default_playlist_subdir(get_playlists_directory(), self)))
+        directory_str = collection_directory_json(self.kind, self.name, self.tag_name, self.directory)
 
         return {
             'id': self.id,

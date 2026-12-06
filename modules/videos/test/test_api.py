@@ -662,7 +662,7 @@ async def test_search_videos_does_not_block_event_loop(async_client):
 
 @pytest.mark.parametrize('order,deep', [('rank', False), ('rank', True), ('-rank', False)])
 def test_search_videos_by_rank_reads_no_file_group_rows(test_session, video_factory, audio_factory, order, deep):
-    """A search in rank order tests each match's mimetype from file_group_id_mimetype_idx, never from the file_group
+    """A search in rank order tests each match's mimetype from file_group_id_mimetype_date_idx, never from the file_group
     row.  Reading one scattered row per match from a cold disk cache took seconds on a large library."""
     videos = [video_factory(title=f'solar panel {i}') for i in range(3)]
     audio = audio_factory(title='solar podcast')
@@ -677,7 +677,7 @@ def test_search_videos_by_rank_reads_no_file_group_rows(test_session, video_fact
     connection.executemany('INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES (?, ?, ?)', [
         ('file_group', 'file_group_mimetype_idx', '240000 667'),
         ('file_group', 'file_group_published_size_length_idx', '240000 1 1 1 1 1 1'),
-        ('file_group', 'file_group_id_mimetype_idx', '240000 1 1'),
+        ('file_group', 'file_group_id_mimetype_date_idx', '240000 1 1 1'),
     ])
     connection.execute('ANALYZE sqlite_schema')  # reload the statistics
     statements = []

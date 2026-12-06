@@ -1660,3 +1660,45 @@ def test_strip_data_uris_placeholder_length():
     assert html == f'<img src="data:image/png;base64,{placeholder}" alt="cat.png">'.encode()
     assert lib.restore_data_uris({'content': html.decode()}, payloads)['content'] \
            == f'<img src="data:image/png;base64,{png}" alt="cat.png">'
+
+
+@pytest.mark.parametrize('order', [None, '-rank', '-published_datetime', 'published_datetime'])
+def test_search_archives_reads_no_file_group_rows(test_session, archive_factory, order):
+    """A search in rank or date order reads each match's date from file_group_id_mimetype_date_idx, never from the
+    file_group row.  Reading one scattered row per match from a cold disk cache took seconds on a large library."""
+    matches = [archive_factory(domain='example.com', title=f'solar panel {i}') for i in range(3)]
+    archive_factory(domain='example.com', title='garden')
+    test_session.commit()
+
+    # Plan as on a large library, where SQLite prefers the rowid over the covering index.
+    connection = test_session.connection().connection.dbapi_connection
+    connection.execute('ANALYZE')
+    connection.execute("DELETE FROM sqlite_stat1 WHERE tbl IN ('file_group', 'archive')")
+    connection.executemany('INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES (?, ?, ?)', [
+        ('file_group', 'file_group_mimetype_idx', '240000 667'),
+        ('file_group', 'file_group_published_size_length_idx', '240000 1 1 1 1 1 1'),
+        ('file_group', 'file_group_id_mimetype_date_idx', '240000 1 1 1'),
+        ('archive', 'sqlite_autoindex_archive_1', '130000 1'),
+    ])
+    connection.execute('ANALYZE sqlite_schema')  # reload the statistics
+    statements = []
+    connection.set_trace_callback(lambda sql: statements.append(sql) if 'MATCH' in sql else None)
+    try:
+        results, total = lib.search_archives(test_session, search_str='solar', domain=None, limit=20, offset=0,
+                                             order=order, tag_names=[])
+    finally:
+        connection.set_trace_callback(None)
+    assert {i['id'] for i in results} == {i.file_group_id for i in matches} and total == 3
+    if order in ('-published_datetime', 'published_datetime'):
+        expected = [i.file_group_id for i in sorted(matches, key=lambda i: i.file_group.effective_datetime,
+                                                    reverse=order.startswith('-'))]
+        assert [i['id'] for i in results] == expected
+
+    # The page and its count.
+    assert len(statements) == 2, statements
+    root_page = connection.execute(
+        "SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = 'file_group'").fetchone()[0]
+    for statement in statements:
+        program = list(connection.execute(f'EXPLAIN {statement}'))
+        cursors = {i[2] for i in program if i[1] == 'OpenRead' and i[3] == root_page}
+        assert not cursors, (statement, [i[3] for i in connection.execute(f'EXPLAIN QUERY PLAN {statement}')])

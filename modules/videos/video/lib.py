@@ -276,7 +276,7 @@ def search_videos(
     #    far to fill a page, so only the unfiltered order uses it.
     # SQLite prefers the rowid or another index, so each is named with INDEXED BY.
     if fts_search and effective_order in ('rank', '-rank') and not censored:
-        from_file_group = 'file_group fg INDEXED BY file_group_id_mimetype_idx'
+        from_file_group = 'file_group fg INDEXED BY file_group_id_mimetype_date_idx'
     elif censored and not fts_search:
         from_file_group = 'file_group fg INDEXED BY file_group_censored_idx'
     elif effective_order in ('size_to_duration', '-size_to_duration') and not fts_search and not channel_id \

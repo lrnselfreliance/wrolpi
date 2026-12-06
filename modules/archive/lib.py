@@ -1301,6 +1301,9 @@ ARCHIVE_ORDERS = {
     'viewed': 'fg.viewed ASC',
     '-viewed': 'fg.viewed DESC',
 }
+# Orders a search can take from file_group_id_mimetype_date_idx (the id and the date of each match).
+COVERED_SEARCH_ORDERS = ('rank', '-rank', 'published_datetime', '-published_datetime')
+COVERING_INDEX = 'INDEXED BY file_group_id_mimetype_date_idx'
 NO_NULL_ORDERS = {
     'viewed': 'fg.viewed IS NOT NULL',
     '-viewed': 'fg.viewed IS NOT NULL',
@@ -1376,9 +1379,14 @@ def search_archives(session: Session, search_str: str, domain: str, limit: int, 
 
     select_columns = f"{select_columns}," if select_columns else ""
     where = ('WHERE\n' + '\n AND '.join(wheres)) if wheres else ''
+    # A search in rank or date order reads only the id and date of each match: read them from the covering index, not
+    # from the (large, scattered) file_group rows.  A title headline or another order reads the rows anyway.  SQLite
+    # prefers the rowid, so the index is named with INDEXED BY.
+    covered = bool(file_group_search) and not headline and order in COVERED_SEARCH_ORDERS
+    page_file_group = f'file_group fg {COVERING_INDEX}' if covered else 'file_group fg'
     if where or fts_join:
         from_clause = f'''FROM archive a
-            LEFT JOIN file_group fg ON fg.id = a.file_group_id
+            LEFT JOIN {page_file_group} ON fg.id = a.file_group_id
             {fts_join}'''
     else:
         # Browse (no filters): CROSS JOIN pins file_group as the outer table so SQLite walks its
@@ -1410,8 +1418,10 @@ def search_archives(session: Session, search_str: str, domain: str, limit: int, 
         if file_group_search:
             # An inner join lets SQLite start from the FTS matches; a LEFT JOIN pins `archive` as the outer
             # table, which runs the MATCH once per Archive.
+            # The count reads only each match's id, unless an order's null filter reads another column.
+            count_file_group = 'file_group fg' if null_filter else f'file_group fg {COVERING_INDEX}'
             count_from = f'''FROM archive a
-            JOIN file_group fg ON fg.id = a.file_group_id
+            JOIN {count_file_group} ON fg.id = a.file_group_id
             {file_group_search.join}'''
             count_wheres = list(wheres)
             count_wheres.append(file_group_search.where)

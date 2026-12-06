@@ -660,6 +660,46 @@ async def test_search_videos_does_not_block_event_loop(async_client):
     assert search_response.status_code == HTTPStatus.OK
 
 
+@pytest.mark.parametrize('order,deep', [('rank', False), ('rank', True), ('-rank', False)])
+def test_search_videos_by_rank_reads_no_file_group_rows(test_session, video_factory, audio_factory, order, deep):
+    """A search in rank order tests each match's mimetype from file_group_id_mimetype_idx, never from the file_group
+    row.  Reading one scattered row per match from a cold disk cache took seconds on a large library."""
+    videos = [video_factory(title=f'solar panel {i}') for i in range(3)]
+    audio = audio_factory(title='solar podcast')
+    unrelated = video_factory(title='garden')
+    test_session.commit()
+    matches = {i.file_group_id for i in videos} | {audio.file_group_id}
+
+    # Plan as on a large library, where SQLite prefers the rowid over the covering index.
+    connection = test_session.connection().connection.dbapi_connection
+    connection.execute('ANALYZE')
+    connection.execute("DELETE FROM sqlite_stat1 WHERE tbl = 'file_group'")
+    connection.executemany('INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES (?, ?, ?)', [
+        ('file_group', 'file_group_mimetype_idx', '240000 667'),
+        ('file_group', 'file_group_published_size_length_idx', '240000 1 1 1 1 1 1'),
+        ('file_group', 'file_group_id_mimetype_idx', '240000 1 1'),
+    ])
+    connection.execute('ANALYZE sqlite_schema')  # reload the statistics
+    statements = []
+    connection.set_trace_callback(lambda sql: statements.append(sql) if 'MATCH' in sql else None)
+    try:
+        results, total = video_lib.search_videos(test_session, search_str='solar', order=order, limit=24, offset=0,
+                                                 deep=deep)
+    finally:
+        connection.set_trace_callback(None)
+    assert {i['id'] for i in results} == matches and total == len(matches)
+    assert unrelated.file_group_id not in {i['id'] for i in results}
+
+    # The page and its count.
+    assert len(statements) == 2, statements
+    root_page = connection.execute(
+        "SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = 'file_group'").fetchone()[0]
+    for statement in statements:
+        program = list(connection.execute(f'EXPLAIN {statement}'))
+        cursors = {i[2] for i in program if i[1] == 'OpenRead' and i[3] == root_page}
+        assert not cursors, (statement, [i for i in program if i[2] in cursors])
+
+
 def test_search_videos_by_view_count_reads_only_indexes(test_session, video_factory):
     """Ordering by view count reads each Video's view_count from video_statistics_idx, never from the video row.
     Video rows are wide (ffprobe_json); reading every one from a cold disk cache took over a minute."""

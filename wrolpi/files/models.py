@@ -94,6 +94,10 @@ class FileGroup(ModelHelper, Base):
         # scattered page per FileGroup.  SQLite prefers the rowid, so a query must name this index with INDEXED BY.
         # (url itself, not `url IS NOT NULL`: SQLite does not reliably read an indexed expression from the index.)
         Index('file_group_published_size_length_idx', 'id', 'published_datetime', 'size', 'length', 'censored', 'url'),
+        # Covers testing the mimetype of each full-text match (the Videos search): reading the matched rows themselves is
+        # a scattered page per match.  Small, unlike the index above, so a cold lookup stays near the last one.  SQLite
+        # prefers the rowid, so a query must name this index with INDEXED BY.
+        Index('file_group_id_mimetype_idx', 'id', 'mimetype'),
         Index('file_group_url_idx', 'url'),
         Index('file_group_viewed_idx', 'viewed'),
         # Identity of a FileGroup.  Duplicates are collapsed by

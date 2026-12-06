@@ -268,13 +268,18 @@ def search_videos(
     if join_video:
         joins.insert(0, 'LEFT JOIN video v on v.file_group_id = fg.id')
 
+    # A search in rank order needs only the id and mimetype of each match: read them from the covering index, not
+    # from the (large, scattered) file_group rows.
+    from_file_group = 'file_group fg INDEXED BY file_group_id_mimetype_idx' \
+        if fts_search and effective_order in ('rank', '-rank') and not censored else 'file_group fg'
+
     where = ('WHERE\n' + '\n AND '.join(wheres)) if wheres else ''
     join = '\n'.join(joins)
     stmt = f'''
         SELECT
             {select_columns}
             {headline_selects}
-        FROM file_group fg
+        FROM {from_file_group}
         {join}
         {where}
         ORDER BY {order_by}
@@ -297,7 +302,7 @@ def search_videos(
                 count_wheres.append(fts_count.where)
             count_join = '\n'.join(count_joins)
             count_where = ('WHERE\n' + '\n AND '.join(count_wheres)) if count_wheres else ''
-            count_stmt = f'SELECT COUNT(*) AS total FROM file_group fg {count_join} {count_where}'
+            count_stmt = f'SELECT COUNT(*) AS total FROM {from_file_group} {count_join} {count_where}'
             count_params = dict(params)
             if fts_count:
                 count_params.update(fts_count.params)

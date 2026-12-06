@@ -17,6 +17,7 @@ from wrolpi.common import logger, check_media_directory, set_log_level, limit_co
     create_empty_config_files, import_file_configs, TRACE_LEVEL, is_secondary
 from wrolpi.contexts import attach_shared_contexts, reset_shared_contexts, initialize_configs_contexts
 from wrolpi.dates import Seconds
+from wrolpi.db_vacuum import suggest_vacuum_daily
 from modules.videos.cookies import lock_cookies
 from wrolpi.downloader import download_manager, get_download_manager_config
 from wrolpi.errors import WROLModeEnabled
@@ -417,6 +418,12 @@ async def perpetual_repair_archive_saved_dates():
         await asyncio.to_thread(repair_singlefile_saved_dates)
     except Exception as e:
         logger.error('Failed to repair Archive download datetimes', exc_info=e)
+
+
+@perpetual_signal(sleep=600)
+async def perpetual_suggest_vacuum():
+    """Tell the maintainer when a global refresh would vacuum the database (checked daily)."""
+    await suggest_vacuum_daily()
 
 
 @perpetual_signal(sleep=3600)  # Check hourly

@@ -87,6 +87,10 @@ def attach_shared_contexts(app: Sanic):
     # Shared so the N workers issue one request per cooldown, not N.
     app.shared_ctx.perpetual_restart_requested_at = multiprocessing.Value(ctypes.c_double, 0.0)
 
+    # When the daily scatter check runs next (time.monotonic(), wrolpi.db_vacuum); 0 until the first check is
+    # scheduled.  Shared so a restarted perpetual process keeps the schedule instead of checking again at once.
+    app.shared_ctx.vacuum_suggest_next_check = multiprocessing.Value(ctypes.c_double, 0.0)
+
     # Switches
     app.shared_ctx.switches = manager.dict()
     app.shared_ctx.switches_lock = multiprocessing.Lock()
@@ -255,6 +259,8 @@ def reset_shared_contexts(app: Sanic):
         app.shared_ctx.flag_holders.clear()
     if hasattr(app.shared_ctx, 'perpetual_restart_requested_at'):
         app.shared_ctx.perpetual_restart_requested_at.value = 0.0
+    if hasattr(app.shared_ctx, 'vacuum_suggest_next_check'):
+        app.shared_ctx.vacuum_suggest_next_check.value = 0.0
 
     # Do not start downloads when reloading.
     app.shared_ctx.download_manager_stopped.set()

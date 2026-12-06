@@ -72,6 +72,22 @@ export function FlagsMessages() {
                 refreshFiles();
             }}>Click here</a> to refresh all your files.
         </Message>;
+    } else if (flags.db_vacuum_suggested && !flags.db_vacuum_active) {
+        // The daily check found the database scattered; a global refresh vacuums it when it finishes.
+        refreshRequiredMessage = <Message kind='info' icon='disk' title='Database cleanup suggested'>
+            Your database has become fragmented, which slows down searches.{' '}
+            <a href='#' onClick={(e) => {
+                e.preventDefault();
+                refreshFiles();
+            }}>Click here</a> to refresh all your files; the database is cleaned up when the refresh finishes.
+        </Message>;
+    } else if (flags.db_vacuum_failed && !flags.db_vacuum_active) {
+        // The last refresh could not vacuum the database: explain that, rather than ask for another refresh; the next
+        // global refresh tries again on its own.
+        refreshRequiredMessage = <Message kind='warning' icon='disk' title='Database cleanup did not finish'>
+            The last refresh could not clean up the database, because downloads kept running or an error occurred
+            (see the server logs). It is tried again at the end of the next refresh.
+        </Message>;
     }
 
     let dbDownMessage;

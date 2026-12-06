@@ -5,9 +5,10 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import Column, Boolean, Integer
+from sqlalchemy import Column, Boolean, Float, Integer, String
 
 from wrolpi.common import logger, Base, get_media_directory, get_wrolpi_config, library_on_internal_disk
+from wrolpi.dates import TZDateTime
 from wrolpi.vars import DOCKERIZED
 
 __all__ = [
@@ -163,6 +164,10 @@ refresh_complete = Flag('refresh_complete', store_db=True)
 
 # The database is being rewritten after a global refresh (see wrolpi.db_vacuum); downloads wait for it.
 db_vacuum_active = Flag('db_vacuum_active')
+# The daily check found the database scattered; a global refresh will vacuum it.
+db_vacuum_suggested = Flag('db_vacuum_suggested')
+# The last global refresh could not vacuum the scattered database (downloads kept running, or the VACUUM failed).
+db_vacuum_failed = Flag('db_vacuum_failed')
 
 # This WROLPi is copying its media directory to its backup drive (see wrolpi.sync.backup).
 backup_running = Flag('backup_running')
@@ -180,6 +185,8 @@ def get_flags() -> dict:
         backup_running=backup_running.is_set(),
         db_up=db_up.is_set(),
         db_vacuum_active=db_vacuum_active.is_set(),
+        db_vacuum_failed=db_vacuum_failed.is_set(),
+        db_vacuum_suggested=db_vacuum_suggested.is_set(),
         file_worker_busy=file_worker_busy.is_set(),
         file_worker_cleanup=file_worker_cleanup.is_set(),
         file_worker_counting=file_worker_counting.is_set(),
@@ -201,6 +208,12 @@ class WROLPiFlag(Base):
     id = Column(Integer, primary_key=True)
     refresh_complete = Column(Boolean, default=False)
     outdated_zims = Column(Boolean, default=False)
+    # The last time a global refresh tried to vacuum the database (see wrolpi.db_vacuum), what happened, and the
+    # scatter of the sampled indexes before and after.
+    vacuum_attempted_at = Column(TZDateTime)
+    vacuum_outcome = Column(String)
+    vacuum_score_before = Column(Float)
+    vacuum_score_after = Column(Float)
 
     def __repr__(self):
         return f'<WROLPiFlag' \

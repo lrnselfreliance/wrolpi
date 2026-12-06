@@ -7,7 +7,7 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 from collections import OrderedDict
-from typing import Callable, List, Tuple, Dict, OrderedDict as OrderedDictType
+from typing import Callable, ContextManager, List, Tuple, Dict, Optional, OrderedDict as OrderedDictType
 
 from libzim import Entry
 from sqlalchemy import or_
@@ -17,7 +17,7 @@ from sqlalchemy.orm.exc import NoResultFound  # noqa
 from modules.zim import kiwix
 from modules.zim.errors import UnknownZim, UnknownZimSubscription
 from modules.zim.kiwix import KIWIX_CATALOG
-from modules.zim.models import Zim, TagZimEntry, ZimSubscription, ZimMetadata
+from modules.zim.models import Zim, TagZimEntry, ZimSubscription, ZimMetadata, regular_file_size
 from wrolpi import flags, tags
 from wrolpi.cmd import run_command
 from wrolpi.common import register_modeler, logger, extract_html_text, extract_headlines, get_media_directory, walk, \
@@ -99,6 +99,13 @@ def _select_zim_ids(session, skip_ids: set) -> list[int]:
     return [row[0] for row in query.limit(ZIM_PROCESSING_LIMIT).all()]
 
 
+async def _prepare_zims(ids: List[int]) -> Dict[pathlib.Path, Tuple[int, Optional[Dict]]]:
+    """Read the metadata of the Zims about to be modeled, outside the write lock."""
+    with get_db_session() as session:
+        paths = [i[0] for i in session.query(FileGroup.primary_path).filter(FileGroup.id.in_(ids))]
+    return await read_zims_metadata(paths)
+
+
 def _apply_zim(session: Session, file_group: FileGroup, prepared):
     zim = session.query(Zim).filter_by(file_group_id=file_group.id).one_or_none()
     if not zim:
@@ -108,6 +115,8 @@ def _apply_zim(session: Session, file_group: FileGroup, prepared):
         file_group.title = file_group.primary_path.name
         file_group.a_text = split_file_name_words(file_group.primary_path.name)
         file_group.model = 'zim'
+    if file_group.primary_path in prepared:
+        zim.store_metadata(*prepared[file_group.primary_path])
 
 
 @register_modeler
@@ -116,6 +125,7 @@ async def zim_modeler(progress_callback: Callable[[int], None] = None):
         name='zim_modeler',
         batch_size=ZIM_PROCESSING_LIMIT,
         select_ids=_select_zim_ids,
+        prepare=_prepare_zims,
         apply=_apply_zim,
         txn='batch',
         progress_callback=progress_callback,
@@ -305,27 +315,56 @@ async def estimate_zims(session: Session, search_str: str) -> OrderedDictType[Zi
     return counts
 
 
-async def readable_zims(session: Session) -> List[Zim]:
+async def read_zims_metadata(paths: List[pathlib.Path]) -> Dict[pathlib.Path, Tuple[int, Optional[Dict]]]:
+    """Read the metadata of each Zim file in the libzim worker.  Returns each file's size and metadata (None when
+    the worker cannot read it); a path that is not a regular file is left out."""
+    sizes = {path: size for path in paths if (size := regular_file_size(path)) is not None}
+    if not sizes:
+        return dict()
+    results = await run_libzim_jobs([dict(op='metadata', path=str(i)) for i in sizes])
+    return {path: (size, None if 'error' in result else result.get('metadata'))
+            for (path, size), result in zip(sizes.items(), results)}
+
+
+async def readable_zims(session: Session, write: Callable[[], ContextManager[Session]] = None) -> List[Zim]:
     """Every Zim whose file the libzim worker can read, in path order, with its metadata filled so that
     `Zim.__json__` does not open it.  The API process never opens a Zim here: a cold open takes seconds and libzim
-    holds the GIL, so the Zims page used to stall its API worker for every other request."""
+    holds the GIL, so the Zims page used to stall its API worker for every other request.
+
+    The metadata is stored, so each file is read once; a Zim whose file changed size is read again.  `write` opens
+    the write transaction that stores it (an API request passes `request.ctx.db.write`, to use its connection)."""
     zims = session.query(Zim).options(*Zim.json_options()).order_by(Zim.path).all()
-    zims = [i for i in zims if i.path and i.path.is_file()]
-    if not zims:
-        return zims
-    results = await run_libzim_jobs([dict(op='metadata', path=str(i.path)) for i in zims])
+    # The size and metadata of each Zim, as stored; `session` may be read-only, so its Zims are not changed.
+    stored = {i.id: (i.metadata_size, i.metadata_json) for i in zims}
+    sizes = {i.id: i.file_size() for i in zims}
+    zims = [i for i in zims if sizes[i.id] is not None]
+
+    unread = [i for i in zims if not i.has_stored_metadata(sizes[i.id])]
+    if unread:
+        read = await read_zims_metadata([i.path for i in unread])
+        with (write or functools.partial(get_db_session, commit=True))() as write_session:
+            for zim in unread:
+                if zim.path in read:
+                    size, metadata = read[zim.path]
+                    sizes[zim.id] = size
+                    stored[zim.id] = (size, metadata)
+                    write_session.query(Zim).filter_by(id=zim.id) \
+                        .update(dict(metadata_json=metadata, metadata_size=size))
+
     readable = list()
-    for zim, result in zip(zims, results):
-        if 'error' not in result:
-            _apply_metadata(zim, result)
+    for zim in zims:
+        size, metadata = stored[zim.id]
+        if metadata and size == sizes[zim.id]:
+            zim.__dict__['zim_metadata'] = ZimMetadata(**metadata)
             readable.append(zim)
     return readable
 
 
-async def count_tagged_zim_entries(session: Session, tag_names: List[str]) -> OrderedDictType[Zim, int]:
+async def count_tagged_zim_entries(session: Session, tag_names: List[str],
+                                   write: Callable[[], ContextManager[Session]] = None) -> OrderedDictType[Zim, int]:
     """Count the entries of every Zim tagged with all of `tag_names`.  The counts come from the database; the
     worker only reads each Zim's metadata, and a Zim it cannot read is left out."""
-    zims = await readable_zims(session)
+    zims = await readable_zims(session, write)
     return OrderedDict((i, len(i.entry_paths_with_tags(session, tag_names, limit=1_000_000))) for i in zims)
 
 

@@ -163,6 +163,8 @@ refresh_complete = Flag('refresh_complete', store_db=True)
 
 # The database is being rewritten after a global refresh (see wrolpi.db_vacuum); downloads wait for it.
 db_vacuum_active = Flag('db_vacuum_active')
+# The daily check found the database scattered; a global refresh will vacuum it.
+db_vacuum_suggested = Flag('db_vacuum_suggested')
 
 # This WROLPi is copying its media directory to its backup drive (see wrolpi.sync.backup).
 backup_running = Flag('backup_running')
@@ -180,6 +182,7 @@ def get_flags() -> dict:
         backup_running=backup_running.is_set(),
         db_up=db_up.is_set(),
         db_vacuum_active=db_vacuum_active.is_set(),
+        db_vacuum_suggested=db_vacuum_suggested.is_set(),
         file_worker_busy=file_worker_busy.is_set(),
         file_worker_cleanup=file_worker_cleanup.is_set(),
         file_worker_counting=file_worker_counting.is_set(),

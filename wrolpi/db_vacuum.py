@@ -6,13 +6,16 @@ of it costs one disk seek per run: cheap on an SSD, but seconds on a spinning di
 index again as contiguous runs.  It also rewrites the whole file, which wears an SD card or SSD for nothing when the
 pages are still in order, so it runs only when a sample of the indexes the busiest pages read has scattered.
 """
+import asyncio
 import os
 import pathlib
 import shutil
 import sqlite3
+import time
 from typing import Iterable, Optional
 
-from wrolpi.common import logger
+from wrolpi import flags
+from wrolpi.common import logger, wrol_mode_enabled
 from wrolpi.db import get_db_file
 
 logger = logger.getChild(__name__)
@@ -34,6 +37,11 @@ MIN_SAMPLED_PAGES = 100
 MIN_FREE_BYTES = 1024 ** 3
 # VACUUM's temporary copy goes beside the database, on the media drive, never to a RAM-backed /tmp or the SD card.
 TEMP_DIRECTORY_NAME = '.vacuum'
+# The indexes are also measured once a day, so the maintainer can be told a global refresh would vacuum the database.
+# The first check waits a while after startup, when the disk is busiest.
+SUGGEST_CHECK_INTERVAL = 24 * 60 * 60
+SUGGEST_FIRST_CHECK_DELAY = 60 * 60
+_next_suggest_check = time.monotonic() + SUGGEST_FIRST_CHECK_DELAY
 
 
 def index_scatter(conn: sqlite3.Connection, names: Iterable[str]) -> tuple[int, int]:
@@ -106,3 +114,21 @@ def vacuum_database(db_file: pathlib.Path = None):
         else:
             os.environ['SQLITE_TMPDIR'] = previous_temp
         shutil.rmtree(temp_directory, ignore_errors=True)
+
+
+async def suggest_vacuum_daily():
+    """Once a day, set `db_vacuum_suggested` when a global refresh would vacuum the database, and clear it when it
+    would not.  Waits for a later call while the files are refreshing or the database is being vacuumed."""
+    global _next_suggest_check
+    if time.monotonic() < _next_suggest_check:
+        return
+    if wrol_mode_enabled() or not flags.refresh_complete.is_set() or flags.file_worker_busy.is_set() \
+            or flags.db_vacuum_active.is_set():
+        return
+    _next_suggest_check = time.monotonic() + SUGGEST_CHECK_INTERVAL
+    if reason := await asyncio.to_thread(vacuum_skip_reason):
+        logger.debug(f'Not suggesting a vacuum: {reason}')
+        flags.db_vacuum_suggested.clear()
+    else:
+        logger.warning('The database indexes have scattered; a global refresh will vacuum the database')
+        flags.db_vacuum_suggested.set()

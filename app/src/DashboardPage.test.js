@@ -182,3 +182,30 @@ describe('the dashboard status panel links without looking like a link', () => {
             expect.arrayContaining(['0.4', '0.5', '0.6']));
     });
 });
+
+describe('DashboardPage database cleanup suggestion', () => {
+    const title = /Database cleanup suggested/i;
+
+    it('suggests a refresh when the daily check found the database fragmented', () => {
+        renderFlagsMessages({flags: {db_vacuum_suggested: true}});
+        expect(screen.getByText(title)).toBeInTheDocument();
+        expect(screen.getByText(/Click here/i)).toBeInTheDocument();
+    });
+
+    it('says nothing when no cleanup is suggested', () => {
+        renderFlagsMessages();
+        expect(screen.queryByText(title)).toBeNull();
+    });
+
+    it('is replaced by the progress message while the files are refreshing', () => {
+        renderFlagsMessages({flags: {db_vacuum_suggested: true, file_worker_busy: true}});
+        expect(screen.queryByText(title)).toBeNull();
+        expect(screen.getByText(/Your files are being refreshed/i)).toBeInTheDocument();
+    });
+
+    it('is replaced by "Refresh required" before the first refresh', () => {
+        renderFlagsMessages({flags: {db_vacuum_suggested: true, refresh_complete: false}});
+        expect(screen.queryByText(title)).toBeNull();
+        expect(screen.getByText(/Refresh required/i)).toBeInTheDocument();
+    });
+});

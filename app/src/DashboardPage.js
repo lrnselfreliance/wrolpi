@@ -72,6 +72,15 @@ export function FlagsMessages() {
                 refreshFiles();
             }}>Click here</a> to refresh all your files.
         </Message>;
+    } else if (flags.db_vacuum_suggested && !flags.db_vacuum_active) {
+        // The daily check found the database scattered; a global refresh vacuums it when it finishes.
+        refreshRequiredMessage = <Message kind='info' icon='disk' title='Database cleanup suggested'>
+            Your database has become fragmented, which slows down searches.{' '}
+            <a href='#' onClick={(e) => {
+                e.preventDefault();
+                refreshFiles();
+            }}>Click here</a> to refresh all your files; the database is cleaned up when the refresh finishes.
+        </Message>;
     }
 
     let dbDownMessage;

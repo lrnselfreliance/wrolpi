@@ -113,3 +113,39 @@ def test_vacuum_database(scattered_db):
     conn.close()
     wal = scattered_db.with_name(scattered_db.name + '-wal')
     assert not wal.exists() or wal.stat().st_size == 0
+
+
+@pytest.mark.asyncio
+async def test_suggest_vacuum_daily(async_client, flags_lock, monkeypatch):
+    """The check runs once a day, not while the files are refreshing, and sets or clears the suggestion."""
+    from wrolpi import flags
+    flags.refresh_complete.set()
+    flags.db_vacuum_suggested.clear()
+    with mock.patch.object(db_vacuum, 'vacuum_skip_reason', return_value=None) as skip_reason:
+        # Not due yet (the first check waits after startup).
+        with mock.patch.object(db_vacuum, '_next_suggest_check', db_vacuum.time.monotonic() + 60):
+            await db_vacuum.suggest_vacuum_daily()
+        skip_reason.assert_not_called()
+
+        monkeypatch.setattr(db_vacuum, '_next_suggest_check', 0)
+        # Due, but the files are refreshing: check later.
+        flags.file_worker_busy.set()
+        try:
+            await db_vacuum.suggest_vacuum_daily()
+        finally:
+            flags.file_worker_busy.clear()
+        skip_reason.assert_not_called()
+
+        await db_vacuum.suggest_vacuum_daily()
+        skip_reason.assert_called_once()
+        assert flags.db_vacuum_suggested.is_set() is True
+        assert db_vacuum._next_suggest_check >= db_vacuum.time.monotonic() + db_vacuum.SUGGEST_CHECK_INTERVAL - 60
+
+        # Checked once a day.
+        await db_vacuum.suggest_vacuum_daily()
+        skip_reason.assert_called_once()
+
+    monkeypatch.setattr(db_vacuum, '_next_suggest_check', 0)
+    with mock.patch.object(db_vacuum, 'vacuum_skip_reason', return_value='The sampled indexes are in order'):
+        await db_vacuum.suggest_vacuum_daily()
+    assert flags.db_vacuum_suggested.is_set() is False

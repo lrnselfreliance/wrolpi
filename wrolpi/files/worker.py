@@ -711,6 +711,7 @@ class FileWorker(FileMoveMixin, FileReorganizeMixin):
         try:
             if reason := await asyncio.to_thread(vacuum_skip_reason):
                 logger.info(f'Not vacuuming the database: {reason}')
+                flags.db_vacuum_suggested.clear()
                 return
             self.update_status(status='optimizing', operation_total=0, operation_processed=0, operation_percent=0)
             flags.db_vacuum_active.set()
@@ -719,6 +720,7 @@ class FileWorker(FileMoveMixin, FileReorganizeMixin):
                     logger.warning('Not vacuuming the database: downloads did not stop')
                     return
                 await asyncio.to_thread(vacuum_database)
+                flags.db_vacuum_suggested.clear()
             finally:
                 flags.db_vacuum_active.clear()
         except Exception as e:

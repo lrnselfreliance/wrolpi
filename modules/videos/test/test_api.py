@@ -700,6 +700,87 @@ def test_search_videos_by_rank_reads_no_file_group_rows(test_session, video_fact
         assert not cursors, (statement, [i for i in program if i[2] in cursors])
 
 
+def plan_as_large_library(connection):
+    """Planner statistics shaped like a large library's, where SQLite prefers the size index or a full scan."""
+    connection.execute('ANALYZE')
+    connection.execute("DELETE FROM sqlite_stat1 WHERE tbl = 'file_group'")
+    connection.executemany('INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES (?, ?, ?)', [
+        ('file_group', 'file_group_mimetype_idx', '240000 667'),
+        ('file_group', 'file_group_size_ix', '240000 7'),
+        ('file_group', 'file_group_size_to_duration_idx', '107000 2 2'),
+        ('file_group', 'file_group_censored_idx', '4900 3 3'),
+    ])
+    connection.execute('ANALYZE sqlite_schema')  # reload the statistics
+
+
+@pytest.mark.parametrize('order', ['size_to_duration', '-size_to_duration'])
+def test_search_videos_by_size_to_duration_reads_its_index(test_session, video_factory, order):
+    """Size per second is read from file_group_size_to_duration_idx (page and count), not computed for every video
+    and sorted: that read every video's row, minutes from a cold disk cache on a large library."""
+    sizes_lengths = [(1000, 10), (5000, 10), (300, 0), (800, 4), (None, 10), (900, None)]
+    videos = []
+    for size, length in sizes_lengths:
+        video = video_factory()
+        video.file_group.size, video.file_group.length = size, length
+        videos.append(video)
+    test_session.commit()
+    # Bytes per second; a zero length sorts by its size; a missing size or length is left out.
+    ratio = {videos[0].file_group_id: 100, videos[1].file_group_id: 500, videos[2].file_group_id: 300,
+             videos[3].file_group_id: 200}
+    expected = sorted(ratio, key=lambda i: (ratio[i], i), reverse=order.startswith('-'))
+
+    connection = test_session.connection().connection.dbapi_connection
+    plan_as_large_library(connection)
+    statements = []
+    connection.set_trace_callback(lambda sql: statements.append(sql) if 'fg.size IS NOT NULL' in sql else None)
+    try:
+        results, total = video_lib.search_videos(test_session, order=order, limit=24, offset=0)
+    finally:
+        connection.set_trace_callback(None)
+    assert [i['id'] for i in results] == expected and total == 4
+
+    assert len(statements) == 2, statements  # The page and its count.
+    for statement in statements:
+        plan = ' | '.join(i[3] for i in connection.execute(f'EXPLAIN QUERY PLAN {statement}'))
+        assert 'file_group_size_to_duration_idx' in plan, (statement, plan)
+        assert 'TEMP B-TREE FOR ORDER BY' not in plan, (statement, plan)
+
+
+@pytest.mark.parametrize('order', ['-published_datetime', 'published_datetime', '-size'])
+def test_search_censored_videos_reads_its_index(test_session, video_factory, audio_factory, order):
+    """The censored Videos are read from file_group_censored_idx (page and count), not by visiting every video."""
+    videos = [video_factory(upload_date=f'2022-09-{day:02d}') for day in range(10, 16)]
+    audio = audio_factory(upload_date='2022-09-20')
+    for i, video in enumerate(videos):
+        video.file_group.censored = i % 2 == 0
+        video.file_group.size = i
+    audio.file_group.censored = True
+    audio.file_group.size = 100
+    test_session.commit()
+    censored = [videos[0], videos[2], videos[4], audio]
+
+    connection = test_session.connection().connection.dbapi_connection
+    plan_as_large_library(connection)
+    statements = []
+    connection.set_trace_callback(lambda sql: statements.append(sql) if 'fg.censored = TRUE' in sql else None)
+    try:
+        results, total = video_lib.search_videos(test_session, order=order, censored=True, limit=24, offset=0)
+    finally:
+        connection.set_trace_callback(None)
+    if order == '-size':
+        expected = [audio, videos[4], videos[2], videos[0]]
+    elif order == '-published_datetime':
+        expected = [audio, videos[4], videos[2], videos[0]]
+    else:
+        expected = [videos[0], videos[2], videos[4], audio]
+    assert [i['id'] for i in results] == [i.file_group_id for i in expected] and total == len(censored)
+
+    assert len(statements) == 2, statements  # The page and its count.
+    for statement in statements:
+        plan = ' | '.join(i[3] for i in connection.execute(f'EXPLAIN QUERY PLAN {statement}'))
+        assert 'file_group_censored_idx' in plan, (statement, plan)
+
+
 def test_search_videos_by_view_count_reads_only_indexes(test_session, video_factory):
     """Ordering by view count reads each Video's view_count from video_statistics_idx, never from the video row.
     Video rows are wide (ffprobe_json); reading every one from a cold disk cache took over a minute."""

@@ -101,6 +101,7 @@ VIDEO_ORDERS = {
     '-size': 'fg.size DESC, fg.id DESC',
     'length': 'fg.length ASC, fg.id ASC',
     '-length': 'fg.length DESC, fg.id DESC',
+    # The same expression as file_group_size_to_duration_idx, so the index serves it.
     'size_to_duration': 'CASE WHEN fg.length > 0 THEN CAST(fg.size AS REAL) / fg.length ELSE fg.size END ASC, fg.id ASC',
     '-size_to_duration': 'CASE WHEN fg.length > 0 THEN CAST(fg.size AS REAL) / fg.length ELSE fg.size END DESC, fg.id DESC',
     'viewed': 'fg.viewed ASC',
@@ -268,10 +269,21 @@ def search_videos(
     if join_video:
         joins.insert(0, 'LEFT JOIN video v on v.file_group_id = fg.id')
 
-    # A search in rank order needs only the id and mimetype of each match: read them from the covering index, not
-    # from the (large, scattered) file_group rows.
-    from_file_group = 'file_group fg INDEXED BY file_group_id_mimetype_idx' \
-        if fts_search and effective_order in ('rank', '-rank') and not censored else 'file_group fg'
+    # Read from a small index rather than the (large, scattered) file_group rows when one answers the query:
+    #  * a search in rank order needs only the id and mimetype of each match;
+    #  * the censored Videos are few, so walking them is cheap whatever the order;
+    #  * size per second has an index on that exact expression, which a filter by channel or Tag would have to walk
+    #    far to fill a page, so only the unfiltered order uses it.
+    # SQLite prefers the rowid or another index, so each is named with INDEXED BY.
+    if fts_search and effective_order in ('rank', '-rank') and not censored:
+        from_file_group = 'file_group fg INDEXED BY file_group_id_mimetype_idx'
+    elif censored and not fts_search:
+        from_file_group = 'file_group fg INDEXED BY file_group_censored_idx'
+    elif effective_order in ('size_to_duration', '-size_to_duration') and not fts_search and not channel_id \
+            and not tag_names and not any_tag:
+        from_file_group = 'file_group fg INDEXED BY file_group_size_to_duration_idx'
+    else:
+        from_file_group = 'file_group fg'
 
     where = ('WHERE\n' + '\n AND '.join(wheres)) if wheres else ''
     join = '\n'.join(joins)
@@ -307,7 +319,7 @@ def search_videos(
             if fts_count:
                 count_params.update(fts_count.params)
         else:
-            count_stmt = f'SELECT COUNT(*) AS total FROM file_group fg {join} {where}'
+            count_stmt = f'SELECT COUNT(*) AS total FROM {from_file_group} {join} {where}'
             count_params = params
         cache_key = search_filter_cache_key(
             'videos', search_str=search_str, channel_id=channel_id, tag_names=tag_names, any_tag=any_tag,

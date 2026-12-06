@@ -1,6 +1,9 @@
 [Unit]
 Description=WROLPi MCP server for AI assistants
 PartOf=wrolpi.target
+# Installed from GitHub; until the first install succeeds there is nothing to run, so the service is skipped (not
+# failed and restarted forever).
+ConditionPathExists=/opt/wrolpi-mcp/venv/bin/wrolpi-mcp
 
 [Service]
 Environment=PYTHONUNBUFFERED=1

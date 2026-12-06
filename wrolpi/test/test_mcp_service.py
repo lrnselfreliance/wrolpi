@@ -21,12 +21,27 @@ def test_pinned_to_a_commit():
         assert 'wrolpi-mcp.ref' in text and 'git+https://github.com/wrolpi/mcp@$' in text, path
 
 
-def test_installer_skips_the_internet_when_installed():
-    """Upgrades run the installer offline too: pip runs only when the pinned commit is not the installed one."""
+def test_installer_compares_the_installed_commit():
+    """Upgrades run the installer offline too, so pip runs only when the installed package is not the pinned commit.
+    The installed commit is the one pip recorded for the package (direct_url.json), not a file of our own that could
+    disagree with it."""
     script = read('scripts/install_mcp_service.sh')
-    assert 'installed.ref' in script
+    assert 'installed.ref' not in script
+    assert "direct_url.json" in script and "commit_id" in script
     pip = next(i for i in script.splitlines() if 'pip3 install' in i)
     assert script.index('!= "${REF}"') < script.index(pip)
+
+
+def test_installer_replaces_a_same_version_commit():
+    """pip leaves an installed package alone when a new commit has the same version, unless forced.  Forcing only
+    wrolpi-mcp (not its dependencies) replaces it after the new commit is built, so a failed offline attempt keeps
+    the working install."""
+    script = read('scripts/install_mcp_service.sh')
+    forced = [i for i in script.splitlines() if 'pip3 install' in i and '--force-reinstall' in i]
+    assert len(forced) == 1 and '--no-deps' in forced[0]
+    assert 'pip3 uninstall' not in script
+    # The pin is confirmed from what pip installed before the service is restarted.
+    assert script.index('--force-reinstall') < script.rindex('installed_commit') < script.index('try-restart')
 
 
 def test_service_installed_and_enabled_everywhere():
@@ -48,6 +63,8 @@ def test_unit_serves_behind_caddy():
     assert '--transport http --host 127.0.0.1 --port 9089' in unit
     assert 'WROLPI_API_URL=https://127.0.0.1' in unit
     assert 'User=wrolpi' in unit and 'PartOf=wrolpi.target' in unit
+    # Without the program (the first install could not reach GitHub) the service is skipped, not restarted forever.
+    assert 'ConditionPathExists=/opt/wrolpi-mcp/venv/bin/wrolpi-mcp' in unit
 
 
 def test_caddy_serves_mcp():

@@ -56,7 +56,7 @@ python3 -m venv /opt/wrolpi-help/venv
 
 # Reset MCP venv
 echo "Resetting /opt/wrolpi-mcp/venv..."
-rm -rf /opt/wrolpi-mcp/venv /opt/wrolpi-mcp/installed.ref
+rm -rf /opt/wrolpi-mcp/venv
 /opt/wrolpi/scripts/install_mcp_service.sh
 
 # Fix ownership

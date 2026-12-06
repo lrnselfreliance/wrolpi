@@ -188,6 +188,37 @@ def test_download_rows_show_torrent_progress(test_session, test_directory):
     assert other.id not in progress
 
 
+def test_download_rows_unchanged_take_no_write_lock(test_session, test_directory):
+    """Torrents sync every few seconds; a pass that changes no Download must not take the write lock (a VACUUM or
+    a long refresh holds it, and the write would fail after `busy_timeout`)."""
+    from wrolpi import db
+    download = Download(url=f'magnet:?xt=urn:btih:{HASH}', downloader=lib.TORRENT_DOWNLOADER, status='complete',
+                        info_json=dict(torrent_hash=HASH))
+    test_session.add(download)
+    test_session.commit()
+    sessions = []
+    real_get_db_session = db.get_db_session
+
+    def recording_get_db_session(commit: bool = False):
+        sessions.append(commit)
+        return real_get_db_session(commit=commit)
+
+    with mock.patch('wrolpi.downloader.set_download_progress'), \
+            mock.patch('wrolpi.downloader.clear_download_progress'), \
+            mock.patch.object(db, 'get_db_session', recording_get_db_session):
+        lib.sync_download_rows({HASH: dict(hash=HASH, progress=1.0, size=1000)})
+        assert sessions == [False, True], 'the torrent finished, so its Download is written'
+        sessions.clear()
+        lib.sync_download_rows({HASH: dict(hash=HASH, progress=1.0, size=1000)})
+        lib.sync_download_rows({})
+        assert sessions == [False, False], 'nothing changed, so no write session'
+        sessions.clear()
+        lib.sync_download_rows({HASH: dict(hash=HASH, progress=0.5, size=1000)})
+        assert sessions == [False, True], 'the torrent is downloading again, so it is no longer completed'
+    test_session.expire_all()
+    assert test_session.get(Download, download.id).last_successful_download is None
+
+
 class TestDownloader:
 
     async def test_magnet(self, test_torrents_config, fake_qbittorrent):

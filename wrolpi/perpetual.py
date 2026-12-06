@@ -60,6 +60,9 @@ PERPETUAL_ONLY_FLAGS = ('file_worker_counting', 'file_worker_discovery', 'global
 SHARED_PROGRESS_FLAGS = ('file_worker_modeling', 'file_worker_indexing', 'file_worker_cleanup',
                          'map_search_building')
 
+# How often a paused loop checks whether the vacuum has finished.
+VACUUM_PAUSE_SECONDS = 1
+
 # True only inside the process started by `run_perpetual_process`.
 IN_PERPETUAL_PROCESS = False
 
@@ -76,13 +79,30 @@ PERPETUAL_LOOPS: list[PerpetualLoop] = []
 PER_WORKER_TASKS: list[PerpetualLoop] = []
 
 
+def database_is_vacuuming() -> bool:
+    """A VACUUM holds the write lock for many minutes; a write waits only `busy_timeout` and then fails."""
+    from wrolpi import flags
+    try:
+        return bool(flags.db_vacuum_active.is_set())
+    except AttributeError:
+        # The shared context is not attached.
+        return False
+
+
 async def run_loop(loop: PerpetualLoop, stop: asyncio.Event):
     """Call `loop.func` forever, `loop.sleep` seconds after each call returns, until `stop` is set.
 
     An ordinary Exception is logged and the loop continues.  A long call is never re-entered: the next call
     starts only after the previous one returns.  Cancellation ends the loop; the runner is the only canceller.
+    No call starts while the database is being vacuumed (the vacuuming call itself is already running).
     """
     while not stop.is_set():
+        if database_is_vacuuming():
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=max(loop.sleep, VACUUM_PAUSE_SECONDS))
+            except asyncio.TimeoutError:
+                pass
+            continue
         start = time.time()
         try:
             await loop.func()

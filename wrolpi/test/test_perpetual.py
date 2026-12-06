@@ -72,6 +72,29 @@ async def test_run_loop_does_not_reenter_a_long_call():
 
 
 @pytest.mark.asyncio
+async def test_run_loop_waits_while_the_database_is_vacuumed(async_client, flags_lock):
+    """No call starts while a VACUUM holds the write lock; calls resume when it finishes."""
+    from wrolpi import flags
+    calls = []
+    stop = asyncio.Event()
+
+    async def writer():
+        calls.append(time.time())
+        stop.set()
+
+    flags.db_vacuum_active.set()
+    try:
+        with mock.patch.object(perpetual, 'VACUUM_PAUSE_SECONDS', 0.01):
+            task = asyncio.create_task(run_loop(PerpetualLoop('writer', writer, sleep=0), stop))
+            await asyncio.sleep(0.1)
+            assert calls == [], 'the loop must not call its function during a vacuum'
+    finally:
+        flags.db_vacuum_active.clear()
+    await asyncio.wait_for(task, timeout=2)
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_run_loops_cancels_everything_on_stop():
     """Setting `stop` cancels every loop task; a loop that ignores cancellation is abandoned, not waited for forever."""
     stop = asyncio.Event()

@@ -538,28 +538,43 @@ def format_eta(seconds: int) -> Optional[str]:
 
 def sync_download_rows(torrents: dict):
     """Show each torrent's progress on its Download (the Downloads page), which finished when it was added: no
-    download worker waits days for a torrent.  It is shown as completed once the torrent is."""
+    download worker waits days for a torrent.  It is shown as completed once the torrent is.
+
+    This runs every few seconds, so the write lock is taken only when a Download changes."""
     from wrolpi.db import get_db_session
     from wrolpi.downloader import Download, set_download_progress, clear_download_progress
     from wrolpi.dates import now
+    with get_db_session() as session:
+        downloads = [(d.id, (d.info_json or {}).get('torrent_hash'), d.last_successful_download)
+                     for d in session.query(Download).filter(Download.downloader == TORRENT_DOWNLOADER)]
+    completed, downloading = [], []
+    for download_id, torrent_hash, last_successful_download in downloads:
+        torrent = torrents.get(torrent_hash)
+        if not torrent:
+            clear_download_progress(download_id)
+        elif torrent.get('progress', 0) < 1:
+            set_download_progress(download_id, dict(
+                percent=round(torrent.get('progress', 0) * 100, 1),
+                speed=torrent.get('dlspeed'),
+                eta=format_eta(torrent.get('eta')),
+                bytes_downloaded=torrent.get('completed'),
+                total_bytes=torrent.get('size'),
+            ))
+            if last_successful_download is not None:
+                downloading.append(download_id)
+        else:
+            clear_download_progress(download_id)
+            if last_successful_download is None:
+                completed.append(download_id)
+    if not completed and not downloading:
+        return
     with get_db_session(commit=True) as session:
-        for download in session.query(Download).filter(Download.downloader == TORRENT_DOWNLOADER):
-            torrent = torrents.get((download.info_json or {}).get('torrent_hash'))
-            if not torrent:
-                clear_download_progress(download.id)
-            elif torrent.get('progress', 0) < 1:
-                set_download_progress(download.id, dict(
-                    percent=round(torrent.get('progress', 0) * 100, 1),
-                    speed=torrent.get('dlspeed'),
-                    eta=format_eta(torrent.get('eta')),
-                    bytes_downloaded=torrent.get('completed'),
-                    total_bytes=torrent.get('size'),
-                ))
-                download.last_successful_download = None
-            else:
-                clear_download_progress(download.id)
-                if download.last_successful_download is None:
-                    download.last_successful_download = now()
+        if downloading:
+            session.query(Download).filter(Download.id.in_(downloading)) \
+                .update(dict(last_successful_download=None), synchronize_session=False)
+        if completed:
+            session.query(Download).filter(Download.id.in_(completed)) \
+                .update(dict(last_successful_download=now()), synchronize_session=False)
 
 
 async def sync_torrents(client: QBittorrent = None) -> Optional[dict]:

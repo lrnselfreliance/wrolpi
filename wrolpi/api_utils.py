@@ -245,7 +245,10 @@ def per_worker_task(sleep: int | float = 1):
 async def start_per_worker_tasks(app: Sanic):
     stop = asyncio.Event()
     app.ctx.per_worker_stop = stop
-    app.ctx.per_worker_tasks = [asyncio.create_task(run_loop(loop, stop), name=loop.name) for loop in PER_WORKER_TASKS]
+    # Per-worker tasks take no write lock, and must not pause during a vacuum: the health check is what restarts a
+    # perpetual process killed mid-vacuum, and that restart clears the orphaned `db_vacuum_active`.
+    app.ctx.per_worker_tasks = [asyncio.create_task(run_loop(loop, stop, pause_while_vacuuming=False), name=loop.name)
+                                for loop in PER_WORKER_TASKS]
     logger.info(f'start_per_worker_tasks pid={os.getpid()} tasks={[i.name for i in PER_WORKER_TASKS]}')
 
 

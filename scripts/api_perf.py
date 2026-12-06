@@ -168,9 +168,15 @@ CATALOG = [
          body={'path': 'vid'}),
 
     # --- collections ---
-    dict(name='collections', method='GET', path='/api/collections/', page='collections'),
+    # The pages list one kind at a time (the unfiltered list is used only by discovery, below); authors are the most.
+    dict(name='collections (authors)', method='GET', path='/api/collections/?kind=author', page='authors'),
+    dict(name='collections (channels)', method='GET', path='/api/collections/?kind=channel', page='channels'),
+    dict(name='collections (subjects)', method='GET', path='/api/collections/?kind=subject', page='subjects'),
+    dict(name='collections (domains)', method='GET', path='/api/collections/?kind=domain', page='domains'),
     dict(name='collections/<id>', method='GET', path='/api/collections/{collection_id}', needs='collection_id'),
-    dict(name='collections/search', method='POST', path='/api/collections/search', body={}),
+    # The search page searches domains and playlists by name; with nothing to search by it sends no request.
+    dict(name='collections/search (domain, query)', method='POST', path='/api/collections/search',
+         body={'kind': 'domain', 'search_str': '{q}'}, page='search'),
     dict(name='collections/reorganize/channels', method='GET', path='/api/collections/reorganize/channels'),
     dict(name='collections/reorganize/domains', method='GET', path='/api/collections/reorganize/domains'),
 

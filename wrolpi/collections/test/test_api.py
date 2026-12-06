@@ -702,3 +702,41 @@ async def test_domain_collection_summary_columns_follow_archives(
     assert (by_name['other.org']['archive_count'], by_name['other.org']['size']) == \
            (2, sizes[archive3.file_group.id] + sizes[archive2.file_group.id])
     assert not any('file_group' in s for s in statements), '\n'.join(statements)
+
+
+@pytest.mark.asyncio
+async def test_listing_matches_each_collections_json(async_client, test_session, test_directory, tag_factory):
+    """The listing reads columns rather than Collection objects (thousands of authors), so each listed Collection
+    must still say what `Collection.__json__` says, for every kind."""
+    from wrolpi.collections import lib
+    from wrolpi.downloader import Download
+    tag = await tag_factory('Shared')
+    collections = [
+        Collection(name='Channel', kind='channel', directory=test_directory / 'videos/channel', file_format='old'),
+        Collection(name='Domain', kind='domain', directory=test_directory / 'archive/domain', tag_id=tag.id),
+        Collection(name='Author', kind='author', description='Writes', item_count=3, total_size=30),
+        Collection(name='Subject', kind='subject'),
+        Collection(name='Managed Playlist', kind='playlist', tag_id=tag.id),
+        Collection(name='Custom Playlist', kind='playlist', directory=test_directory / 'my playlist'),
+        Collection(name='Elsewhere', kind='author', directory='/somewhere/else'),
+    ]
+    test_session.add_all(collections)
+    test_session.flush()
+    test_session.add(Download(url='https://example.com/feed', collection_id=collections[0].id, frequency=3600))
+    test_session.commit()
+
+    listed = {i['id']: i for i in lib.get_collections(test_session)}
+    ids = [i.id for i in collections]
+    loaded = {i.id: i for i in test_session.query(Collection).options(*Collection.json_options())
+              .filter(Collection.id.in_(ids))}
+    for collection in (loaded[i] for i in ids):
+        expected = collection.__json__()
+        expected.pop('downloads')
+        got = {k: v for k, v in listed[collection.id].items() if k in expected}
+        if collection.kind not in ('domain', 'channel'):
+            # Generic Collections report their counted items (none here), as before.
+            expected['item_count'] = 0
+        assert got == expected, collection.name
+    assert listed[ids[0]]['min_download_frequency'] == 3600
+    assert listed[ids[4]]['directory'].endswith('Shared/Managed Playlist')
+    assert listed[ids[6]]['directory'] == '/somewhere/else'

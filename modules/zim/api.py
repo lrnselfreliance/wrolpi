@@ -25,7 +25,7 @@ logger = logger.getChild(__name__)
 )
 async def get_zims(request: Request):
     session = request.ctx.session
-    zims = await lib.readable_zims(session)
+    zims = await lib.readable_zims(session, request.ctx.db.write)
     resp = {
         'zims': [i.__json__() for i in zims],
     }
@@ -213,7 +213,7 @@ async def post_search_estimates(request: Request, body: schema.SearchEstimateReq
     session = request.ctx.session
     if body.tag_names:
         # Count the entries tagged with the tag names (from the database; see `lib.count_tagged_zim_entries`).
-        counts = await lib.count_tagged_zim_entries(session, body.tag_names)
+        counts = await lib.count_tagged_zim_entries(session, body.tag_names, request.ctx.db.write)
     else:
         # Get estimates using libzim, in the estimate process (see `lib.estimate_zims`).
         counts = await lib.estimate_zims(session, body.search_str)

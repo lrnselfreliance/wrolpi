@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import List, Tuple, OrderedDict as OrderedDictType, Dict, Optional
 
 from libzim import Archive, Entry
-from sqlalchemy import Column, Integer, BigInteger, ForeignKey, Text, tuple_, Boolean, UniqueConstraint
+from sqlalchemy import Column, Integer, BigInteger, ForeignKey, Text, tuple_, Boolean, UniqueConstraint, JSON
 from sqlalchemy.orm import Mapped, relationship, Session, joinedload
 from sqlalchemy.orm.exc import NoResultFound  # noqa
 
@@ -63,6 +63,10 @@ class Zim(Base, ModelHelper):
     file_group_id = Column(BigInteger, ForeignKey('file_group.id', ondelete='CASCADE'), nullable=False)
     file_group: Mapped[FileGroup] = relationship('FileGroup')
     auto_search = Column(Boolean, default=True)
+    # The Zim's metadata, read once so listing Zims does not open them (a cold open takes seconds).  Trusted only
+    # while the file still has `metadata_size` bytes; NULL `metadata_json` with a matching size means unreadable.
+    metadata_json = Column(JSON)
+    metadata_size = Column(BigInteger)
 
     def __repr__(self):
         return f'<Zim id={loaded(self, "id")} file_group_id={loaded(self, "file_group_id")} ' \
@@ -144,8 +148,29 @@ class Zim(Base, ModelHelper):
         zim = model_zim(file_group, session)
         return zim
 
+    def file_size(self) -> Optional[int]:
+        """The size of the Zim's file on disk, or None when it is gone."""
+        try:
+            return self.path.stat().st_size if self.path else None
+        except FileNotFoundError:
+            return None
+
+    def has_stored_metadata(self, size: Optional[int]) -> bool:
+        """Was the metadata read from a file of `size` bytes?  A different file with the same name will not match."""
+        return size is not None and self.metadata_size == size
+
+    def store_metadata(self, size: int, metadata: Optional[Dict]):
+        """Remember the metadata read from the file of `size` bytes (None: the file could not be read)."""
+        self.metadata_json = metadata
+        self.metadata_size = size
+        if metadata:
+            self.__dict__['zim_metadata'] = ZimMetadata(**metadata)
+
     @functools.cached_property
     def zim_metadata(self) -> ZimMetadata:
+        if self.metadata_json and self.has_stored_metadata(self.file_size()):
+            return ZimMetadata(**self.metadata_json)
+
         zim = self.get_zim()
 
         def _get_metadata(path: str):

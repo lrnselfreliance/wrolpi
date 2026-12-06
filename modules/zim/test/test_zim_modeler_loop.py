@@ -5,10 +5,11 @@ files. If the loop logic has an off-by-one error (like using enumerate() with wr
 comparison), the modeler would only process one batch and exit early.
 """
 import shutil
+from unittest import mock
 
 import pytest
 
-from modules.zim.lib import zim_modeler, ZIM_PROCESSING_LIMIT
+from modules.zim.lib import zim_modeler, ZIM_PROCESSING_LIMIT, readable_zims
 from modules.zim.models import Zim
 from wrolpi.files.models import FileGroup
 from wrolpi.vars import PROJECT_DIR
@@ -70,3 +71,23 @@ async def test_zim_modeler_processes_more_than_batch_limit(async_client, test_se
     ).count()
     assert still_unindexed == 0, \
         f"All zim FileGroups should be indexed, but {still_unindexed} remain unindexed"
+
+
+@pytest.mark.asyncio
+async def test_zim_modeler_stores_metadata(async_client, test_session, test_directory):
+    """The modeler reads a new Zim's metadata (in the worker) and stores it, so listing Zims opens none."""
+    zim_path = test_directory / 'zims/test.zim'
+    zim_path.parent.mkdir(parents=True)
+    shutil.copy(PROJECT_DIR / 'test/zim.zim', zim_path)
+    FileGroup.from_paths(test_session, zim_path)
+    test_session.commit()
+
+    await zim_modeler()
+
+    zim = test_session.query(Zim).one()
+    assert zim.metadata_json['title']
+    assert zim.metadata_size == zim_path.stat().st_size
+
+    with mock.patch('modules.zim.lib.run_libzim_jobs', side_effect=AssertionError('started the libzim worker')):
+        zims = await readable_zims(test_session)
+    assert [i.zim_metadata.title for i in zims] == [zim.metadata_json['title']]

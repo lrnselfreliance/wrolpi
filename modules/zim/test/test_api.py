@@ -507,6 +507,70 @@ async def test_zim_list_skips_a_zim_it_cannot_read(async_client, test_session, z
     assert good.path.is_file()
 
 
+
+def _no_worker(*args, **kwargs):
+    raise AssertionError('started the libzim worker')
+
+
+@pytest.mark.asyncio
+async def test_zim_list_reads_each_zim_once(async_client, test_session, zim_factory):
+    """Each Zim's metadata is read once and stored with its file's size; later lists do not start the worker,
+    which would open every Zim (seconds each when cold)."""
+    zim = zim_factory('one zim')
+    test_session.commit()
+
+    request, response = await async_client.get('/api/zim')
+    assert response.status_code == HTTPStatus.OK
+    title = response.json['zims'][0]['metadata']['title']
+    assert title
+
+    test_session.expire_all()
+    assert zim.metadata_json['title'] == title
+    assert zim.metadata_size == zim.path.stat().st_size
+
+    with mock.patch('modules.zim.lib.run_libzim_jobs', side_effect=_no_worker):
+        request, response = await async_client.get('/api/zim')
+    assert response.status_code == HTTPStatus.OK
+    assert [i['metadata']['title'] for i in response.json['zims']] == [title]
+
+
+@pytest.mark.asyncio
+async def test_zim_list_rereads_a_zim_whose_size_changed(async_client, test_session, zim_factory):
+    """Stored metadata is trusted only while the file has the size it was read from: a different file with the
+    same name is read again."""
+    zim = zim_factory('one zim')
+    zim.metadata_json = dict(date=None, creator=None, description=None, name=None, publisher=None, tags=None,
+                             title='A different Zim with this name')
+    zim.metadata_size = zim.path.stat().st_size + 1
+    test_session.commit()
+
+    request, response = await async_client.get('/api/zim')
+    assert response.status_code == HTTPStatus.OK
+    title = response.json['zims'][0]['metadata']['title']
+    assert title and title != 'A different Zim with this name'
+
+    test_session.expire_all()
+    assert zim.metadata_json['title'] == title
+    assert zim.metadata_size == zim.path.stat().st_size
+
+
+@pytest.mark.asyncio
+async def test_zim_list_remembers_an_unreadable_zim(async_client, test_session, zim_factory):
+    """A Zim the worker cannot read is remembered as unreadable (until its file changes), and left out."""
+    zim_factory('good zim')
+    bad = zim_factory('bad zim')
+    test_session.commit()
+    bad.path.write_bytes(b'not a zim file')
+
+    request, response = await async_client.get('/api/zim')
+    assert [i['path'].endswith('good zim') for i in response.json['zims']] == [True]
+
+    with mock.patch('modules.zim.lib.run_libzim_jobs', side_effect=_no_worker):
+        request, response = await async_client.get('/api/zim')
+    assert response.status_code == HTTPStatus.OK
+    assert [i['path'].endswith('good zim') for i in response.json['zims']] == [True]
+
+
 @pytest.mark.asyncio
 async def test_zim_search_without_terms_is_a_bad_request(async_client, test_session, test_zim):
     """A search with neither a search string nor tag names is the client's mistake: 400, not the worker job's

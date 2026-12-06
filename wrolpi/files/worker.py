@@ -24,7 +24,8 @@ from wrolpi.common import apply_modelers, apply_refresh_cleanup
 from wrolpi.common import get_media_directory, logger, wrol_mode_enabled
 from wrolpi.config_version import count_config_change_curs
 from wrolpi.db import get_db_session, get_db_curs, session_curs
-from wrolpi.db_vacuum import vacuum_skip_reason, vacuum_database
+from wrolpi.db_vacuum import vacuum_skip_reason, vacuum_database, scatter_score, record_vacuum_attempt, VACUUMED, \
+    DOWNLOADS_DID_NOT_STOP, VACUUM_FAILED
 from wrolpi.downloader import download_manager
 from wrolpi.events import Events
 from wrolpi.vars import PYTEST
@@ -712,17 +713,23 @@ class FileWorker(FileMoveMixin, FileReorganizeMixin):
             if reason := await asyncio.to_thread(vacuum_skip_reason):
                 logger.info(f'Not vacuuming the database: {reason}')
                 flags.db_vacuum_suggested.clear()
+                flags.db_vacuum_failed.clear()
                 return
+            score_before = await asyncio.to_thread(scatter_score)
+            outcome, score_after = VACUUM_FAILED, None
             self.update_status(status='optimizing', operation_total=0, operation_processed=0, operation_percent=0)
             flags.db_vacuum_active.set()
             try:
                 if not await self._wait_for_downloads_to_stop():
                     logger.warning('Not vacuuming the database: downloads did not stop')
-                    return
-                await asyncio.to_thread(vacuum_database)
-                flags.db_vacuum_suggested.clear()
+                    outcome = DOWNLOADS_DID_NOT_STOP
+                else:
+                    await asyncio.to_thread(vacuum_database)
+                    outcome = VACUUMED
+                    score_after = await asyncio.to_thread(scatter_score)
             finally:
                 flags.db_vacuum_active.clear()
+                await asyncio.to_thread(record_vacuum_attempt, outcome, score_before, score_after)
         except Exception as e:
             logger.error('Failed to vacuum the database', exc_info=e)
 

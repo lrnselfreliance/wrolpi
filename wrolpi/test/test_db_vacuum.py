@@ -116,15 +116,15 @@ def test_vacuum_database(scattered_db):
 
 
 @pytest.mark.asyncio
-async def test_suggest_vacuum_daily(async_client, flags_lock, monkeypatch):
+async def test_suggest_vacuum_daily(async_client, test_session, flags_lock, monkeypatch):
     """The check runs once a day, not while the files are refreshing, and sets or clears the suggestion."""
     from wrolpi import flags
     flags.refresh_complete.set()
     flags.db_vacuum_suggested.clear()
     with mock.patch.object(db_vacuum, 'vacuum_skip_reason', return_value=None) as skip_reason:
         # Not due yet (the first check waits after startup).
-        with mock.patch.object(db_vacuum, '_next_suggest_check', db_vacuum.time.monotonic() + 60):
-            await db_vacuum.suggest_vacuum_daily()
+        monkeypatch.setattr(db_vacuum, '_next_suggest_check', db_vacuum.time.monotonic() + 60)
+        await db_vacuum.suggest_vacuum_daily()
         skip_reason.assert_not_called()
 
         monkeypatch.setattr(db_vacuum, '_next_suggest_check', 0)
@@ -136,6 +136,7 @@ async def test_suggest_vacuum_daily(async_client, flags_lock, monkeypatch):
             flags.file_worker_busy.clear()
         skip_reason.assert_not_called()
 
+        # Never vacuumed: suggest a refresh.
         await db_vacuum.suggest_vacuum_daily()
         skip_reason.assert_called_once()
         assert flags.db_vacuum_suggested.is_set() is True
@@ -149,3 +150,44 @@ async def test_suggest_vacuum_daily(async_client, flags_lock, monkeypatch):
     with mock.patch.object(db_vacuum, 'vacuum_skip_reason', return_value='The sampled indexes are in order'):
         await db_vacuum.suggest_vacuum_daily()
     assert flags.db_vacuum_suggested.is_set() is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('outcome,score_after,suggested,failed', [
+    # The last refresh put the indexes in order; they have scattered again since.
+    (db_vacuum.VACUUMED, 0.01, True, False),
+    # The last refresh vacuumed, but the indexes did not come out in order: another refresh would not help.
+    (db_vacuum.VACUUMED, 0.9, False, False),
+    (db_vacuum.VACUUMED, None, False, False),
+    # The last refresh could not vacuum: say so, rather than suggest another refresh.
+    (db_vacuum.DOWNLOADS_DID_NOT_STOP, None, False, True),
+    (db_vacuum.VACUUM_FAILED, None, False, True),
+])
+async def test_suggest_vacuum_after_an_attempt(async_client, test_session, flags_lock, monkeypatch, outcome,
+                                               score_after, suggested, failed):
+    """A scattered database is suggested for a refresh only when the last refresh's vacuum would not repeat itself."""
+    from wrolpi import flags
+    flags.refresh_complete.set()
+    db_vacuum.record_vacuum_attempt(outcome, 0.95, score_after)
+    assert flags.db_vacuum_suggested.is_set() is False, 'an attempt never leaves a refresh suggested'
+    assert flags.db_vacuum_failed.is_set() is failed
+
+    monkeypatch.setattr(db_vacuum, '_next_suggest_check', 0)
+    with mock.patch.object(db_vacuum, 'vacuum_skip_reason', return_value=None):
+        await db_vacuum.suggest_vacuum_daily()
+    assert flags.db_vacuum_suggested.is_set() is suggested
+    assert flags.db_vacuum_failed.is_set() is (failed and not suggested)
+
+    # The record survives a restart.
+    test_session.expire_all()
+    row = test_session.query(db_vacuum.WROLPiFlag).one()
+    assert (row.vacuum_outcome, row.vacuum_score_before, row.vacuum_score_after) == (outcome, 0.95, score_after)
+    assert row.vacuum_attempted_at is not None
+
+
+def test_scatter_score(scattered_db, sample_test_indexes):
+    assert db_vacuum.scatter_score(scattered_db) > 0.5
+    conn = sqlite3.connect(scattered_db, isolation_level=None)
+    conn.execute('VACUUM')
+    conn.close()
+    assert db_vacuum.scatter_score(scattered_db) < 0.1

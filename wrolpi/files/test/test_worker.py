@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import text
 
 from wrolpi import flags
+from wrolpi.flags import WROLPiFlag
 from wrolpi.conftest import await_switches
 from wrolpi.dates import from_timestamp
 from wrolpi.downloader import download_manager
@@ -1356,6 +1357,7 @@ async def test_global_refresh_vacuums_scattered_database(async_client, test_sess
     assert flags.db_vacuum_active.is_set() is False
     assert flags.refresh_complete.is_set() is True
     assert flags.db_vacuum_suggested.is_set() is False, 'the suggestion is withdrawn once the database is vacuumed'
+    assert test_session.query(WROLPiFlag).one().vacuum_outcome == 'vacuumed'
 
 
 @pytest.mark.asyncio
@@ -1376,13 +1378,18 @@ async def test_vacuum_skipped(async_client, test_session, flags_lock):
         await file_worker._vacuum_if_scattered()
     vacuum_database.assert_not_called()
     assert flags.db_vacuum_active.is_set() is False
-    assert flags.db_vacuum_suggested.is_set() is True, 'the database was not vacuumed, so keep suggesting it'
+    assert flags.db_vacuum_suggested.is_set() is False, 'another refresh would not help while downloads run'
+    assert flags.db_vacuum_failed.is_set() is True
+    assert test_session.query(WROLPiFlag).one().vacuum_outcome == 'downloads did not stop'
 
     # A failed VACUUM does not fail the refresh, and releases the downloads.
     with mock.patch('wrolpi.files.worker.vacuum_skip_reason', return_value=None), \
             mock.patch('wrolpi.files.worker.vacuum_database', side_effect=OSError('disk full')):
         await file_worker._vacuum_if_scattered()
     assert flags.db_vacuum_active.is_set() is False
+    test_session.expire_all()
+    assert test_session.query(WROLPiFlag).one().vacuum_outcome == 'failed'
+    assert flags.db_vacuum_failed.is_set() is True
 
 
 def test_vacuum_blocks_new_downloads_only(flags_lock):

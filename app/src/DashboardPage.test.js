@@ -203,6 +203,13 @@ describe('DashboardPage database cleanup suggestion', () => {
         expect(screen.getByText(/Your files are being refreshed/i)).toBeInTheDocument();
     });
 
+    it('explains a cleanup that did not finish, without suggesting another refresh', () => {
+        renderFlagsMessages({flags: {db_vacuum_failed: true}});
+        expect(screen.getByText(/Database cleanup did not finish/i)).toBeInTheDocument();
+        expect(screen.queryByText(title)).toBeNull();
+        expect(screen.queryByText(/Click here/i)).toBeNull();
+    });
+
     it('is replaced by "Refresh required" before the first refresh', () => {
         renderFlagsMessages({flags: {db_vacuum_suggested: true, refresh_complete: false}});
         expect(screen.queryByText(title)).toBeNull();

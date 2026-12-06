@@ -194,6 +194,9 @@ http://:8089 {
 		}
 	}
 	respond "The WROLPi MCP server is at /mcp" 404
+	handle_errors 502 503 504 {
+		respond "The WROLPi MCP server (wrolpi-mcp) is not running." 503
+	}
 }
 
 # Map viewer - serves MapLibre static assets and PMTiles data via Caddy.

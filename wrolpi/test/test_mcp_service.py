@@ -58,6 +58,10 @@ def test_caddy_serves_mcp():
         assert 'http://:8089 {' in caddyfile, path
         errors = caddyfile[caddyfile.index('handle_errors'):]
         assert errors.index('@mcp_error') < errors.index('fallback=true'), path
+        # The plain-HTTP site answers the same 503, not an empty 502, while the service is stopped.
+        plain = caddyfile[caddyfile.index('http://:8089 {'):]
+        plain = plain[:plain.index('\n}\n')]
+        assert 'handle_errors 502 503 504' in plain and 'is not running." 503' in plain, path
 
 
 def test_docker_compose_mcp():

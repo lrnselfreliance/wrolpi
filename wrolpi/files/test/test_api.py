@@ -1075,13 +1075,6 @@ async def test_directory_crud(test_session, async_client, test_directory, assert
     # Create a file to be deleted.
     (test_directory / 'foo/bar/asdf.txt').write_text('asdf')
 
-    # Can get information about a directory.
-    request, response = await async_client.post('/api/files/get_directory', content=json.dumps(content))
-    assert response.status_code == HTTPStatus.OK
-    assert response.json['path'] == 'foo/bar'
-    assert response.json['size'] == 4
-    assert response.json['file_count'] == 1
-
     # Can rename the directory.
     content = dict(path='foo/bar', new_name='baz')
     request, response = await async_client.post('/api/files/rename', content=json.dumps(content))

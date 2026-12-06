@@ -11,14 +11,13 @@ from sanic_ext import validate
 from sanic_ext.extensions.openapi import openapi
 
 from wrolpi.common import get_media_directory, wrol_mode_check, get_relative_to_media_directory, logger, \
-    background_task, walk, timer, TRACE_LEVEL, unique_by_predicate
+    background_task, timer, TRACE_LEVEL, unique_by_predicate
 from wrolpi.errors import InvalidFile, UnknownDirectory, FileUploadFailed, FileConflict
 from wrolpi.events import Events
 from wrolpi.files.progress import save_recently_viewed_config
 from . import lib, schema
 from .worker import file_worker
 from ..api_utils import json_response, api_app
-from ..schema import JSONErrorResponse
 from ..tags import Tag
 
 files_bp = Blueprint('Files', '/api/files')
@@ -73,20 +72,6 @@ async def post_file_progress(request: Request, body: schema.FileProgressRequest)
         # The User stopped (paused, closed).  Heartbeats during playback only write the DB.
         save_recently_viewed_config.activate_switch()
     return json_response({'progress': progress, 'position': position})
-
-
-@files_bp.post('/progress/clear')
-@openapi.definition(
-    summary='Forget how far the user is through a file, so it starts from the beginning',
-    body=schema.FileProgressClearRequest,
-)
-@validate(schema.FileProgressClearRequest)
-async def post_file_progress_clear(request: Request, body: schema.FileProgressClearRequest):
-    with request.ctx.db.write() as session:
-        changed = lib.clear_file_progress(session, get_media_directory() / body.file)
-    if changed:
-        save_recently_viewed_config.activate_switch()
-    return response.empty(HTTPStatus.NO_CONTENT)
 
 
 @files_bp.post('/delete')
@@ -193,24 +178,6 @@ async def post_search_files(request: Request, body: schema.FilesSearchRequest):
     return json_response(dict(file_groups=file_groups, totals=dict(file_groups=total)))
 
 
-@files_bp.post('/directories')
-@openapi.definition(
-    summary='Get all directories that match the search_str, prefixed by the media directory.',
-    body=schema.DirectoriesRequest,
-)
-@openapi.response(HTTPStatus.OK, schema.DirectoriesResponse)
-@openapi.response(HTTPStatus.NOT_FOUND, JSONErrorResponse)
-@validate(schema.DirectoriesRequest)
-def post_directories(_, body: schema.DirectoriesRequest):
-    path = get_media_directory() / (body.search_str or '')
-    search_str = str(path)
-    dirs = lib.get_matching_directories(search_str)
-    dirs = [str(get_relative_to_media_directory(i)) for i in dirs]
-
-    body = {'directories': dirs, 'exists': path.exists(), 'is_dir': path.is_dir(), 'is_file': path.is_file()}
-    return response.json(body)
-
-
 @files_bp.post('/search_directories')
 @openapi.definition(
     summary='Get all directories whose name matches the provided name or path.',
@@ -277,32 +244,6 @@ async def post_search_directories(request, body: schema.DirectoriesSearchRequest
         'directories': directories,
         'channel_directories': channel_directories,
         'domain_directories': domain_directories
-    }
-    return json_response(body)
-
-
-@files_bp.post('/get_directory')
-@openapi.definition(
-    summary='Get data about a directory',
-    body=schema.Directory,
-)
-@validate(schema.Directory)
-async def post_get_directory(_: Request, body: schema.Directory):
-    path = get_media_directory() / body.path
-    size = 0
-    file_count = 0
-    directory_count = 0
-    for file in walk(path):
-        if file.is_file():
-            size += file.stat().st_size
-            file_count += 1
-        elif file.is_dir():
-            directory_count += 1
-    body = {
-        'path': path,
-        'size': size,
-        'file_count': file_count,
-        'directory_count': directory_count,
     }
     return json_response(body)
 

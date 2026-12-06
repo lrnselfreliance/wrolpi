@@ -6,11 +6,12 @@ import pytest
 from mock import mock
 from sanic import Request
 
-from wrolpi.api_utils import json_error_handler
+from wrolpi.api_utils import json_error_handler, api_app
 from wrolpi.common import get_wrolpi_config
 from wrolpi.downloader import Download, get_download_manager_config
 from wrolpi.errors import ValidationError, SearchEmpty
 from wrolpi.conftest import production_like_sessions, write_lock_held_briefly
+from wrolpi.root_api import REQUIRED_ROUTE
 from wrolpi.test.common import assert_dict_contains
 
 
@@ -1104,3 +1105,8 @@ async def test_download_and_tag_writes_wait_for_a_concurrent_writer(async_client
             _, response = await getattr(async_client, method)(path, **kwargs)
 
     assert response.status_code == status, response.body
+
+
+def test_startup_required_route_exists():
+    """Startup refuses to run when this route is missing, so it must name a registered route."""
+    assert REQUIRED_ROUTE in api_app.router.routes_all

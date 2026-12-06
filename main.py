@@ -172,7 +172,7 @@ async def main_process_startup(app: Sanic):
 
     check_media_directory()
 
-    if ('api',) not in app.router.routes_all:
+    if root_api.REQUIRED_ROUTE not in app.router.routes_all:
         logger.debug(f'{app.router.routes_all=}')
         raise RuntimeError('WROLPi routes do not exist!  Was root_api imported?')
 

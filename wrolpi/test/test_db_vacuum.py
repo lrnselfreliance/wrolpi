@@ -115,6 +115,33 @@ def test_vacuum_database(scattered_db):
     assert not wal.exists() or wal.stat().st_size == 0
 
 
+def next_check() -> float:
+    return db_vacuum.api_app.shared_ctx.vacuum_suggest_next_check.value
+
+
+def set_next_check(value: float):
+    db_vacuum.api_app.shared_ctx.vacuum_suggest_next_check.value = value
+
+
+@pytest.mark.asyncio
+async def test_suggest_vacuum_first_check_waits(async_client, flags_lock):
+    """A fresh app start waits before the first check.  A restarted perpetual process inherits the shared schedule,
+    so it neither checks at once nor starts the wait over."""
+    from wrolpi import flags
+    flags.refresh_complete.set()
+    set_next_check(0)
+    with mock.patch.object(db_vacuum, 'vacuum_skip_reason', return_value=None) as skip_reason:
+        await db_vacuum.suggest_vacuum_daily()
+        skip_reason.assert_not_called()
+        scheduled = next_check()
+        assert scheduled >= db_vacuum.time.monotonic() + db_vacuum.SUGGEST_FIRST_CHECK_DELAY - 60
+
+        # A later call (any process) keeps that schedule.
+        await db_vacuum.suggest_vacuum_daily()
+        skip_reason.assert_not_called()
+        assert next_check() == scheduled
+
+
 @pytest.mark.asyncio
 async def test_suggest_vacuum_daily(async_client, test_session, flags_lock, monkeypatch):
     """The check runs once a day, not while the files are refreshing, and sets or clears the suggestion."""
@@ -123,11 +150,11 @@ async def test_suggest_vacuum_daily(async_client, test_session, flags_lock, monk
     flags.db_vacuum_suggested.clear()
     with mock.patch.object(db_vacuum, 'vacuum_skip_reason', return_value=None) as skip_reason:
         # Not due yet (the first check waits after startup).
-        monkeypatch.setattr(db_vacuum, '_next_suggest_check', db_vacuum.time.monotonic() + 60)
+        set_next_check(db_vacuum.time.monotonic() + 60)
         await db_vacuum.suggest_vacuum_daily()
         skip_reason.assert_not_called()
 
-        monkeypatch.setattr(db_vacuum, '_next_suggest_check', 0)
+        set_next_check(1)
         # Due, but the files are refreshing: check later.
         flags.file_worker_busy.set()
         try:
@@ -140,13 +167,13 @@ async def test_suggest_vacuum_daily(async_client, test_session, flags_lock, monk
         await db_vacuum.suggest_vacuum_daily()
         skip_reason.assert_called_once()
         assert flags.db_vacuum_suggested.is_set() is True
-        assert db_vacuum._next_suggest_check >= db_vacuum.time.monotonic() + db_vacuum.SUGGEST_CHECK_INTERVAL - 60
+        assert next_check() >= db_vacuum.time.monotonic() + db_vacuum.SUGGEST_CHECK_INTERVAL - 60
 
         # Checked once a day.
         await db_vacuum.suggest_vacuum_daily()
         skip_reason.assert_called_once()
 
-    monkeypatch.setattr(db_vacuum, '_next_suggest_check', 0)
+    set_next_check(1)
     with mock.patch.object(db_vacuum, 'vacuum_skip_reason', return_value='The sampled indexes are in order'):
         await db_vacuum.suggest_vacuum_daily()
     assert flags.db_vacuum_suggested.is_set() is False
@@ -172,7 +199,7 @@ async def test_suggest_vacuum_after_an_attempt(async_client, test_session, flags
     assert flags.db_vacuum_suggested.is_set() is False, 'an attempt never leaves a refresh suggested'
     assert flags.db_vacuum_failed.is_set() is failed
 
-    monkeypatch.setattr(db_vacuum, '_next_suggest_check', 0)
+    set_next_check(1)
     with mock.patch.object(db_vacuum, 'vacuum_skip_reason', return_value=None):
         await db_vacuum.suggest_vacuum_daily()
     assert flags.db_vacuum_suggested.is_set() is suggested
@@ -191,3 +218,20 @@ def test_scatter_score(scattered_db, sample_test_indexes):
     conn.execute('VACUUM')
     conn.close()
     assert db_vacuum.scatter_score(scattered_db) < 0.1
+
+
+@pytest.mark.asyncio
+async def test_ineffective_vacuum_is_logged_once(async_client, test_session, flags_lock, caplog):
+    """A vacuum that left the indexes scattered is logged when it is recorded, not again by every daily check."""
+    from wrolpi import flags
+    flags.refresh_complete.set()
+    message = 'VACUUM did not put the sampled indexes in order'
+    db_vacuum.record_vacuum_attempt(db_vacuum.VACUUMED, 0.95, 0.9)
+    assert sum(message in r.message for r in caplog.records) == 1
+
+    for _ in range(2):
+        set_next_check(1)
+        with mock.patch.object(db_vacuum, 'vacuum_skip_reason', return_value=None):
+            await db_vacuum.suggest_vacuum_daily()
+    assert sum(message in r.message for r in caplog.records) == 1
+    assert flags.db_vacuum_suggested.is_set() is False

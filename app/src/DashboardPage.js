@@ -82,7 +82,8 @@ export function FlagsMessages() {
             }}>Click here</a> to refresh all your files; the database is cleaned up when the refresh finishes.
         </Message>;
     } else if (flags.db_vacuum_failed && !flags.db_vacuum_active) {
-        // The last refresh tried to vacuum the database and could not; another refresh now would not help.
+        // The last refresh could not vacuum the database: explain that, rather than ask for another refresh; the next
+        // global refresh tries again on its own.
         refreshRequiredMessage = <Message kind='warning' icon='disk' title='Database cleanup did not finish'>
             The last refresh could not clean up the database, because downloads kept running or an error occurred
             (see the server logs). It is tried again at the end of the next refresh.

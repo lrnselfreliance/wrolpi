@@ -15,6 +15,7 @@ import time
 from typing import Iterable, Optional
 
 from wrolpi import flags
+from wrolpi.api_utils import api_app
 from wrolpi.common import logger, wrol_mode_enabled
 from wrolpi.dates import now
 from wrolpi.db import get_db_file, get_db_session
@@ -40,10 +41,9 @@ MIN_FREE_BYTES = 1024 ** 3
 # VACUUM's temporary copy goes beside the database, on the media drive, never to a RAM-backed /tmp or the SD card.
 TEMP_DIRECTORY_NAME = '.vacuum'
 # The indexes are also measured once a day, so the maintainer can be told a global refresh would vacuum the database.
-# The first check waits a while after startup, when the disk is busiest.
+# The first check waits a while after the app starts, when the disk is busiest.
 SUGGEST_CHECK_INTERVAL = 24 * 60 * 60
 SUGGEST_FIRST_CHECK_DELAY = 60 * 60
-_next_suggest_check = time.monotonic() + SUGGEST_FIRST_CHECK_DELAY
 
 # What came of the last attempt to vacuum (WROLPiFlag.vacuum_outcome).
 VACUUMED = 'vacuumed'
@@ -149,6 +149,9 @@ def record_vacuum_attempt(outcome: str, score_before: Optional[float], score_aft
         row.vacuum_outcome = outcome
         row.vacuum_score_before = score_before
         row.vacuum_score_after = score_after
+    if outcome == VACUUMED and (score_after is None or score_after >= SCATTER_THRESHOLD):
+        logger.error(f'VACUUM did not put the sampled indexes in order (score {score_after}); '
+                     f'not suggesting another global refresh')
     _apply_last_attempt(outcome, score_after)
 
 
@@ -163,27 +166,30 @@ def _last_vacuum_attempt() -> tuple[Optional[str], Optional[float]]:
 
 def _apply_last_attempt(outcome: Optional[str], score_after: Optional[float]):
     """No global refresh is suggested after an attempt to vacuum: it put the indexes in order, or another refresh
-    would not help until a later one does.  Tell the maintainer when the last attempt could not vacuum."""
+    would not help until a later one does.  Tell the maintainer when the last attempt could not vacuum.  Logs
+    nothing: the daily check re-applies the same attempt every day."""
     flags.db_vacuum_suggested.clear()
     if outcome in (DOWNLOADS_DID_NOT_STOP, VACUUM_FAILED):
         flags.db_vacuum_failed.set()
         return
     flags.db_vacuum_failed.clear()
-    if outcome == VACUUMED and (score_after is None or score_after >= SCATTER_THRESHOLD):
-        logger.error(f'VACUUM did not put the sampled indexes in order (score {score_after}); '
-                     f'not suggesting another global refresh')
 
 
 async def suggest_vacuum_daily():
     """Once a day, set `db_vacuum_suggested` when a global refresh would vacuum the database, and clear it when it
     would not.  Waits for a later call while the files are refreshing or the database is being vacuumed."""
-    global _next_suggest_check
-    if time.monotonic() < _next_suggest_check:
-        return
-    if wrol_mode_enabled() or not flags.refresh_complete.is_set() or flags.file_worker_busy.is_set() \
-            or flags.db_vacuum_active.is_set():
-        return
-    _next_suggest_check = time.monotonic() + SUGGEST_CHECK_INTERVAL
+    next_check = api_app.shared_ctx.vacuum_suggest_next_check
+    with next_check.get_lock():
+        if not next_check.value:
+            # The app just started.
+            next_check.value = time.monotonic() + SUGGEST_FIRST_CHECK_DELAY
+            return
+        if time.monotonic() < next_check.value:
+            return
+        if wrol_mode_enabled() or not flags.refresh_complete.is_set() or flags.file_worker_busy.is_set() \
+                or flags.db_vacuum_active.is_set():
+            return
+        next_check.value = time.monotonic() + SUGGEST_CHECK_INTERVAL
     if reason := await asyncio.to_thread(vacuum_skip_reason):
         logger.debug(f'Not suggesting a vacuum: {reason}')
         flags.db_vacuum_suggested.clear()

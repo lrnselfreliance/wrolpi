@@ -388,7 +388,7 @@ def test_download_cache_config(async_client, test_directory) -> Generator[Path, 
 @pytest.fixture
 async def await_switches(async_client):
     """Returns the `switches.await_switches` function, but primes the Sanic App to actually handle signals."""
-    await async_client.get('/api')
+    await async_client.get('/api/echo')
     return await_switches_
 
 
@@ -402,7 +402,7 @@ async def await_background_tasks(async_client, test_session):
     Args:
         timeout: Optional timeout in seconds (default 15s from await_background_tasks_)
     """
-    await async_client.get('/api')
+    await async_client.get('/api/echo')
 
     async def _await_and_expire(timeout: int = 10):
         await await_background_tasks_(timeout=timeout)

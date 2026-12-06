@@ -1789,16 +1789,6 @@ class DownloadManager:
         session.commit()
         return deleted_ids
 
-    def delete_failed(self, session: Session):
-        """Delete any failed download records."""
-        deleted_urls = self._delete_downloads(session, once=True, status=DownloadStatus.failed,
-                                              returning=Download.url)
-
-        # Add all downloads to permanent skip list.
-        self.add_to_skip_list(*deleted_urls)
-
-        session.commit()
-
     def delete_once(self, session: Session):
         """Delete all once-download records."""
         deleted_ids = self._delete_downloads(session, once=True)

@@ -207,22 +207,6 @@ def set_file_progress(session: Session, file: pathlib.Path, progress: float, pos
     return progress, position
 
 
-def clear_file_progress(session: Session, file: pathlib.Path) -> bool:
-    """Forget how far the User is through a file, so it starts from the beginning.  It remains viewed.
-
-    A file that was never tracked is left alone.  The caller owns the (write) transaction.
-
-    @return: True if a FileGroup was changed.
-    """
-    if not (file := _trackable_path(file)):
-        return False
-    if not (fg := FileGroup.get_by_path(session, file)):
-        return False
-    fg.progress = None
-    fg.position = None
-    return True
-
-
 @cachetools.func.ttl_cache(10_000, 30.0)
 def _get_directory_dict(directory: pathlib.Path,
                         directories_cache: str,  # Used to cache by requested directories.

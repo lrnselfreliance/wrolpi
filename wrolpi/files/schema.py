@@ -24,11 +24,6 @@ class FileProgressRequest:
 
 
 @dataclass
-class FileProgressClearRequest:
-    file: str
-
-
-@dataclass
 class DeleteRequest:
     paths: List[str] = field(default_factory=list)
     force: bool = False
@@ -71,18 +66,8 @@ class FilesRefreshRequest:
 
 
 @dataclass
-class DirectoriesRequest:
-    search_str: Optional[str] = ''
-
-
-@dataclass
 class DirectoriesSearchRequest:
     path: str
-
-
-@dataclass
-class DirectoriesResponse:
-    directories: List[str]
 
 
 @dataclass

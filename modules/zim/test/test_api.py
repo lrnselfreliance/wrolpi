@@ -571,6 +571,25 @@ async def test_zim_list_remembers_an_unreadable_zim(async_client, test_session, 
     assert [i['path'].endswith('good zim') for i in response.json['zims']] == [True]
 
 
+
+@pytest.mark.asyncio
+async def test_zim_list_skips_a_zim_that_is_not_a_file(async_client, test_session, zim_factory):
+    """A Zim whose path is now a directory is left out, and nothing is stored for it."""
+    zim_factory('good zim')
+    gone = zim_factory('gone zim')
+    test_session.commit()
+    gone.path.unlink()
+    gone.path.mkdir()
+
+    request, response = await async_client.get('/api/zim')
+    assert response.status_code == HTTPStatus.OK
+    assert [i['path'].endswith('good zim') for i in response.json['zims']] == [True]
+
+    test_session.expire_all()
+    assert gone.metadata_size is None and gone.metadata_json is None
+    assert await lib.read_zims_metadata([gone.path]) == dict()
+
+
 @pytest.mark.asyncio
 async def test_zim_search_without_terms_is_a_bad_request(async_client, test_session, test_zim):
     """A search with neither a search string nor tag names is the client's mistake: 400, not the worker job's

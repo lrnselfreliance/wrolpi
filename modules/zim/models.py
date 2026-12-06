@@ -1,6 +1,7 @@
 import dataclasses
 import functools
 import pathlib
+import stat
 from collections import OrderedDict
 from datetime import datetime
 from typing import List, Tuple, OrderedDict as OrderedDictType, Dict, Optional
@@ -22,6 +23,15 @@ from wrolpi.media_path import MediaPathType
 from wrolpi.tags import Tag, tag_names_to_zim_sub_select
 
 logger = logger.getChild(__name__)
+
+
+def regular_file_size(path: Optional[pathlib.Path]) -> Optional[int]:
+    """The size of the regular file at `path`, or None when there is none (missing, a directory, unreadable)."""
+    try:
+        st = path.stat() if path else None
+    except OSError:
+        return None
+    return st.st_size if st and stat.S_ISREG(st.st_mode) else None
 
 
 @dataclasses.dataclass
@@ -149,14 +159,12 @@ class Zim(Base, ModelHelper):
         return zim
 
     def file_size(self) -> Optional[int]:
-        """The size of the Zim's file on disk, or None when it is gone."""
-        try:
-            return self.path.stat().st_size if self.path else None
-        except FileNotFoundError:
-            return None
+        """The size of the Zim's file on disk, or None when it is gone or not a regular file."""
+        return regular_file_size(self.path)
 
     def has_stored_metadata(self, size: Optional[int]) -> bool:
-        """Was the metadata read from a file of `size` bytes?  A different file with the same name will not match."""
+        """Was the metadata read from a file of `size` bytes?  A replacement file is read again only if its size
+        differs."""
         return size is not None and self.metadata_size == size
 
     def store_metadata(self, size: int, metadata: Optional[Dict]):

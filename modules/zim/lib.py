@@ -17,7 +17,7 @@ from sqlalchemy.orm.exc import NoResultFound  # noqa
 from modules.zim import kiwix
 from modules.zim.errors import UnknownZim, UnknownZimSubscription
 from modules.zim.kiwix import KIWIX_CATALOG
-from modules.zim.models import Zim, TagZimEntry, ZimSubscription, ZimMetadata
+from modules.zim.models import Zim, TagZimEntry, ZimSubscription, ZimMetadata, regular_file_size
 from wrolpi import flags, tags
 from wrolpi.cmd import run_command
 from wrolpi.common import register_modeler, logger, extract_html_text, extract_headlines, get_media_directory, walk, \
@@ -317,13 +317,8 @@ async def estimate_zims(session: Session, search_str: str) -> OrderedDictType[Zi
 
 async def read_zims_metadata(paths: List[pathlib.Path]) -> Dict[pathlib.Path, Tuple[int, Optional[Dict]]]:
     """Read the metadata of each Zim file in the libzim worker.  Returns each file's size and metadata (None when
-    the worker cannot read it); a file that is gone is left out."""
-    sizes = dict()
-    for path in paths:
-        try:
-            sizes[path] = path.stat().st_size
-        except FileNotFoundError:
-            pass
+    the worker cannot read it); a path that is not a regular file is left out."""
+    sizes = {path: size for path in paths if (size := regular_file_size(path)) is not None}
     if not sizes:
         return dict()
     results = await run_libzim_jobs([dict(op='metadata', path=str(i)) for i in sizes])

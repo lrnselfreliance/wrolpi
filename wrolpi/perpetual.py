@@ -89,15 +89,16 @@ def database_is_vacuuming() -> bool:
         return False
 
 
-async def run_loop(loop: PerpetualLoop, stop: asyncio.Event):
+async def run_loop(loop: PerpetualLoop, stop: asyncio.Event, pause_while_vacuuming: bool = True):
     """Call `loop.func` forever, `loop.sleep` seconds after each call returns, until `stop` is set.
 
     An ordinary Exception is logged and the loop continues.  A long call is never re-entered: the next call
     starts only after the previous one returns.  Cancellation ends the loop; the runner is the only canceller.
-    No call starts while the database is being vacuumed (the vacuuming call itself is already running).
+    No call starts while the database is being vacuumed (the vacuuming call itself is already running), unless
+    `pause_while_vacuuming` is False.
     """
     while not stop.is_set():
-        if database_is_vacuuming():
+        if pause_while_vacuuming and database_is_vacuuming():
             try:
                 await asyncio.wait_for(stop.wait(), timeout=max(loop.sleep, VACUUM_PAUSE_SECONDS))
             except asyncio.TimeoutError:

@@ -542,7 +542,7 @@ def sync_download_rows(torrents: dict):
 
     This runs every few seconds, so the write lock is taken only when a Download changes."""
     from wrolpi.db import get_db_session
-    from wrolpi.downloader import Download, set_download_progress, clear_download_progress
+    from wrolpi.downloader import Download, set_download_progress, clear_download_progress, count_download_changes
     from wrolpi.dates import now
     with get_db_session() as session:
         downloads = [(d.id, (d.info_json or {}).get('torrent_hash'), d.last_successful_download)
@@ -569,6 +569,8 @@ def sync_download_rows(torrents: dict):
     if not completed and not downloading:
         return
     with get_db_session(commit=True) as session:
+        # A bulk update bypasses the flush that counts changes to download_manager.yaml's columns.
+        count_download_changes(session, downloading + completed)
         if downloading:
             session.query(Download).filter(Download.id.in_(downloading)) \
                 .update(dict(last_successful_download=None), synchronize_session=False)

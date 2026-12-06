@@ -95,6 +95,29 @@ async def test_run_loop_waits_while_the_database_is_vacuumed(async_client, flags
 
 
 @pytest.mark.asyncio
+async def test_per_worker_tasks_run_while_the_database_is_vacuumed(async_client, flags_lock):
+    """The health check (a per-worker task) restarts a perpetual process killed mid-vacuum; that restart is what
+    clears the orphaned `db_vacuum_active`, so per-worker tasks never pause for it."""
+    from wrolpi import flags
+    from wrolpi.api_utils import api_app, start_per_worker_tasks, stop_per_worker_tasks
+    calls = []
+
+    async def health_check():
+        calls.append(time.time())
+
+    flags.db_vacuum_active.set()
+    try:
+        with mock.patch.object(perpetual, 'VACUUM_PAUSE_SECONDS', 0.01), \
+                mock.patch('wrolpi.api_utils.PER_WORKER_TASKS', [PerpetualLoop('health_check', health_check, 0.01)]):
+            await start_per_worker_tasks(api_app)
+            await asyncio.sleep(0.1)
+            await stop_per_worker_tasks(api_app)
+    finally:
+        flags.db_vacuum_active.clear()
+    assert calls, 'a per-worker task must run during a vacuum'
+
+
+@pytest.mark.asyncio
 async def test_run_loops_cancels_everything_on_stop():
     """Setting `stop` cancels every loop task; a loop that ignores cancellation is abandoned, not waited for forever."""
     stop = asyncio.Event()

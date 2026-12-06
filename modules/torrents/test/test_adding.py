@@ -7,6 +7,7 @@ import pytest
 
 from modules.torrents import lib
 from modules.torrents.downloader import TorrentDownloader, PreparedTorrent, ExecutedTorrent
+from wrolpi.config_version import create_config_version, get_config_version
 from wrolpi.downloader import Download
 from wrolpi.errors import ValidationError
 
@@ -203,18 +204,30 @@ def test_download_rows_unchanged_take_no_write_lock(test_session, test_directory
         sessions.append(commit)
         return real_get_db_session(commit=commit)
 
+    def config_version():
+        test_session.expire_all()
+        return get_config_version(test_session, 'download_manager.yaml') or 0
+
+    # download_manager.yaml was saved once, so its changes are counted.
+    create_config_version(test_session, 'download_manager.yaml', 1)
+    test_session.commit()
+    version = config_version()
     with mock.patch('wrolpi.downloader.set_download_progress'), \
             mock.patch('wrolpi.downloader.clear_download_progress'), \
             mock.patch.object(db, 'get_db_session', recording_get_db_session):
         lib.sync_download_rows({HASH: dict(hash=HASH, progress=1.0, size=1000)})
         assert sessions == [False, True], 'the torrent finished, so its Download is written'
+        assert config_version() > version, 'download_manager.yaml must save the change, not import over it'
+        version = config_version()
         sessions.clear()
         lib.sync_download_rows({HASH: dict(hash=HASH, progress=1.0, size=1000)})
         lib.sync_download_rows({})
         assert sessions == [False, False], 'nothing changed, so no write session'
+        assert config_version() == version
         sessions.clear()
         lib.sync_download_rows({HASH: dict(hash=HASH, progress=0.5, size=1000)})
         assert sessions == [False, True], 'the torrent is downloading again, so it is no longer completed'
+        assert config_version() > version
     test_session.expire_all()
     assert test_session.get(Download, download.id).last_successful_download is None
 

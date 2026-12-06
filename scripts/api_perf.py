@@ -147,6 +147,23 @@ CATALOG = [
          body={'offset': 0, 'limit': 20, 'search_str': '{q}', 'deep': True}),
     dict(name='files/search (page 50)', method='POST', path='/api/files/search',
          body={'offset': 1000, 'limit': 20, 'search_str': '{q}'}),
+    dict(name='files/search (type pdf)', method='POST', path='/api/files/search',
+         body={'offset': 0, 'limit': 20, 'mimetypes': ['application/pdf']}),
+    dict(name='files/search (type epub)', method='POST', path='/api/files/search',
+         body={'offset': 0, 'limit': 20, 'mimetypes': ['application/epub']}),
+    dict(name='files/search (type pdf, query)', method='POST', path='/api/files/search',
+         body={'offset': 0, 'limit': 20, 'mimetypes': ['application/pdf'], 'search_str': '{q}'}),
+    dict(name='files/search (type video, query)', method='POST', path='/api/files/search',
+         body={'offset': 0, 'limit': 20, 'mimetypes': ['video'], 'search_str': '{q}'}),
+    dict(name='files/search (largest tag)', method='POST', path='/api/files/search',
+         body={'offset': 0, 'limit': 20, 'tag_names': ['{largest_tag}']}, needs='largest_tag'),
+    dict(name='files/search (two largest tags)', method='POST', path='/api/files/search',
+         body={'offset': 0, 'limit': 20, 'tag_names': ['{largest_tag}', '{second_largest_tag}']},
+         needs='second_largest_tag'),
+    dict(name='files/search (any tag)', method='POST', path='/api/files/search',
+         body={'offset': 0, 'limit': 20, 'any_tag': True}),
+    dict(name='files/search (largest tag, query)', method='POST', path='/api/files/search',
+         body={'offset': 0, 'limit': 20, 'tag_names': ['{largest_tag}'], 'search_str': '{q}'}, needs='largest_tag'),
     dict(name='files/search_directories', method='POST', path='/api/files/search_directories',
          body={'path': 'vid'}),
 
@@ -181,6 +198,30 @@ CATALOG = [
     dict(name='videos/search (channel)', method='POST', path='/api/videos/search',
          body={'offset': 0, 'limit': 24, 'order_by': '-published_datetime', 'channel_id': '{channel_id}'},
          needs='channel_id', page='channel'),
+    dict(name='videos/search (largest channel)', method='POST', path='/api/videos/search',
+         body={'offset': 0, 'limit': 24, 'order_by': '-published_datetime', 'channel_id': '{largest_channel_id}'},
+         needs='largest_channel_id'),
+    dict(name='videos/search (largest channel, query)', method='POST', path='/api/videos/search',
+         body={'offset': 0, 'limit': 24, 'order_by': 'rank', 'search_str': '{q}',
+               'channel_id': '{largest_channel_id}'}, needs='largest_channel_id'),
+    dict(name='videos/search (largest, -size)', method='POST', path='/api/videos/search',
+         body={'offset': 0, 'limit': 24, 'order_by': '-size'}),
+    dict(name='videos/search (longest, -length)', method='POST', path='/api/videos/search',
+         body={'offset': 0, 'limit': 24, 'order_by': '-length'}),
+    dict(name='videos/search (-size_to_duration)', method='POST', path='/api/videos/search',
+         body={'offset': 0, 'limit': 24, 'order_by': '-size_to_duration'}),
+    dict(name='videos/search (recently viewed)', method='POST', path='/api/videos/search',
+         body={'offset': 0, 'limit': 24, 'order_by': '-viewed'}),
+    dict(name='videos/search (censored)', method='POST', path='/api/videos/search',
+         body={'offset': 0, 'limit': 24, 'order_by': '-published_datetime', 'censored': True}),
+    dict(name='videos/search (largest tag)', method='POST', path='/api/videos/search',
+         body={'offset': 0, 'limit': 24, 'order_by': '-published_datetime', 'tag_names': ['{largest_tag}']},
+         needs='largest_tag'),
+    dict(name='videos/search (any tag)', method='POST', path='/api/videos/search',
+         body={'offset': 0, 'limit': 24, 'order_by': '-published_datetime', 'any_tag': True}),
+    dict(name='videos/search (largest tag, query)', method='POST', path='/api/videos/search',
+         body={'offset': 0, 'limit': 24, 'order_by': 'rank', 'search_str': '{q}', 'tag_names': ['{largest_tag}']},
+         needs='largest_tag'),
     dict(name='videos/<id>', method='GET', path='/api/videos/{video_id}', needs='video_id', page='video'),
     dict(name='videos/<id>/comments', method='GET', path='/api/videos/{video_id}/comments', needs='video_id',
          page='video'),
@@ -196,12 +237,40 @@ CATALOG = [
          body={'offset': 0, 'limit': 20, 'search_str': '{q}'}, page='archives-search'),
     dict(name='archive/search (query, deep)', method='POST', path='/api/archive/search',
          body={'offset': 0, 'limit': 20, 'search_str': '{q}', 'deep': True}),
+    dict(name='archive/search (largest domain)', method='POST', path='/api/archive/search',
+         body={'offset': 0, 'limit': 20, 'order_by': '-published_datetime', 'domain': '{largest_domain}'},
+         needs='largest_domain'),
+    dict(name='archive/search (largest domain, query)', method='POST', path='/api/archive/search',
+         body={'offset': 0, 'limit': 20, 'search_str': '{q}', 'domain': '{largest_domain}'}, needs='largest_domain'),
+    dict(name='archive/search (largest, -size)', method='POST', path='/api/archive/search',
+         body={'offset': 0, 'limit': 20, 'order_by': '-size'}),
+    dict(name='archive/search (recently viewed)', method='POST', path='/api/archive/search',
+         body={'offset': 0, 'limit': 20, 'order_by': '-viewed'}),
+    dict(name='archive/search (-published_modified_datetime)', method='POST', path='/api/archive/search',
+         body={'offset': 0, 'limit': 20, 'order_by': '-published_modified_datetime'}),
+    dict(name='archive/search (largest tag)', method='POST', path='/api/archive/search',
+         body={'offset': 0, 'limit': 20, 'order_by': '-published_datetime', 'tag_names': ['{largest_tag}']},
+         needs='largest_tag'),
+    dict(name='archive/search (any tag)', method='POST', path='/api/archive/search',
+         body={'offset': 0, 'limit': 20, 'order_by': '-published_datetime', 'any_tag': True}),
     dict(name='archive/<id>', method='GET', path='/api/archive/{archive_id}', needs='archive_id', page='archive'),
 
     # --- docs ---
     dict(name='docs/statistics', method='GET', path='/api/docs/statistics'),
     dict(name='docs/search (page 1)', method='POST', path='/api/docs/search', body={'limit': 20}, page='docs'),
     dict(name='docs/search (query)', method='POST', path='/api/docs/search', body={'limit': 20, 'search_str': '{q}'}),
+    dict(name='docs/search (type pdf)', method='POST', path='/api/docs/search',
+         body={'limit': 20, 'mimetype': 'application/pdf'}),
+    dict(name='docs/search (type epub)', method='POST', path='/api/docs/search',
+         body={'limit': 20, 'mimetype': 'application/epub'}),
+    dict(name='docs/search (largest author)', method='POST', path='/api/docs/search',
+         body={'limit': 20, 'author': '{largest_author}'}, needs='largest_author'),
+    dict(name='docs/search (largest subject)', method='POST', path='/api/docs/search',
+         body={'limit': 20, 'subject': '{largest_subject}'}, needs='largest_subject'),
+    dict(name='docs/search (largest tag)', method='POST', path='/api/docs/search',
+         body={'limit': 20, 'tag_names': ['{largest_tag}']}, needs='largest_tag'),
+    dict(name='docs/search (any tag)', method='POST', path='/api/docs/search',
+         body={'limit': 20, 'any_tag': True}),
     dict(name='docs/<id>', method='GET', path='/api/docs/{doc_id}', needs='doc_id'),
 
     # --- zim ---
@@ -391,22 +460,77 @@ def _first_id(payload: Optional[bytes], *keys) -> Optional[int]:
     return None
 
 
+# Searching within a collection is timed against the largest of each kind: the worst case a user can pick.
+LARGEST_COLLECTION_KEYS = {
+    'domain': ('largest_domain', 'name'),
+    'author': ('largest_author', 'name'),
+    'subject': ('largest_subject', 'name'),
+}
+
+
+def _largest_collections(payload: Optional[bytes]) -> dict:
+    """The id or name of the largest collection (by item_count) of each kind in LARGEST_COLLECTION_KEYS."""
+    found = {key: None for key, _ in LARGEST_COLLECTION_KEYS.values()}
+    try:
+        collections = json.loads(payload)['collections']
+    except Exception:
+        return found
+    largest = {}
+    for collection in collections:
+        kind = collection.get('kind')
+        if kind in LARGEST_COLLECTION_KEYS and \
+                (collection.get('item_count') or 0) > (largest.get(kind, {}).get('item_count') or 0):
+            largest[kind] = collection
+    for kind, collection in largest.items():
+        key, field = LARGEST_COLLECTION_KEYS[kind]
+        found[key] = collection.get(field)
+    return found
+
+
+def _largest_channel_id(payload: Optional[bytes]) -> Optional[int]:
+    """The id of the Channel with the most videos (a Channel's id is not its Collection's)."""
+    try:
+        channels = json.loads(payload)['channels']
+    except Exception:
+        return None
+    channel = max(channels, key=lambda i: i.get('video_count') or 0, default=None)
+    return channel.get('id') if channel else None
+
+
+def _largest_tags(payload: Optional[bytes]) -> dict:
+    """The names of the two Tags on the most FileGroups: filtering by the largest Tag is the worst case a user can
+    pick, and by both, the worst case of requiring several Tags."""
+    try:
+        tags = json.loads(payload)['tags']
+    except Exception:
+        tags = []
+    tags = sorted(tags, key=lambda i: i.get('file_group_count') or 0, reverse=True)
+    names = [i.get('name') for i in tags[:2]] + [None, None]
+    return dict(largest_tag=names[0], second_largest_tag=names[1])
+
+
 def discover_ids(base_url: str, log) -> dict:
     ids = {}
 
     def probe(key, method, path, body, *keys):
         r = request(base_url, method, path, body)
+        probe.payloads[path] = r['payload']
         ids[key] = _first_id(r['payload'], *keys)
         log(f'  [discover ] {r["ms"]:9.1f} ms  {r["status"]}  {r["bytes"]:>9} B  {path}'
             + (f'  <-- {r["error"]}' if r['error'] else ''))
 
+    probe.payloads = {}
     probe('video_id', 'POST', '/api/videos/search', {'offset': 0, 'limit': 1, 'order_by': '-published_datetime'},
           'file_groups')
     probe('archive_id', 'POST', '/api/archive/search', {'offset': 0, 'limit': 1}, 'file_groups')
     probe('doc_id', 'POST', '/api/docs/search', {'limit': 1}, 'file_groups')
     probe('channel_id', 'GET', '/api/videos/channels', None, 'channels')
+    ids['largest_channel_id'] = _largest_channel_id(probe.payloads['/api/videos/channels'])
     probe('collection_id', 'GET', '/api/collections/', None, 'collections')
+    ids.update(_largest_collections(probe.payloads['/api/collections/']))
     probe('repo_id', 'GET', '/api/repos/', None, 'repos')
+    probe('tag_id', 'GET', '/api/tag', None, 'tags')
+    ids.update(_largest_tags(probe.payloads['/api/tag']))
     log(f'  discovered ids: {ids}')
     return ids
 
@@ -420,14 +544,20 @@ def resolve(entry: dict, ids: dict) -> Optional[dict]:
     e = dict(entry)
     q = ids.get('q', 'solar')
     e['path'] = e['path'].replace('{q}', urllib.parse.quote(q))
+    values = {'{q}': q, **{'{%s}' % k: v for k, v in ids.items() if v is not None and k != 'q'}}
+
+    def substitute(value):
+        # A placeholder is a whole value, or a whole item of a list (e.g. tag_names).
+        if isinstance(value, list):
+            return [substitute(i) for i in value]
+        return values.get(value, value) if isinstance(value, str) else value
+
     if e.get('body'):
-        e['body'] = {bk: (q if bv == '{q}' else bv) for bk, bv in e['body'].items()}
+        e['body'] = {bk: substitute(bv) for bk, bv in e['body'].items()}
     for k, v in ids.items():
         if v is None or k == 'q':
             continue
         e['path'] = e['path'].replace('{%s}' % k, str(v))
-        if e.get('body'):
-            e['body'] = {bk: (v if bv == '{%s}' % k else bv) for bk, bv in e['body'].items()}
     return e
 
 

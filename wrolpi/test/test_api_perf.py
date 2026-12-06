@@ -1,6 +1,7 @@
 """Tests for the API benchmark scripts: scripts/api_perf.py (endpoint catalog) and scripts/api_perf_history.py
 (history and regression detection).  No requests are made; history is synthetic."""
 import importlib
+import json
 import re
 import sys
 
@@ -58,8 +59,53 @@ def test_catalog_needs_are_discovered():
     """Every id a catalog entry needs is discovered at runtime (or the entry would always be skipped)."""
     source = (PROJECT_DIR / 'scripts/api_perf.py').read_text()
     discovered = set(re.findall(r"probe\('(\w+)'", source))
+    discovered |= set(re.findall(r"ids\['(\w+)'\] = ", source))
+    discovered |= set(api_perf._largest_collections(None)) | set(api_perf._largest_tags(None))
     needs = {e['needs'] for e in api_perf.CATALOG if e.get('needs')}
     assert needs <= discovered, f'Not discovered: {needs - discovered}'
+
+
+def test_largest_collections():
+    """Searching within a collection is timed against the largest of each kind."""
+    payload = json.dumps({'collections': [
+        dict(id=1, kind='domain', name='small.example', item_count=3),
+        dict(id=2, kind='domain', name='big.example', item_count=30),
+        dict(id=3, kind='author', name='An Author', item_count=None),
+        dict(id=4, kind='author', name='Prolific Author', item_count=9),
+        dict(id=5, kind='playlist', name='ignored', item_count=99),
+    ]}).encode()
+    assert api_perf._largest_collections(payload) == dict(
+        largest_domain='big.example', largest_author='Prolific Author', largest_subject=None)
+    assert api_perf._largest_collections(None) == dict(largest_domain=None, largest_author=None,
+                                                       largest_subject=None)
+
+
+def test_largest_channel_id():
+    payload = json.dumps({'channels': [dict(id=7, video_count=2), dict(id=8, video_count=20),
+                                       dict(id=9, video_count=None)]}).encode()
+    assert api_perf._largest_channel_id(payload) == 8
+    assert api_perf._largest_channel_id(json.dumps({'channels': []}).encode()) is None
+    assert api_perf._largest_channel_id(b'not json') is None
+
+
+def test_largest_tags():
+    payload = json.dumps({'tags': [dict(name='small', file_group_count=1), dict(name='big', file_group_count=50),
+                                   dict(name='middle', file_group_count=7), dict(name='none', file_group_count=None)]})
+    assert api_perf._largest_tags(payload.encode()) == dict(largest_tag='big', second_largest_tag='middle')
+    assert api_perf._largest_tags(json.dumps({'tags': [dict(name='only', file_group_count=2)]}).encode()) == \
+           dict(largest_tag='only', second_largest_tag=None)
+    assert api_perf._largest_tags(None) == dict(largest_tag=None, second_largest_tag=None)
+
+
+def test_resolve_substitutes_list_items():
+    """Placeholders are replaced as whole values and as whole list items; other values are left alone."""
+    entry = dict(name='x', method='POST', path='/api/files/search', needs='second_largest_tag',
+                 body={'search_str': '{q}', 'tag_names': ['{largest_tag}', '{second_largest_tag}'], 'limit': 20,
+                       'any_tag': False, 'channel_id': '{largest_channel_id}'})
+    ids = dict(q='solar', largest_tag='big', second_largest_tag='middle', largest_channel_id=8)
+    assert api_perf.resolve(entry, ids)['body'] == dict(search_str='solar', tag_names=['big', 'middle'], limit=20,
+                                                        any_tag=False, channel_id=8)
+    assert api_perf.resolve(entry, dict(ids, second_largest_tag=None)) is None
 
 
 # ----------------------------------------------------------------------------------------------

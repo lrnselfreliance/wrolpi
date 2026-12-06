@@ -23,10 +23,6 @@ async def test_index(test_session, async_client):
     assert response.status_code == HTTPStatus.OK
     assert b'html' in response.body
 
-    request, response = await async_client.get('/api')
-    assert response.status_code == HTTPStatus.OK
-    assert b'html' in response.body
-
 
 @pytest.mark.asyncio
 async def test_valid_regex(test_session, async_client):
@@ -338,20 +334,6 @@ async def test_clear_downloads(test_session, async_client, test_wrolpi_config, t
     ]
     check_downloads(response, once_downloads, recurring_downloads, status_code=HTTPStatus.OK)
 
-    # Failed "once" download is removed, recurring failed is not removed.
-    request, response = await async_client.post('/api/download/clear_failed')
-    assert response.status_code == HTTPStatus.NO_CONTENT
-    request, response = await async_client.get('/api/download')
-    once_downloads = [
-        {'url': 'https://example.com/2', 'status': 'pending'},
-        {'url': 'https://example.com/4', 'status': 'new'},
-        {'url': 'https://example.com/3', 'status': 'deferred'},
-    ]
-    check_downloads(response, once_downloads, recurring_downloads, status_code=HTTPStatus.OK)
-
-    # Failed once-downloads will not be downloaded again.
-    assert get_download_manager_config().skip_urls == ['https://example.com/5', ]
-
     # Downloads can be retried.
     request, response = await async_client.post('/api/download/retry_once')
     assert response.status_code == HTTPStatus.NO_CONTENT
@@ -360,6 +342,7 @@ async def test_clear_downloads(test_session, async_client, test_wrolpi_config, t
         {'url': 'https://example.com/2', 'status': 'new'},
         {'url': 'https://example.com/3', 'status': 'new'},
         {'url': 'https://example.com/4', 'status': 'new'},
+        {'url': 'https://example.com/5', 'status': 'new'},
     ]
     recurring_downloads_after_retry = [
         {'url': 'https://example.com/6', 'status': 'new'},
@@ -372,9 +355,6 @@ async def test_clear_downloads(test_session, async_client, test_wrolpi_config, t
     assert response.status_code == HTTPStatus.NO_CONTENT
     request, response = await async_client.get('/api/download')
     check_downloads(response, [], recurring_downloads_after_retry, status_code=HTTPStatus.OK)
-
-    # Failed once-downloads will not be downloaded again.
-    assert get_download_manager_config().skip_urls == ['https://example.com/5', ]
 
 
 @pytest.mark.asyncio
@@ -1092,7 +1072,6 @@ async def test_mutating_request_survives_concurrent_writer(async_client, test_se
     ('delete', '/api/download/{failed}', None, HTTPStatus.NO_CONTENT),
     ('post', '/api/download/{failed}/restart', None, HTTPStatus.NO_CONTENT),
     ('post', '/api/download/clear_completed', None, HTTPStatus.NO_CONTENT),
-    ('post', '/api/download/clear_failed', None, HTTPStatus.NO_CONTENT),
     ('post', '/api/download/delete_once', None, HTTPStatus.NO_CONTENT),
     ('post', '/api/download/batch/delete', {'download_ids': ['{failed}']}, HTTPStatus.OK),
     ('post', '/api/download/batch/retry', {'download_ids': ['{failed}']}, HTTPStatus.OK),

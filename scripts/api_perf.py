@@ -81,7 +81,6 @@ HOSTS = load_hosts()
 # route is in neither, so new endpoints get timed (or a reason not to).
 
 EXCLUDED = {
-    '/api': 'not part of the API',
     '/api/echo': 'readiness probe',
     '/api/events/feed': 'long-poll',
     '/api/extensions/<filename:str>': 'static file',

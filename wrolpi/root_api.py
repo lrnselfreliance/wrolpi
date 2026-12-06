@@ -135,7 +135,6 @@ index_html = '''
 
 
 @api_app.get('/')
-@api_bp.get('/')
 async def index(_):
     return response.html(index_html)
 
@@ -523,14 +522,6 @@ async def enable_downloads(_: Request):
 async def clear_completed(request: Request):
     with request.ctx.db.write() as session:
         download_manager.delete_completed(session)
-    return response.empty()
-
-
-@api_bp.post('/download/clear_failed')
-@openapi.description('Clear failed downloads')
-async def clear_failed(request: Request):
-    with request.ctx.db.write() as session:
-        download_manager.delete_failed(session)
     return response.empty()
 
 

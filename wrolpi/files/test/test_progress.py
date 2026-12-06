@@ -88,15 +88,6 @@ async def test_progress_api(test_session, async_client, test_directory, make_fil
     assert fg.progress == 0.2
     assert fg.position == dict(kind='time', seconds=240)
 
-    # Start over.
-    request, response = await async_client.post('/api/files/progress/clear',
-                                                content=json.dumps(dict(file='videos/movie.mp4')))
-    assert response.status_code == HTTPStatus.NO_CONTENT
-    test_session.expire_all()
-    assert fg.progress is None
-    assert fg.position is None
-    assert fg.viewed, 'A file that starts over has still been viewed'
-
 
 @pytest.mark.asyncio
 async def test_progress_api_errors(test_session, async_client, test_directory, make_files_structure):
@@ -117,9 +108,6 @@ async def test_progress_api_errors(test_session, async_client, test_directory, m
         for file in ('../outside.mp4', str(outside)):
             body = dict(file=file, progress=0.4, position=dict(kind='time', seconds=40))
             request, response = await async_client.post('/api/files/progress', content=json.dumps(body))
-            assert response.status_code == HTTPStatus.BAD_REQUEST
-            request, response = await async_client.post('/api/files/progress/clear',
-                                                        content=json.dumps(dict(file=file)))
             assert response.status_code == HTTPStatus.BAD_REQUEST
     finally:
         outside.unlink()
@@ -159,11 +147,6 @@ async def test_progress_saves_config_when_final(test_session, async_client, test
     assert entry['progress'] == 0.4
     assert entry['position'] == dict(kind='time', seconds=480.0)
     assert dates.strptime_ms(entry['viewed'])
-
-    # Starting over saves the config.
-    await async_client.post('/api/files/progress/clear', content=json.dumps(dict(file='videos/movie.mp4')))
-    entry, = read_recently_viewed(test_directory)
-    assert 'progress' not in entry and 'position' not in entry
 
 
 @pytest.mark.asyncio
@@ -320,15 +303,10 @@ async def test_progress_survives_concurrent_writer(async_client, test_session, t
             request, response = await async_client.post('/api/files/progress', content=body)
         assert response.status_code == HTTPStatus.OK, response.body
 
-        with write_lock_held_briefly(db_file):
-            request, response = await async_client.post('/api/files/progress/clear',
-                                                        content=json.dumps(dict(file='videos/movie.mp4')))
-        assert response.status_code == HTTPStatus.NO_CONTENT, response.body
-
         session = maker()
         try:
             fg, = session.query(FileGroup).all()
-            assert fg.viewed and fg.progress is None
+            assert fg.viewed and fg.progress == 0.4
         finally:
             session.close()
 
@@ -344,21 +322,6 @@ async def test_progress_ignored_directory_dot_dot(test_session, async_client, te
 
     body = dict(file='videos/../private/movie.mp4', progress=0.4, position=dict(kind='time', seconds=480))
     await async_client.post('/api/files/progress', content=json.dumps(body))
-    assert test_session.query(FileGroup).count() == 0
-
-
-@pytest.mark.asyncio
-async def test_progress_clear_creates_nothing(test_session, async_client, test_directory, make_files_structure,
-                                              test_wrolpi_config, await_switches):
-    """Starting over a file that was never tracked (or is ignored) does not index it."""
-    from wrolpi.common import get_wrolpi_config
-    make_files_structure(['private/movie.mp4', 'videos/movie.mp4'])
-    get_wrolpi_config().ignored_directories = [str(test_directory / 'private')]
-    await await_switches()
-
-    for file in ('private/movie.mp4', 'videos/movie.mp4'):
-        request, response = await async_client.post('/api/files/progress/clear', content=json.dumps(dict(file=file)))
-        assert response.status_code == HTTPStatus.NO_CONTENT
     assert test_session.query(FileGroup).count() == 0
 
 

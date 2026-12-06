@@ -30,9 +30,11 @@ from urllib.parse import urlparse, urlunsplit
 
 import aiohttp
 import bs4
+import lxml.html
 import yaml
 from aiohttp import ClientResponse, ClientSession
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, UnicodeDammit
+from lxml import etree
 from selenium import webdriver
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import types
@@ -3306,15 +3308,34 @@ def get_html_soup(html: Union[bytes, str]) -> bs4.BeautifulSoup:
     return soup
 
 
-def extract_html_text(html: str) -> str:
-    soup = get_html_soup(html)
+# lxml parses in C; BeautifulSoup's html.parser is pure Python, and much slower on large articles.
+HTML_TEXT_PARSER = lxml.html.HTMLParser(encoding='utf-8', remove_comments=True, remove_pis=True)
+BODY_TAG = re.compile(r'<body[\s>/]', re.IGNORECASE)
 
-    # kill all script and style elements
-    for script in soup(["script", "style"]):
-        script.extract()  # rip it out
 
-    # Use body if it exists, otherwise use the entire soup
-    text = soup.body.get_text() if soup.body else soup.get_text()
+def extract_html_text(html: Union[bytes, str]) -> str:
+    """Return the readable text of an HTML document, one line per block of text, without scripts or styles.
+
+    The text of the <body>, or of the whole document when it has no <body> tag."""
+    if isinstance(html, bytes):
+        # Detect the encoding the way BeautifulSoup does (declared, then UTF-8, then guessed).
+        html = UnicodeDammit(html, is_html=True).unicode_markup or ''
+    if not html.strip():
+        return ''
+
+    try:
+        # Bytes, so lxml accepts a document that declares its own encoding.
+        document = lxml.html.document_fromstring(html.encode('utf-8', errors='replace'), parser=HTML_TEXT_PARSER)
+    except etree.ParserError:
+        return ''
+
+    # Remove all script and style elements; their tail text belongs to the parent.
+    for element in list(document.iter('script', 'style')):
+        element.drop_tree()
+
+    # lxml always creates a <body>; use it only when the document has one, as the text outside it is the head's.
+    root = document.body if BODY_TAG.search(html) else document
+    text = root.text_content()
 
     # break into lines and remove leading and trailing space on each
     lines = (line.strip() for line in text.splitlines())

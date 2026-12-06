@@ -743,6 +743,30 @@ Another example paragraph
 Paragraph outside an element.'''
 
 
+
+@pytest.mark.parametrize('html,expected', [
+    pytest.param('', '', id='empty'),
+    pytest.param('   ', '', id='blank'),
+    pytest.param(b'', '', id='empty bytes'),
+    pytest.param('<p>Only a fragment</p>', 'Only a fragment', id='fragment'),
+    pytest.param('<title>Head</title><p>No body tag</p>', 'HeadNo body tag', id='no body tag keeps the head'),
+    pytest.param('<html><head><title>Head</title></head><body><p>Body</p></body></html>', 'Body', id='body only'),
+    pytest.param('<body><p>Before<!-- a comment --> after</p><style>p {}</style></body>', 'Before after',
+                 id='comments and styles'),
+    pytest.param('<body><p>One</p><script>x()</script>Tail of the script</body>', 'OneTail of the script',
+                 id='script tail kept'),
+    pytest.param('<?xml version="1.0" encoding="utf-8"?><html><body><p>Declared</p></body></html>', 'Declared',
+                 id='xml declaration'),
+    pytest.param('<body><p>caf\u00e9 &amp; cr\u00e8me&nbsp;br\u00fbl\u00e9e</p></body>',
+                 'caf\u00e9 & cr\u00e8me\u00a0br\u00fbl\u00e9e', id='entities'),
+    pytest.param('<body><p>caf\u00e9</p></body>'.encode('utf-8'), 'caf\u00e9', id='utf-8 bytes'),
+    pytest.param('<head><meta charset="iso-8859-1"></head><body><p>caf\u00e9</p></body>'.encode('iso-8859-1'),
+                 'caf\u00e9', id='declared latin-1 bytes'),
+])
+def test_extract_html_text_documents(html, expected):
+    assert common.extract_html_text(html) == expected
+
+
 def test_format_json_file():
     with tempfile.TemporaryDirectory() as d:
         with tempfile.NamedTemporaryFile(suffix='.json', dir=d) as fh:

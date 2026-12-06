@@ -57,6 +57,9 @@ api_app.config.PROXIES_COUNT = 1
 
 api_bp = Blueprint('RootAPI', url_prefix='/api')
 
+# Startup refuses to run unless this route is registered; it must name a route that exists.
+REQUIRED_ROUTE = ('api', 'echo')
+
 # Blueprints order here defines what order they are displayed in OpenAPI Docs.
 api_app.blueprint(api_bp)
 api_app.blueprint(archive_bp)

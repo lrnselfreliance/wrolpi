@@ -40,7 +40,6 @@ class Video(ModelHelper, Base):
         # Videos page without reading the wide rows.
         Index('video_statistics_idx', 'file_group_id', 'have_comments', 'comments_failed', 'view_count'),
         Index('video_source_id_idx', 'source_id'),
-        Index('video_view_count_idx', 'view_count'),
         # Do not reuse ids of deleted Videos (AUTOINCREMENT keeps a sequence table).
         {'sqlite_autoincrement': True},
     )
@@ -619,13 +618,10 @@ class Video(ModelHelper, Base):
 class Channel(ModelHelper, Base):
     __tablename__ = 'channel'
     __table_args__ = (
-        Index('channel_minimum_frequency_idx', 'minimum_frequency'),
         # Covers the Collection listing's summary query and the Channel list; channel rows are wide (info_json).
         Index('channel_collection_summary_idx', 'collection_id', 'video_count', 'total_size', 'minimum_frequency',
               'url'),
         Index('channel_source_id', 'source_id'),
-        Index('channel_total_size_idx', 'total_size'),
-        Index('channel_video_count_idx', 'video_count'),
         Index('channel_url_key', 'url', unique=True, postgresql_where=text('url IS NOT NULL'),
               sqlite_where=text('url IS NOT NULL')),
     )

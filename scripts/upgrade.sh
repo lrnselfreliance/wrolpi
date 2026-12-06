@@ -133,7 +133,8 @@ rebuild_stale_venvs() {
     local cfg venv_version
     for cfg in /opt/wrolpi/venv/pyvenv.cfg \
                /opt/wrolpi/controller/venv/pyvenv.cfg \
-               /opt/wrolpi-help/venv/pyvenv.cfg; do
+               /opt/wrolpi-help/venv/pyvenv.cfg \
+               /opt/wrolpi-mcp/venv/pyvenv.cfg; do
         [ -r "${cfg}" ] || continue
         # pyvenv.cfg records e.g. "version = 3.11.2"; match that key exactly so
         # the newer "version_info = ..." line is ignored.  Reduce to major.minor.
@@ -246,6 +247,9 @@ rm -f /home/wrolpi/.pgpass
 
 # Upgrade WROLPi Help.
 /opt/wrolpi/scripts/install_help_service.sh || echo "Help install failed."
+
+# Upgrade the WROLPi MCP server (only when its pinned commit changed).
+/opt/wrolpi/scripts/install_mcp_service.sh || echo "MCP install failed."
 
 # Migrate from old Leaflet/renderd/Apache2 map stack to MapLibre GL JS + PMTiles.
 /opt/wrolpi/scripts/install_protomaps.sh || echo "Protomaps migration failed."

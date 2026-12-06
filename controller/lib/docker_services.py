@@ -27,7 +27,7 @@ except ImportError:
 CONTAINER_PREFIX = os.environ.get("COMPOSE_PROJECT_NAME", "wrolpi")
 
 # Containers that should not have a "View" button (non-HTTP services)
-NON_VIEWABLE_CONTAINERS = {"redis", "memcached", "samba", "rsyncd", "tiles"}
+NON_VIEWABLE_CONTAINERS = {"redis", "memcached", "samba", "rsyncd", "tiles", "mcp"}
 
 # Containers that should use HTTPS
 HTTPS_CONTAINERS = {"web"}
@@ -42,12 +42,14 @@ DOCKER_SERVICES = {
     "archive": {"description": "Archiving (SingleFile and Readability)", "viewable": False},
     "controller": {"description": "Controller API (FastAPI)"},
     "help": {"description": "Help documentation", "via_web": 8086},
+    # AI assistants connect to it at /mcp; no page to view.
+    "mcp": {"description": "MCP server for AI assistants", "via_web": 8089, "use_https": False, "viewable": False},
     "rsyncd": {"description": "Library for secondary WROLPis (rsync)"},
     "samba": {"description": "Samba file sharing"},
     # Tiles for ATAK and iTAK, which ask for them; no page to view.
     "tiles": {"description": "Map tiles for ATAK and iTAK", "via_web": 8088, "use_https": False, "viewable": False},
     "vpn": {"description": "VPN and torrents (qBittorrent WebUI)", "via_web": 8091},
-    "web": {"description": "HTTPS proxy (Caddy) for the app, maps, Zims, help and torrents", "via_web": 443},
+    "web": {"description": "HTTPS proxy (Caddy) for the app, maps, Zims, help, torrents and MCP", "via_web": 443},
     "zim": {"description": "Kiwix/Zim server", "via_web": 8085},
 }
 WEB_SERVICE = "web"

@@ -25,6 +25,9 @@ cp /opt/wrolpi/wrolpi/blobs/* /opt/wrolpi-blobs/
 # Install WROLPi Help.
 /opt/wrolpi/scripts/install_help_service.sh
 
+# Install the WROLPi MCP server.
+/opt/wrolpi/scripts/install_mcp_service.sh
+
 # Create the media directory for the wrolpi user.
 mkdir -p /media/wrolpi
 chown -R wrolpi:wrolpi /media/wrolpi /home/wrolpi /opt/wrolpi*

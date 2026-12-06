@@ -1,0 +1,25 @@
+[Unit]
+Description=WROLPi MCP server for AI assistants
+PartOf=wrolpi.target
+
+[Service]
+Environment=PYTHONUNBUFFERED=1
+# Reads the library through Caddy (the API and /media), like a browser would.
+Environment=WROLPI_API_URL=https://127.0.0.1
+# Caddy serves it: HTTPS at /mcp on 443, plain HTTP on 8089.
+ExecStart=/opt/wrolpi-mcp/venv/bin/wrolpi-mcp --transport http --host 127.0.0.1 --port 9089
+Group=wrolpi
+User=wrolpi
+WorkingDirectory=/opt/wrolpi-mcp/
+Restart=on-failure
+RestartSec=5
+# An AI assistant's searches wait on the API anyway; the API, the App and the user come first.
+Nice=10
+CPUWeight=50
+# It only relays requests; past this it is restarted, rather than the kernel killing something else.
+MemoryHigh=200M
+MemoryMax=300M
+OOMScoreAdjust=500
+
+[Install]
+WantedBy=default.target

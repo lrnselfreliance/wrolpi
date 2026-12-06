@@ -98,6 +98,15 @@ class FileGroup(ModelHelper, Base):
         # a scattered page per match.  Small, unlike the index above, so a cold lookup stays near the last one.  SQLite
         # prefers the rowid, so a query must name this index with INDEXED BY.
         Index('file_group_id_mimetype_idx', 'id', 'mimetype'),
+        # The Videos ordered by size per second of length (VIDEO_ORDERS 'size_to_duration'; the query must use this exact
+        # expression).  Walking it reads 24 entries instead of computing and sorting the ratio of every video, and
+        # mimetype makes the count index-only.  Queries name it with INDEXED BY.
+        Index('file_group_size_to_duration_idx',
+              text('CASE WHEN length > 0 THEN CAST(size AS REAL) / length ELSE size END'), 'mimetype',
+              sqlite_where=text('size IS NOT NULL AND length IS NOT NULL')),
+        # The censored Videos, which are few: their page and count read only this index, not every video's row.
+        # Queries name it with INDEXED BY.
+        Index('file_group_censored_idx', 'effective_datetime', 'mimetype', sqlite_where=text('censored = TRUE')),
         Index('file_group_url_idx', 'url'),
         Index('file_group_viewed_idx', 'viewed'),
         # Identity of a FileGroup.  Duplicates are collapsed by

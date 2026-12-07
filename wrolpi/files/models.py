@@ -70,7 +70,6 @@ class FancyJSON(types.TypeDecorator):
 class FileGroup(ModelHelper, Base):
     __tablename__ = 'file_group'
     __table_args__ = (
-        Index('file_group_author_idx', 'author'),
         Index('file_group_directory_idx', 'directory'),
         Index('file_group_download_datetime_idx', 'download_datetime'),
         Index('file_group_effective_datetime_idx', 'effective_datetime'),
@@ -80,7 +79,6 @@ class FileGroup(ModelHelper, Base):
         Index('file_group_mimetype_effective_idx', 'mimetype', 'effective_datetime'),
         Index('file_group_mimetype_idx', 'mimetype'),
         Index('file_group_model_idx', 'model'),
-        Index('file_group_modification_datetime_idx', 'modification_datetime'),
         Index('file_group_published_datetime_idx', 'published_datetime'),
         Index('file_group_published_modified_datetime_idx', 'published_modified_datetime'),
         Index('file_group_size_ix', 'size'),

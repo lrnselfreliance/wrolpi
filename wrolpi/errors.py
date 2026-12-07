@@ -135,6 +135,12 @@ class FileConflict(APIError):
     status_code = HTTPStatus.CONFLICT
 
 
+class DirectoryInUse(APIError):
+    code = 'DIRECTORY_IN_USE'
+    summary = 'The directory is used by something else'
+    status_code = HTTPStatus.CONFLICT
+
+
 class InvalidConfig(APIError):
     code = 'INVALID_CONFIG'
     summary = 'Config is invalid'

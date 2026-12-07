@@ -272,3 +272,32 @@ async def test_repo_writes_wait_for_a_concurrent_writer(test_session, async_clie
             else:
                 assert len(repos) == 1
     await repos_download_manager.wait_for_all_downloads()
+
+
+@pytest.mark.asyncio
+async def test_files_delete_refuses_repo_directory(test_session, test_directory, async_client, test_wrolpi_config):
+    """A Repo's directory, or a directory which holds one, can not be deleted on the Files page: the Repo would stay,
+    and its next update would clone it again.  A file in the Repo can be deleted."""
+    repo = lib.create_repository(test_session, 'https://github.com/a/utils', tag_name='Tools')
+    directory = repo.directory
+    directory.mkdir(parents=True)
+    (directory / 'README.md').write_text('utils')
+    relative = str(directory.relative_to(test_directory))
+    parent = str(directory.parent.relative_to(test_directory))
+
+    for path in (relative, parent, 'repos'):
+        request, response = await async_client.post('/api/files/delete', content=json.dumps({'paths': [path]}))
+        assert response.status_code == HTTPStatus.CONFLICT, path
+        assert response.json['code'] == 'DIRECTORY_IN_USE'
+        assert "'utils'" in response.json['error']
+        assert directory.is_dir()
+    # Forcing (deleting tagged files) does not delete a Repo's directory.
+    request, response = await async_client.post('/api/files/delete',
+                                                content=json.dumps({'paths': [relative], 'force': True}))
+    assert response.status_code == HTTPStatus.CONFLICT
+    assert test_session.query(Repository).count() == 1
+
+    request, response = await async_client.post('/api/files/delete',
+                                                content=json.dumps({'paths': [f'{relative}/README.md']}))
+    assert response.status_code == HTTPStatus.NO_CONTENT
+    assert not (directory / 'README.md').exists()

@@ -93,11 +93,13 @@ async def test_create_repository(test_session, test_directory, test_wrolpi_confi
 
 @pytest.mark.asyncio
 async def test_create_repository_conflicts(test_session, test_wrolpi_config, async_client):
-    lib.create_repository(test_session, 'https://github.com/a/utils')
+    existing = lib.create_repository(test_session, 'https://github.com/a/utils')
 
-    # The same repo, even with `.git`.
-    with pytest.raises(RepoConflict):
+    # The same repo, even with `.git`.  The error names the existing repo, so the user can find it.
+    with pytest.raises(RepoConflict) as e:
         lib.create_repository(test_session, 'https://github.com/a/utils.git')
+    assert "'utils'" in str(e.value)
+    assert f'/repos/{existing.id}' in str(e.value)
 
     # Another owner's repo with the same name; a new name is suggested.
     with pytest.raises(RepoConflict) as e:

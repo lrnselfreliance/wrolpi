@@ -101,6 +101,21 @@ async def post_search_repos(request: Request, body: schema.RepoSearchRequest):
     return json_response(dict(repos=repos, totals=dict(repos=total)))
 
 
+@repos_bp.post('/grep')
+@openapi.definition(
+    summary="Search the text of downloaded git Repos' files (plain text, not a pattern)",
+    body=schema.RepoGrepRequest,
+    validate=True,
+)
+async def post_grep_repos(request: Request, body: schema.RepoGrepRequest):
+    if not (body.search_str or '').strip():
+        raise ValidationError('search_str is required')
+    limit = min(max(body.limit, 1), lib.GREP_MAXIMUM_LIMIT)
+    result = await lib.grep_repos(request.ctx.session, body.search_str, repo_ids=body.repo_ids or None, limit=limit,
+                                  ignore_case=body.ignore_case)
+    return json_response(result)
+
+
 @repos_bp.get('/<repo_id:int>')
 @openapi.definition(summary='Get a git Repo')
 async def get_repo(request: Request, repo_id: int):

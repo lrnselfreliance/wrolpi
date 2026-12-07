@@ -25,6 +25,15 @@ class RepoSearchRequest:
 
 
 @dataclass
+class RepoGrepRequest:
+    search_str: str
+    # Empty searches every downloaded Repo.
+    repo_ids: List[int] = field(default_factory=list)
+    limit: int = 50
+    ignore_case: bool = True
+
+
+@dataclass
 class RepoUpdateRequest:
     description: Optional[str] = None
     frequency: Optional[int] = None

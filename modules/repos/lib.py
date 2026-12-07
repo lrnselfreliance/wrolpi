@@ -18,7 +18,7 @@ from typing import Callable, ContextManager, Dict, List, NamedTuple, Optional, S
 from urllib.parse import urlparse
 
 from sqlalchemy import func, select, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from wrolpi import fts
 from wrolpi.cmd import GIT_BIN, run_command
@@ -45,7 +45,7 @@ __all__ = ['ParsedRepoURL', 'parse_repo_url', 'repo_url_key', 'git_command', 'gi
            'import_repository', 'update_repository', 'delete_repository', 'get_repositories', 'list_repo_tree',
            'find_readme', 'repos_destination_root', 'validate_repos_destination', 'is_valid_branch',
            'submodule_url_error', 'HostAddresses', 'resolve_repo_addresses', 'pin_config', 'is_public_address',
-           'submodule_fetch_config', 'read_readme_text', 'search_repos', 'count_repos', 'search_repos_by_name',
+           'submodule_fetch_config', 'read_readme_text', 'search_repos', 'count_repos', 'search_repos_by_name', 'grep_repos',
            'get_repo_log', 'get_repo_root', 'repo_archive_name', 'stream_repo_archive', 'ReposConfig', 'ReposSection',
            'repos_config', 'get_repos_config', 'save_repos_config', 'import_repos_config', 'DEFAULT_REPO_FREQUENCY']
 
@@ -1315,6 +1315,86 @@ async def stream_repo_archive(directory: pathlib.Path, name: str, send) -> None:
             # The client went away.
             proc.kill()
             await proc.wait()
+
+
+# The longest text of a match returned; the rest of a long (e.g. minified) line is cut.
+GREP_TEXT_LENGTH = 300
+GREP_MAXIMUM_LIMIT = 100
+# Matches from one file, so one file cannot fill the results.
+GREP_FILE_MATCHES = 10
+# Seconds one Repo may be searched.
+GREP_REPO_TIMEOUT = 20
+# The longest line git grep may print; a longer one ends that Repo's search.
+GREP_LINE_BYTES = 8 * 1024 * 1024
+
+
+async def _grep_repo(directory: pathlib.Path, search_str: str, ignore_case: bool, maximum: int) \
+        -> Tuple[List[Tuple[str, int, str]], bool]:
+    """At most `maximum` (path, line number, text) matches of `search_str` in the files a Repo tracks, and whether the
+    search was cut short (timeout, or a line too long to read)."""
+    # -F: plain text, never a pattern.  -e: a query starting with "-" is not an option.  -I: no binary files.
+    cmd = git_command('grep', '-n', '-z', '-I', '--no-color', '--full-name', '-F', *(('-i',) if ignore_case else ()),
+                      f'--max-count={GREP_FILE_MATCHES}', '--threads=2', '-e', search_str, '--')
+    proc = await asyncio.create_subprocess_exec(*cmd, cwd=directory, env=git_env(), stdout=asyncio.subprocess.PIPE,
+                                                stderr=asyncio.subprocess.DEVNULL, limit=GREP_LINE_BYTES)
+    found = []
+
+    async def read():
+        while len(found) < maximum:
+            line = await proc.stdout.readline()
+            if not line:
+                return
+            parts = line.rstrip(b'\n').split(b'\0', 2)
+            if len(parts) != 3 or not parts[1].isdigit():
+                continue
+            path, number, text = parts
+            found.append((path.decode(errors='replace'), int(number),
+                          text.decode(errors='replace').strip()[:GREP_TEXT_LENGTH]))
+
+    cut_short = False
+    try:
+        await asyncio.wait_for(read(), GREP_REPO_TIMEOUT)
+    except (asyncio.TimeoutError, ValueError):
+        # ValueError: a line longer than GREP_LINE_BYTES.
+        cut_short = True
+    finally:
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            await proc.wait()
+    return found, cut_short
+
+
+async def grep_repos(session: Session, search_str: str, repo_ids: List[int] = None, limit: int = 50,
+                     ignore_case: bool = True) -> dict:
+    """Search the files of downloaded Repos for `search_str` (plain text) with `git grep`.
+
+    Repos are searched one at a time, by name, until `limit` matches.  Returns {matches: [{repo_id, repo_name, path,
+    line, text}], truncated: whether there may be more, searched: how many Repos were searched}."""
+    query = session.query(Repository).options(joinedload(Repository.collection)) \
+        .join(Collection, Collection.id == Repository.collection_id).order_by(func.lower(Collection.name))
+    if repo_ids:
+        query = query.filter(Repository.id.in_(repo_ids))
+
+    matches, truncated, searched = [], False, 0
+    for repo in query.all():
+        if len(matches) > limit:
+            break
+        try:
+            directory = get_repo_root(repo)
+        except UnknownDirectory:
+            # Not downloaded.
+            continue
+        searched += 1
+        # One more than asked for: finding it says there are more.
+        found, cut_short = await _grep_repo(directory, search_str, ignore_case, limit + 1 - len(matches))
+        truncated = truncated or cut_short
+        matches.extend(dict(repo_id=repo.id, repo_name=repo.name, path=path, line=line, text=text)
+                       for path, line, text in found)
+
+    if len(matches) > limit:
+        matches, truncated = matches[:limit], True
+    return dict(matches=matches, truncated=truncated, searched=searched)
 
 
 @dataclass

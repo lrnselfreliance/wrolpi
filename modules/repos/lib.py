@@ -781,8 +781,8 @@ def _create_repository_records(session: Session, url: str, tag_name: str, mode: 
     if name in ('', '.', '..'):
         raise InvalidRepo(f'Invalid repo name: {name!r}')
 
-    if check_url and get_repository_by_url(session, parsed.url):
-        raise RepoConflict(f'A repo with this URL already exists: {parsed.url}')
+    if check_url and (existing := get_repository_by_url(session, parsed.url)):
+        raise RepoConflict(f'A repo with this URL already exists: {existing.name!r} ({existing.location})')
     if session.query(Collection).filter_by(kind='repo', name=name).one_or_none():
         suggestion = f'{parsed.owner.replace("/", "-")}-{name}' if parsed.owner else f'{parsed.host}-{name}'
         raise RepoConflict(f'A repo named {name!r} already exists.  Try the name {suggestion!r}')

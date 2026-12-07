@@ -36,7 +36,8 @@ from wrolpi.config_version import count_config_change_curs
 from wrolpi.db import get_db_session, get_db_curs, values_clause, session_curs
 from wrolpi.downloader import download_manager, Download
 from wrolpi.errors import InvalidFile, UnknownDirectory, UnknownFile, UnknownTag, FileConflict, FileGroupIsTagged, \
-    NoPrimaryFile, InvalidDirectory, IgnoredDirectoryError, UnsupportedArchive, InvalidArchiveMember
+    NoPrimaryFile, InvalidDirectory, IgnoredDirectoryError, UnsupportedArchive, InvalidArchiveMember, \
+    DirectoryInUse
 from wrolpi.events import Events
 from wrolpi.files.models import FileGroup, Directory
 from wrolpi.files.progress import normalize_progress
@@ -386,6 +387,22 @@ def delete_file_groups(session: Session, file_group_ids: List[int], force: bool 
 
 
 @wrol_mode_check
+def check_repo_directories(session: Session, paths: List[pathlib.Path]):
+    """Raise DirectoryInUse if any of `paths` is, or holds, a Repo's directory.  The Repo would outlive its files, and
+    its next update would clone them again; a Repo (and its files) is deleted on its own page."""
+    from wrolpi.collections.models import Collection
+    directories = [i for i in paths if i.is_dir()]
+    if not directories:
+        return
+    for name, directory in session.query(Collection.name, Collection.directory) \
+            .filter(Collection.kind == 'repo', Collection.directory.isnot(None)):
+        directory = pathlib.Path(directory)
+        if any(i == directory or i in directory.parents for i in directories):
+            relative = get_relative_to_media_directory(directory)
+            raise DirectoryInUse(f'{relative} is the directory of the repo {name!r}.'
+                                 f'  Delete the repo on the Repos page')
+
+
 async def delete(*paths: Union[str, pathlib.Path], force: bool = False, post_processing: bool = True):
     """
     Delete a file or directory in the media directory.
@@ -410,6 +427,9 @@ async def delete(*paths: Union[str, pathlib.Path], force: bool = False, post_pro
                     continue
                 if p1 != p2 and p1 in p2.parents:
                     raise InvalidFile(f'Cannot deleted nested paths')
+
+    with get_db_session() as session:
+        check_repo_directories(session, paths)
 
     # Discover any tagged FileGroups under these paths so we can either gate the deletion (when
     # !force) or fire `save_tags_config` afterwards (when force=True and any were tagged).

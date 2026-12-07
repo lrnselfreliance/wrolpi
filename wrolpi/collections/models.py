@@ -139,8 +139,6 @@ class Collection(ModelHelper, Base):
         UniqueConstraint('directory', name='uq_collection_directory'),
         UniqueConstraint('name', 'kind', name='uq_collection_name_kind'),
         Index('idx_collection_kind', 'kind'),
-        Index('idx_collection_item_count', 'item_count'),
-        Index('idx_collection_total_size', 'total_size'),
     )
 
     id = Column(Integer, primary_key=True)
@@ -1178,10 +1176,8 @@ class CollectionItem(ModelHelper, Base):
 
     # Indexes for performance
     __table_args__ = (
-        Index('idx_collection_item_collection_id', 'collection_id'),
         Index('idx_collection_item_collection_position', 'collection_id', 'position'),
         Index('idx_collection_item_file_group_id', 'file_group_id'),
-        Index('idx_collection_item_position', 'position'),
         # A FileGroup/Zim-article/URL appears at most once per collection.  NULLs are distinct in
         # SQLite unique constraints, so each constraint only applies to items of that kind.
         UniqueConstraint('collection_id', 'file_group_id', name='uq_collection_file_group'),

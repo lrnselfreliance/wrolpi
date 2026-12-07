@@ -92,6 +92,14 @@ DEFAULT_CONFIG = {
             "description": "Map tiles for ATAK and iTAK",
         },
         {
+            "name": "wrolpi-mcp",
+            "systemd_name": "wrolpi-mcp",
+            "port": 8089,
+            "viewable": False,
+            "use_https": False,
+            "description": "MCP server for AI assistants",
+        },
+        {
             "name": "wrolpi-vpn",
             "systemd_name": "wrolpi-vpn",
             "port": None,

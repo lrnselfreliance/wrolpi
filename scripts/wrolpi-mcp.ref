@@ -1,0 +1,4 @@
+# The wrolpi-mcp (https://github.com/wrolpi/mcp) commit every WROLPi installs: a full commit hash, which (unlike
+# a tag) cannot be moved.  Read by scripts/install_mcp_service.sh and docker/mcp/Dockerfile.
+# wrolpi-mcp v0.3.0
+2c349c568f53f4ef620c51c11ffdde64c3a66536

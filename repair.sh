@@ -23,6 +23,7 @@ systemctl stop wrolpi-api.service || :
 systemctl stop wrolpi-app.service || :
 systemctl stop wrolpi-kiwix.service || :
 systemctl stop wrolpi-tiles.service || :
+systemctl stop wrolpi-mcp.service || :
 systemctl stop caddy || :
 
 # Clear Python bytecode cache from virtual environments to fix potential corruption.
@@ -33,6 +34,8 @@ find /opt/wrolpi/controller/venv -type d -name __pycache__ -exec rm -rf {} + 2>/
 find /opt/wrolpi/controller/venv -name "*.pyc" -delete 2>/dev/null || :
 find /opt/wrolpi-help/venv -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || :
 find /opt/wrolpi-help/venv -name "*.pyc" -delete 2>/dev/null || :
+find /opt/wrolpi-mcp/venv -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || :
+find /opt/wrolpi-mcp/venv -name "*.pyc" -delete 2>/dev/null || :
 
 # Create the WROLPi user
 grep wrolpi: /etc/passwd || useradd -md /home/wrolpi wrolpi -s "$(command -v bash)"
@@ -94,6 +97,7 @@ systemctl enable wrolpi-api.service
 systemctl enable wrolpi-app.service
 systemctl enable wrolpi-kiwix.service
 systemctl enable wrolpi-tiles.service
+systemctl enable wrolpi-mcp.service
 systemctl enable wrolpi-help.service
 systemctl enable wrolpi-mounts.service
 systemctl enable wrolpi-rsyncd.service

@@ -139,6 +139,9 @@ cp /opt/wrolpi/wrolpi/blobs/* /opt/wrolpi-blobs/
 # Install WROLPi Help.
 /opt/wrolpi/scripts/install_help_service.sh
 
+# Install the WROLPi MCP server.
+/opt/wrolpi/scripts/install_mcp_service.sh
+
 cp /opt/wrolpi/etc/raspberrypios/wrolpi-*.service /etc/systemd/system/
 cp /opt/wrolpi/etc/raspberrypios/wrolpi-*.timer /etc/systemd/system/
 cp /opt/wrolpi/etc/raspberrypios/wrolpi.target /etc/systemd/system/

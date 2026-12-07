@@ -68,6 +68,9 @@ fi
 # Install WROLPi Help.
 /opt/wrolpi/scripts/install_help_service.sh
 
+# Install the WROLPi MCP server.
+/opt/wrolpi/scripts/install_mcp_service.sh
+
 # Repair will install configs and restart services.
 /opt/wrolpi/repair.sh
 

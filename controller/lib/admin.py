@@ -1578,6 +1578,7 @@ async def restart_all_services() -> dict:
         "wrolpi-app",
         "wrolpi-kiwix",
         "wrolpi-tiles",
+        "wrolpi-mcp",
         "wrolpi-help",
         # Controller restarts itself last (scheduled after response)
     ]

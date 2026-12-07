@@ -33,6 +33,7 @@ echo "Stopping WROLPi services..."
 systemctl stop wrolpi-api.service || :
 systemctl stop wrolpi-controller.service || :
 systemctl stop wrolpi-help.service || :
+systemctl stop wrolpi-mcp.service || :
 
 # Reset main API venv
 echo "Resetting /opt/wrolpi/venv..."
@@ -53,6 +54,11 @@ python3 -m venv /opt/wrolpi-help/venv
 /opt/wrolpi-help/venv/bin/pip3 install --upgrade pip
 /opt/wrolpi-help/venv/bin/pip3 install -r /opt/wrolpi-help/requirements.txt
 
+# Reset MCP venv
+echo "Resetting /opt/wrolpi-mcp/venv..."
+rm -rf /opt/wrolpi-mcp/venv
+/opt/wrolpi/scripts/install_mcp_service.sh
+
 # Fix ownership
 chown -R wrolpi:wrolpi /opt/wrolpi /opt/wrolpi-help
 
@@ -60,5 +66,6 @@ echo "Restarting WROLPi services..."
 systemctl start wrolpi-controller.service || :
 systemctl start wrolpi-api.service || :
 systemctl start wrolpi-help.service || :
+systemctl start wrolpi-mcp.service || :
 
 echo "Virtual environments have been reset."

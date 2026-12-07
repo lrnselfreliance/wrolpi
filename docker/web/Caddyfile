@@ -68,6 +68,14 @@
 		reverse_proxy tiles:9088
 	}
 
+	# The MCP server for AI assistants (wrolpi-mcp).  Also plain HTTP on 8089, below.
+	@mcp path /mcp /mcp/*
+	handle @mcp {
+		reverse_proxy mcp:9089 {
+			flush_interval -1
+		}
+	}
+
 	# WROLPi blobs (planet overview map, fonts, etc.)
 	handle_path /blobs/* {
 		root * /opt/wrolpi-blobs
@@ -131,6 +139,11 @@
 			header Cache-Control no-store
 			respond 503
 		}
+		# An MCP client expects JSON, not the fallback page; it reports the 503 to the user.
+		@mcp_error path /mcp /mcp/*
+		handle @mcp_error {
+			respond "The WROLPi MCP server (wrolpi-mcp) is not running." 503
+		}
 		handle {
 			redir * "http://{host}:8080/?fallback=true" 302
 		}
@@ -176,6 +189,20 @@ http://:8088 {
 		file_server
 	}
 	respond 404
+}
+
+# The MCP server for AI assistants over plain HTTP: an MCP client must trust WROLPi's CA for HTTPS (/mcp on 443).
+http://:8089 {
+	@mcp path /mcp /mcp/*
+	handle @mcp {
+		reverse_proxy mcp:9089 {
+			flush_interval -1
+		}
+	}
+	respond "The WROLPi MCP server is at /mcp" 404
+	handle_errors 502 503 504 {
+		respond "The WROLPi MCP server (wrolpi-mcp) is not running." 503
+	}
 }
 
 # Map viewer - serves MapLibre static assets and PMTiles data via Caddy.

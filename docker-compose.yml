@@ -83,6 +83,21 @@ services:
       test: [ 'CMD-SHELL', 'curl -f http://127.0.0.1:9088/tiles/status' ]
       interval: 2m
 
+  mcp: # The MCP server for AI assistants (wrolpi-mcp).  Caddy serves it: HTTPS at /mcp, plain HTTP on 8089.
+    build:
+      context: .
+      dockerfile: docker/mcp/Dockerfile
+    environment:
+      # Reads the library through Caddy (the API and /media), like a browser would.
+      - WROLPI_API_URL=https://web
+      # Links given to clients that connect over plain HTTP point at the WROLPi app, which Docker publishes here.
+      - WROLPI_LINK_HTTPS_PORT=${WEB_HTTPS_PORT-8443}
+    mem_limit: 300m
+    cpu_shares: 512
+    healthcheck:
+      test: [ 'CMD', 'python3', '-c', 'import socket; socket.create_connection(("127.0.0.1", 9089), 5)' ]
+      interval: 2m
+
   archive: # Python/Sanic wrapper around Singlefile and Readability.
     build:
       context: .
@@ -172,6 +187,7 @@ services:
       - zim
       - help
       - tiles
+      - mcp
     build:
       context: .
       dockerfile: docker/web/Dockerfile
@@ -181,6 +197,8 @@ services:
       - '8085:8085'
       - '8086:8086'
       - '8088:8088'
+      # The MCP server for AI assistants, over plain HTTP.
+      - '8089:8089'
       # qBittorrent's WebUI (torrents).
       - '8091:8091'
     volumes:

@@ -107,10 +107,12 @@ systemctl enable wrolpi-vpn.service
 systemctl enable wrolpi-torrent.service
 systemctl enable wrolpi-cert-renew.timer
 
-# Spin down idle hard drives.  The package's own defaults would stop every disk after 10 minutes, in a way SMART
-# checks undo; installed by install.sh and upgrade.sh, so it may be missing on a device that upgraded offline.
+# Spin down idle hard drives, but never the disk the system runs from.  The package's own config never starts
+# hd-idle.  Installed by install.sh and upgrade.sh, so it may be missing on a device that upgraded offline.
 if [ -x /usr/sbin/hd-idle ]; then
   cp /opt/wrolpi/etc/raspberrypios/hd-idle /etc/default/hd-idle
+  mkdir -p /etc/systemd/system/hd-idle.service.d
+  cp /opt/wrolpi/etc/raspberrypios/hd-idle.service.conf /etc/systemd/system/hd-idle.service.d/wrolpi.conf
   systemctl enable hd-idle.service
 fi
 

@@ -107,6 +107,15 @@ systemctl enable wrolpi-vpn.service
 systemctl enable wrolpi-torrent.service
 systemctl enable wrolpi-cert-renew.timer
 
+# Spin down idle hard drives, but never the disk the system runs from.  The package's own config never starts
+# hd-idle.  Installed by install.sh and upgrade.sh, so it may be missing on a device that upgraded offline.
+if [ -x /usr/sbin/hd-idle ]; then
+  cp /opt/wrolpi/etc/raspberrypios/hd-idle /etc/default/hd-idle
+  mkdir -p /etc/systemd/system/hd-idle.service.d
+  cp /opt/wrolpi/etc/raspberrypios/hd-idle.service.conf /etc/systemd/system/hd-idle.service.d/wrolpi.conf
+  systemctl enable hd-idle.service
+fi
+
 # Repair Controller (offline-safe - no pip install)
 repair_controller() {
     echo "Checking WROLPi Controller..."
@@ -226,6 +235,10 @@ systemctl restart wrolpi-rsyncd || :
 # A running tunnel (and torrents, in its namespace) must load the new code; starting wrolpi.target leaves it as it
 # was.  Only if running: a stopped VPN stays stopped.
 systemctl try-restart wrolpi-vpn.service wrolpi-torrent.service || :
+# Load the new hd-idle config.
+if [ -x /usr/sbin/hd-idle ]; then
+  systemctl restart hd-idle.service || :
+fi
 systemctl start wrolpi.target
 
 set +x

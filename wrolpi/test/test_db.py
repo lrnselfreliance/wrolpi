@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import pathlib
 import sqlite3
 from unittest import mock
 
@@ -8,7 +9,7 @@ import sqlalchemy
 
 from wrolpi.conftest import production_like_sessions, probe_write_lock_is_held, count_connections
 from wrolpi.db import get_db_session, _configure_sqlite_connection, RequestDB, RequestSession, no_db_access, \
-    UnexpectedQuery, serializer
+    UnexpectedQuery, serializer, create_wrolpi_engine
 from wrolpi.tags import Tag
 
 
@@ -397,3 +398,32 @@ async def test_task_started_in_a_write_does_not_inherit_its_intent(test_session)
                   if 'config_version' not in statement]
     db_module.DEFERRED_REQUEST_WRITES.clear()
     assert len(statements) == 1 and statements[0].startswith('INSERT INTO tag'), statements
+
+
+def test_wal_shrinks_after_a_checkpoint(tmp_path):
+    """The WAL is not deleted while a connection is held open (`flags._hold_db_open`); SQLite reuses it without
+    shrinking it, so a burst of writes would otherwise leave it at its largest for good."""
+    db_file = tmp_path / 'wrolpi.db'
+    engine = create_wrolpi_engine(db_file)
+    with engine.begin() as conn:
+        conn.exec_driver_sql('CREATE TABLE t (x BLOB)')
+    held = sqlite3.connect(f'file:{db_file}?mode=ro', uri=True)
+    held.isolation_level = None
+    held.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchall()
+    try:
+        with mock.patch('wrolpi.db.WAL_SIZE_LIMIT', 1024 * 1024):
+            with engine.begin() as conn:
+                conn.exec_driver_sql('PRAGMA wal_autocheckpoint=0')
+                for _ in range(64):
+                    conn.exec_driver_sql('INSERT INTO t VALUES (randomblob(65536))')
+            wal = pathlib.Path(f'{db_file}-wal')
+            assert wal.stat().st_size > 2 * 1024 * 1024
+            with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as conn:
+                conn.exec_driver_sql('PRAGMA wal_checkpoint(PASSIVE)')
+            # A writer restarts the WAL from the start, and truncates it to the limit.
+            with engine.begin() as conn:
+                conn.exec_driver_sql('INSERT INTO t VALUES (1)')
+            assert wal.stat().st_size <= 1024 * 1024
+    finally:
+        held.close()
+        engine.dispose()

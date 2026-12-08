@@ -68,6 +68,6 @@ def test_all_stats_reads_the_media_drive_live(test_client):
     """A drive spins up in about one status cycle; the cached state could miss "waking" entirely."""
     from unittest import mock
     waking = {"device": "sdb", "state": "waking"}
-    with mock.patch("controller.api.status.media_drive_sleep.poll", return_value=waking):
+    with mock.patch("controller.api.status.media_drive_sleep.peek", return_value=waking):
         data = test_client.get("/api/stats").json()
     assert data["media_drive_stats"] == waking

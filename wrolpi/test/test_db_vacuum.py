@@ -115,6 +115,25 @@ def test_vacuum_database(scattered_db):
     assert not wal.exists() or wal.stat().st_size == 0
 
 
+def test_vacuum_database_with_the_held_connection(scattered_db):
+    """The perpetual process holds a read-only connection open (`flags._hold_db_open`) so an idle WROLPi does not
+    write to the media drive.  It is never in a transaction, so a VACUUM and its TRUNCATE checkpoint still complete,
+    and it reads the rewritten database afterward."""
+    from wrolpi import flags
+    flags._hold_db_open(scattered_db)
+    try:
+        held, _ = flags._db_anchor
+        vacuum_database(scattered_db)
+        pages, runs = scatter(scattered_db)
+        assert runs / pages < 0.1
+        wal = scattered_db.with_name(scattered_db.name + '-wal')
+        assert wal.stat().st_size == 0
+        assert held.execute('SELECT COUNT(*) FROM a').fetchone()[0] == 20_000
+        assert not held.in_transaction
+    finally:
+        flags._release_db()
+
+
 def next_check() -> float:
     return db_vacuum.api_app.shared_ctx.vacuum_suggest_next_check.value
 

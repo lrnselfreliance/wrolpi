@@ -20,12 +20,13 @@ it releases open files, then the mount is released with a direct
 umount(8).  See _unmount_primary().
 """
 
+import asyncio
 import logging
 import os
 import subprocess
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from controller.lib.config import get_media_directory, is_docker_mode
@@ -51,7 +52,7 @@ from controller.lib.mount_executor import (
 )
 from controller.lib.reconciler import RESERVED_MOUNT_POINTS
 from controller.lib.smart import (
-    get_all_smart_status,
+    build_smart_stats,
     is_smart_available,
 )
 from controller.lib.systemd import start_service, stop_service
@@ -504,8 +505,9 @@ async def delete_fstab(mount_point: str):
 # --- SMART ---
 
 @router.get("/smart")
-async def list_smart():
-    """Get SMART status for all drives."""
+async def list_smart(request: Request):
+    """Get SMART status for all drives.  A sleeping drive is not read (that would wake it): it is listed with its
+    last reading from the status worker, and `asleep`."""
     _check_native_mode()
 
     if not is_smart_available():
@@ -514,5 +516,6 @@ async def list_smart():
 
     return {
         "available": True,
-        "drives": get_all_smart_status(),
+        "drives": (await asyncio.to_thread(
+            build_smart_stats, getattr(request.app.state, "smart_cache", None)))["drives"],
     }

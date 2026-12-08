@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import multiprocessing
 import os
+import sqlite3
 from datetime import datetime
 from pathlib import Path
 
@@ -284,31 +285,79 @@ def _destinations_have_mounted_storage() -> bool:
     return True
 
 
+# A read-only connection to the database that this process holds while the database is up, and the inode of the
+# file it opened.  See `_hold_db_open`.
+_db_anchor: tuple[sqlite3.Connection, int] | None = None
+
+
+def _hold_db_open(db_file: Path):
+    """Hold one idle connection to the database open, so an idle WROLPi writes nothing to the media drive.
+
+    In WAL mode SQLite deletes `-wal` and `-shm` when the last connection closes, and the next connection creates
+    them again.  Every engine connection is closed after use (NullPool), so the background loops' reads did this
+    every few seconds, and ext4 wrote each directory change to the drive, which then never idled long enough to spin
+    down.  While this connection is open, the files stay.
+
+    It never begins a transaction: a reader's snapshot stops checkpoints, and the WAL would grow without end."""
+    global _db_anchor
+    inode = db_file.stat().st_ino
+    if _db_anchor and _db_anchor[1] == inode:
+        return
+    # A replaced file: the old connection would hold the old file open.
+    _release_db()
+    conn = sqlite3.connect(f'file:{db_file}?mode=ro', uri=True, check_same_thread=False)
+    # Driver autocommit: a SELECT never opens a transaction.
+    conn.isolation_level = None
+    try:
+        # Opening reads nothing; the first read opens the WAL and its index.
+        conn.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchall()
+    except Exception:
+        conn.close()
+        raise
+    _db_anchor = (conn, inode)
+
+
+def _release_db():
+    """Close the connection `_hold_db_open` holds; an open file keeps the drive busy."""
+    global _db_anchor
+    if _db_anchor:
+        conn, _ = _db_anchor
+        _db_anchor = None
+        try:
+            conn.close()
+        except Exception as e:
+            logger.debug('Could not close the held database connection', exc_info=e)
+
+
 def check_db_is_up():
     """Checks that the database file exists and is initialized, sets flags.db_up if so.
 
     The database lives inside the media directory, so "DB down" usually means the media drive
     is not mounted (or the DB has not been created/migrated yet)."""
-    import sqlite3
     from wrolpi.db import get_db_file
     from wrolpi.db_bootstrap import media_directory_is_unmounted_production
 
     try:
         if media_directory_is_unmounted_production():
             # Any DB file at the media path is a root-filesystem shadow, not the real database.
+            _release_db()
             db_up.clear()
             return
         db_file = get_db_file()
         if not db_file.is_file() or db_version_mismatch.is_set():
+            _release_db()
             db_up.clear()
             return
-        # Read-only URI probe; a plain connect would create an empty database file.
+        # Read-only URI probe; a plain connect would create an empty database file.  A new connection, not the held
+        # one, so a drive that went away is noticed.
         with contextlib.closing(sqlite3.connect(f'file:{db_file}?mode=ro', uri=True)) as conn:
             conn.execute('SELECT version_num FROM alembic_version').fetchone()
+        _hold_db_open(db_file)
         # If we get here, the database is up!
         db_up.set()
     except Exception as e:
         logger.debug(f'DB is not up', exc_info=e)
+        _release_db()
         db_up.clear()
 
 

@@ -156,6 +156,10 @@ def get_db_uri() -> str:
     return f'sqlite:///{get_db_file()}'
 
 
+# The most bytes the WAL keeps after a checkpoint.
+WAL_SIZE_LIMIT = 64 * 1024 * 1024
+
+
 def _configure_sqlite_connection(dbapi_conn, journal_mode: str = None) -> str:
     """Apply WROLPi's PRAGMAs to a raw DBAPI connection; returns the journal mode actually set.
 
@@ -187,6 +191,9 @@ def _configure_sqlite_connection(dbapi_conn, journal_mode: str = None) -> str:
                 wal_ok = False
             if wal_ok:
                 curs.execute('PRAGMA synchronous=NORMAL')
+                # The WAL is not deleted while WROLPi runs (see `flags._hold_db_open`), and SQLite reuses it from the
+                # start after a checkpoint without shrinking it; truncate it to this after a checkpoint.
+                curs.execute(f'PRAGMA journal_size_limit={WAL_SIZE_LIMIT}')
                 journal_mode = 'WAL'
             else:
                 logger.warning('SQLite WAL is unavailable on this filesystem (exFAT/FAT/NTFS?); '

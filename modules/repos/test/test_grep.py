@@ -2,6 +2,7 @@
 from http import HTTPStatus
 
 import pytest
+from mock import mock
 
 from modules.repos import lib
 
@@ -30,6 +31,7 @@ async def test_grep(test_session, async_client, git_remote_factory, repos_downlo
     assert {(i['repo_id'], i['repo_name']) for i in response.json['matches']} == {(repo.id, repo.name)}
     assert response.json['truncated'] is False
     assert response.json['searched'] == 1
+    assert response.json['total'] == 1
 
     response = await grep(async_client, search_str='rain barrel', ignore_case=False)
     assert [i['path'] for i in response.json['matches']] == ['docs/notes.txt']
@@ -96,3 +98,21 @@ async def test_grep_needs_text(test_session, async_client):
     for search_str in ('', '   '):
         response = await grep(async_client, search_str=search_str)
         assert response.status_code == HTTPStatus.BAD_REQUEST, search_str
+
+
+@pytest.mark.asyncio
+async def test_grep_stops_in_time(test_session, async_client, git_remote_factory, repos_download_manager):
+    """Searching many Repos stops before the request would time out, and says how many it searched of how many."""
+    for name in ('first', 'second'):
+        lib.create_repository(test_session, git_remote_factory(name=name, files={'a.txt': 'needle\n'}).url)
+    await repos_download_manager.wait_for_all_downloads()
+
+    with mock.patch('modules.repos.lib.GREP_TOTAL_TIMEOUT', 0):
+        response = await grep(async_client, search_str='needle')
+    assert response.status_code == HTTPStatus.OK
+    assert response.json['matches'] == []
+    assert response.json['truncated'] is True
+    assert (response.json['searched'], response.json['total']) == (0, 2)
+
+    response = await grep(async_client, search_str='needle')
+    assert (response.json['searched'], response.json['total'], response.json['truncated']) == (2, 2, False)

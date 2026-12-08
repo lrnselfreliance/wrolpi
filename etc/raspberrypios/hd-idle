@@ -1,0 +1,12 @@
+# WROLPi: spin down idle hard drives to save power and wear.  Installed to /etc/default/hd-idle by repair.sh.
+#
+# hd-idle watches the I/O counters of every sd* disk (SD cards and NVMe are never touched) and stops one
+# that has been idle for 30 minutes; the next access spins it up again (about 10 seconds).
+#
+# -c ata: the default SCSI stop puts many USB bridges' drives in ATA SLEEP, from which a SMART check
+# (the Controller's, smartd's) wakes the drive without hd-idle noticing, so it is never stopped again.
+# ATA STANDBY is left alone by `smartctl -n standby`.
+#
+# The systemd unit ignores START_HD_IDLE; it is kept for the package's init script.
+START_HD_IDLE=true
+HD_IDLE_OPTS="-i 1800 -c ata"

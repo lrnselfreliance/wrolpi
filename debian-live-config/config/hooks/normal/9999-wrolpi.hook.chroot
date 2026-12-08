@@ -145,6 +145,8 @@ cp /opt/wrolpi/wrolpi/blobs/* /opt/wrolpi-blobs/
 cp /opt/wrolpi/etc/raspberrypios/wrolpi-*.service /etc/systemd/system/
 cp /opt/wrolpi/etc/raspberrypios/wrolpi-*.timer /etc/systemd/system/
 cp /opt/wrolpi/etc/raspberrypios/wrolpi.target /etc/systemd/system/
+# Spin down idle hard drives (the package's own defaults would stop every disk after 10 minutes).
+cp /opt/wrolpi/etc/raspberrypios/hd-idle /etc/default/hd-idle
 # Copy MOTD scripts, delete original.
 cp /opt/wrolpi/etc/raspberrypios/motd/20-wrolpi.motd /etc/update-motd.d/20-wrolpi
 cp /opt/wrolpi/etc/raspberrypios/motd/30-wrolpi-first.motd /etc/update-motd.d/30-wrolpi

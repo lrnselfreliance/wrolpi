@@ -334,6 +334,19 @@ if ! command -v nft &>/dev/null || ! command -v openvpn &>/dev/null || ! command
   fi
 fi
 
+# Install hd-idle (spins down idle hard drives; repair.sh configures it) if not already installed.
+if [ ! -x /usr/sbin/hd-idle ]; then
+  echo "Installing hd-idle..."
+  # Optional: offline, drives keep spinning until a later, online upgrade installs it.
+  if apt-get update; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y \
+      -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold hd-idle || \
+      echo "Installing hd-idle failed, continuing..."
+  else
+    echo "Could not refresh apt (offline?); not installing hd-idle, continuing..."
+  fi
+fi
+
 # qBittorrent faces the Internet (the VPN forwards a port to it): keep it, and libtorrent, as patched as Debian makes
 # them, on every upgrade.
 if command -v qbittorrent-nox &>/dev/null; then

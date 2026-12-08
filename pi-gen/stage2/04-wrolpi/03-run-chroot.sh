@@ -102,6 +102,8 @@ chown wrolpi:wrolpi /media/wrolpi
 cp /opt/wrolpi/etc/raspberrypios/wrolpi-*.service /etc/systemd/system/
 cp /opt/wrolpi/etc/raspberrypios/wrolpi-*.timer /etc/systemd/system/
 cp /opt/wrolpi/etc/raspberrypios/wrolpi.target /etc/systemd/system/
+# Spin down idle hard drives (the package's own defaults would stop every disk after 10 minutes).
+cp /opt/wrolpi/etc/raspberrypios/hd-idle /etc/default/hd-idle
 # Enable first startup script.
 systemctl enable wrolpi-first-startup.service
 # Enable Controller service to start on boot.

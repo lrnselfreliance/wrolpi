@@ -27,6 +27,7 @@ gnupg
 gnupg-agent
 gpsd
 gpsd-tools
+hd-idle
 hdparm
 hostapd
 iotop

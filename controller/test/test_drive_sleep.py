@@ -173,3 +173,15 @@ def test_read_diskstats(tmp_path):
     with mock.patch.object(drive_sleep, 'DISKSTATS', stats):
         assert drive_sleep.read_diskstats('sdb') == (2545493 + 1150578, 2)
         assert drive_sleep.read_diskstats('sdc') is None
+
+
+def test_changes_are_logged(drive, caplog):
+    """So a slow or missed change on a real drive can be explained from the Controller's log."""
+    drive_ = drive(AWAKE_HDD, ASLEEP_HDD)
+    sleep = MediaDriveSleep()
+    with caplog.at_level('INFO', logger='controller.lib.drive_sleep'):
+        for now in (0, IDLE_SECONDS, IDLE_SECONDS + CHECK_SECONDS, IDLE_SECONDS + CHECK_SECONDS + 5):
+            sleep.poll(now)
+        drive_.ios += 1
+        sleep.poll(IDLE_SECONDS + CHECK_SECONDS + 10)
+    assert [r.getMessage() for r in caplog.records] == ['Media drive sdb is asleep', 'Media drive sdb is active']

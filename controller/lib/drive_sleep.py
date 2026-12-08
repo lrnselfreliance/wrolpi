@@ -122,6 +122,7 @@ class MediaDriveSleep:
                 self._reset(None, now)
                 return None
             ios, in_flight = stats
+            previous = self.state
 
             if self.ios is not None and ios != self.ios:
                 # It did I/O: it is awake.
@@ -138,6 +139,8 @@ class MediaDriveSleep:
             elif self.state is None:
                 self.state = ACTIVE
             self.ios = ios
+            if self.state != previous and self.disk in self.spinning:
+                logger.info('Media drive %s is %s', self.disk, self.state)
             return dict(device=self.disk, state=self.state) if self.disk in self.spinning else None
 
     def _check(self, in_flight: int) -> str:

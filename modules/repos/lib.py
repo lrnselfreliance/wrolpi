@@ -1324,12 +1324,14 @@ GREP_MAXIMUM_LIMIT = 100
 GREP_FILE_MATCHES = 10
 # Seconds one Repo may be searched.
 GREP_REPO_TIMEOUT = 20
+# Seconds a whole search may take; well under Sanic's 60 second response timeout.
+GREP_TOTAL_TIMEOUT = 30
 # The longest line git grep may print; a longer one ends that Repo's search.
 GREP_LINE_BYTES = 8 * 1024 * 1024
 
 
-async def _grep_repo(directory: pathlib.Path, search_str: str, ignore_case: bool, maximum: int) \
-        -> Tuple[List[Tuple[str, int, str]], bool]:
+async def _grep_repo(directory: pathlib.Path, search_str: str, ignore_case: bool, maximum: int,
+                     timeout: float = GREP_REPO_TIMEOUT) -> Tuple[List[Tuple[str, int, str]], bool]:
     """At most `maximum` (path, line number, text) matches of `search_str` in the files a Repo tracks, and whether the
     search was cut short (timeout, or a line too long to read)."""
     # -F: plain text, never a pattern.  -e: a query starting with "-" is not an option.  -I: no binary files.
@@ -1353,7 +1355,7 @@ async def _grep_repo(directory: pathlib.Path, search_str: str, ignore_case: bool
 
     cut_short = False
     try:
-        await asyncio.wait_for(read(), GREP_REPO_TIMEOUT)
+        await asyncio.wait_for(read(), timeout)
     except (asyncio.TimeoutError, ValueError):
         # ValueError: a line longer than GREP_LINE_BYTES.
         cut_short = True
@@ -1369,32 +1371,42 @@ async def grep_repos(session: Session, search_str: str, repo_ids: List[int] = No
                      ignore_case: bool = True) -> dict:
     """Search the files of downloaded Repos for `search_str` (plain text) with `git grep`.
 
-    Repos are searched one at a time, by name, until `limit` matches.  Returns {matches: [{repo_id, repo_name, path,
-    line, text}], truncated: whether there may be more, searched: how many Repos were searched}."""
+    Repos are searched one at a time, by name, until `limit` matches or GREP_TOTAL_TIMEOUT.  Returns {matches:
+    [{repo_id, repo_name, path, line, text}], truncated: whether there may be more, searched: how many Repos were
+    searched, total: how many downloaded Repos there were to search}."""
     query = session.query(Repository).options(joinedload(Repository.collection)) \
         .join(Collection, Collection.id == Repository.collection_id).order_by(func.lower(Collection.name))
     if repo_ids:
         query = query.filter(Repository.id.in_(repo_ids))
 
-    matches, truncated, searched = [], False, 0
+    downloaded = []
     for repo in query.all():
+        try:
+            downloaded.append((repo, get_repo_root(repo)))
+        except UnknownDirectory:
+            pass
+
+    deadline = asyncio.get_running_loop().time() + GREP_TOTAL_TIMEOUT
+    matches, truncated, searched = [], False, 0
+    for repo, directory in downloaded:
         if len(matches) > limit:
             break
-        try:
-            directory = get_repo_root(repo)
-        except UnknownDirectory:
-            # Not downloaded.
-            continue
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            # The rest are not searched.
+            truncated = True
+            break
         searched += 1
         # One more than asked for: finding it says there are more.
-        found, cut_short = await _grep_repo(directory, search_str, ignore_case, limit + 1 - len(matches))
+        found, cut_short = await _grep_repo(directory, search_str, ignore_case, limit + 1 - len(matches),
+                                            timeout=min(GREP_REPO_TIMEOUT, remaining))
         truncated = truncated or cut_short
         matches.extend(dict(repo_id=repo.id, repo_name=repo.name, path=path, line=line, text=text)
                        for path, line, text in found)
 
     if len(matches) > limit:
         matches, truncated = matches[:limit], True
-    return dict(matches=matches, truncated=truncated, searched=searched)
+    return dict(matches=matches, truncated=truncated, searched=searched, total=len(downloaded))
 
 
 @dataclass

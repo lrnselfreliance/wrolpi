@@ -195,6 +195,11 @@ async def test_delete_wrol_mode(async_client, wrol_mode_fixture):
     assert response.status_code == HTTPStatus.FORBIDDEN
     assert response.json['code'] == 'WROL_MODE_ENABLED'
 
+    # WROL Mode is checked before anything else about the paths.
+    request, response = await async_client.post('/api/files/delete', content=json.dumps({'paths': ['foo', 'foo/bar']}))
+    assert response.status_code == HTTPStatus.FORBIDDEN
+    assert response.json['code'] == 'WROL_MODE_ENABLED'
+
 
 @pytest.mark.asyncio
 async def test_delete_file_groups_mixed_batch(async_client, test_session, video_factory, archive_factory):

@@ -354,3 +354,33 @@ describe('NavBar torrents warning', () => {
         expect(screen.queryByTestId('torrentsVpnIcon')).not.toBeInTheDocument();
     });
 });
+
+describe('NavBar media drive asleep', () => {
+    const {statusFixture} = require('../test-fixtures');
+    const renderWithMediaDrive = (media_drive_stats) => render(<NavBar/>, {
+        route: '/',
+        withMedia: true,
+        status: {status: statusFixture({media_drive_stats})},
+        contexts: [[FileWorkerStatusContext, fileWorkerStatus]],
+    });
+
+    it('says the media drive is asleep', () => {
+        renderWithMediaDrive({device: 'sdb', state: 'asleep'});
+        expect(screen.getAllByLabelText('Media drive asleep').length).toBeGreaterThan(0);
+    });
+
+    it('says the media drive is waking', () => {
+        renderWithMediaDrive({device: 'sdb', state: 'waking'});
+        const icons = screen.getAllByLabelText('Media drive waking');
+        expect(icons.length).toBeGreaterThan(0);
+        expect(icons[0]).toHaveClass('wrolpi-pulse');
+    });
+
+    it('is silent while the drive is awake, or unknown', () => {
+        const {unmount} = renderWithMediaDrive({device: 'sdb', state: 'active'});
+        expect(screen.queryByTestId('mediaDriveSleepIcon')).not.toBeInTheDocument();
+        unmount();
+        renderWithMediaDrive(null);
+        expect(screen.queryByTestId('mediaDriveSleepIcon')).not.toBeInTheDocument();
+    });
+});

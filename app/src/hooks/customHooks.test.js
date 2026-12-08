@@ -1,9 +1,9 @@
 import React from 'react';
-import {act, renderHook} from '@testing-library/react';
+import {act, renderHook, waitFor} from '@testing-library/react';
 import {render, screen} from '../test-utils';
 import {
     useBrowseFiles, useChannel, useDomain, usePages, useDriveTemperature, useDriveHealth, useSearchArchives, useSearchChannels,
-    useSearchDocs, useSearchFiles, useSearchRecentFiles, useSearchVideos, useSettings, useStatistics, useStatus, useVideoExtras,
+    useSearchDocs, useSearchFiles, useSearchRecentFiles, useSearchVideos, useSettings, useStatistics, useStatus, useVideoExtras, useMediaDriveSleep, useStatusInterval,
 } from './customHooks';
 import {
     ApiDownError, fetchDomains, filesSearch, getChannel, getDomain, getFiles, getSettings, getStatistics, getStatus, getVideoComments,
@@ -650,6 +650,68 @@ describe('useStatus loaded', () => {
             await result.current.fetchStatus();
         });
         expect(result.current.loaded).toBe(false);
+    });
+});
+
+describe('useStatus fetches the API and the Controller separately', () => {
+    // An API request that waits on an asleep media drive must not hold back the Controller's stats,
+    // which are what say the drive is asleep.
+    beforeEach(() => {
+        getStatus.mockReset();
+        getControllerStats.mockReset();
+    });
+
+    test("the Controller's stats arrive while the API waits", async () => {
+        getStatus.mockReturnValue(new Promise(() => {}));
+        getControllerStats.mockResolvedValue({media_drive_stats: {device: 'sdb', state: 'waking'}});
+        const {result} = renderHook(() => useStatus());
+        await act(async () => {
+            await result.current.fetchControllerStats();
+        });
+        expect(result.current.status.media_drive_stats.state).toBe('waking');
+        expect(result.current.loaded).toBe(false);
+    });
+
+    test("the Controller's stats override the API's, and survive the API going down", async () => {
+        getStatus.mockResolvedValue({version: '1.0', cpu_stats: {temperature: 1}});
+        getControllerStats.mockResolvedValue({cpu_stats: {temperature: 50}});
+        const {result} = renderHook(() => useStatus());
+        await act(async () => {
+            await result.current.fetchStatus();
+        });
+        expect(result.current.status.version).toBe('1.0');
+        expect(result.current.status.cpu_stats.temperature).toBe(50);
+
+        getStatus.mockRejectedValue(new ApiDownError('down'));
+        await act(async () => {
+            await result.current.fetchAppStatus();
+        });
+        expect(result.current.status.version).toBeUndefined();
+        expect(result.current.status.cpu_stats.temperature).toBe(50);
+    });
+});
+
+test('the polling shows the Controller stats while the API waits', async () => {
+    getStatus.mockReset();
+    getControllerStats.mockReset();
+    getStatus.mockReturnValue(new Promise(() => {}));
+    getControllerStats.mockResolvedValue({media_drive_stats: {device: 'sdb', state: 'waking'}});
+    const {result} = renderHook(() => useStatusInterval());
+    await waitFor(() => expect(result.current.status.media_drive_stats?.state).toBe('waking'));
+});
+
+describe('useMediaDriveSleep', () => {
+    const wrapper = (status) => ({children}) => <StatusContext.Provider value={{status}}>{children}</StatusContext.Provider>;
+
+    test('reads the Controller stats', () => {
+        const {result} = renderHook(() => useMediaDriveSleep(),
+            {wrapper: wrapper({media_drive_stats: {device: 'sdb', state: 'asleep'}})});
+        expect(result.current).toEqual({device: 'sdb', state: 'asleep'});
+    });
+
+    test('is unknown without them', () => {
+        const {result} = renderHook(() => useMediaDriveSleep(), {wrapper: wrapper({})});
+        expect(result.current).toEqual({device: null, state: null});
     });
 });
 

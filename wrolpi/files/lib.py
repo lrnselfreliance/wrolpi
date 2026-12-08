@@ -386,7 +386,6 @@ def delete_file_groups(session: Session, file_group_ids: List[int], force: bool 
     return affected_models
 
 
-@wrol_mode_check
 def check_repo_directories(session: Session, paths: List[pathlib.Path]):
     """Raise DirectoryInUse if any of `paths` is, or holds, a Repo's directory.  The Repo would outlive its files, and
     its next update would clone them again; a Repo (and its files) is deleted on its own page."""
@@ -403,6 +402,7 @@ def check_repo_directories(session: Session, paths: List[pathlib.Path]):
                                  f'  Delete the repo on the Repos page')
 
 
+@wrol_mode_check
 async def delete(*paths: Union[str, pathlib.Path], force: bool = False, post_processing: bool = True):
     """
     Delete a file or directory in the media directory.

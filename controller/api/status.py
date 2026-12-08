@@ -86,8 +86,8 @@ async def get_all_stats(request: Request):
     # Add system info to response
     response = {**cached, **await get_system_info()}
     # Live, not cached: a drive spins up in about 10 seconds, about one status cycle, so the cached state could miss
-    # "waking" entirely.  Cheap: it reads /proc/diskstats, and asks the drive only when that is due.
-    response["media_drive_stats"] = await asyncio.to_thread(media_drive_sleep.poll)
+    # "waking" entirely.  `peek` only reads /proc/diskstats; it never waits on the drive.
+    response["media_drive_stats"] = await asyncio.to_thread(media_drive_sleep.peek)
     return JSONResponse(content=response)
 
 

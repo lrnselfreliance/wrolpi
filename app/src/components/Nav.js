@@ -1,6 +1,6 @@
 import React from "react";
 import {Link, NavLink, useLocation} from "react-router";
-import {IconMenu2, IconPlugOff, IconTemperature, IconTemperaturePlus} from "@tabler/icons-react";
+import {IconMenu2, IconPlugOff, IconTemperature, IconTemperaturePlus, IconZzz} from "@tabler/icons-react";
 import {Icon, IconButton, Menu, Tooltip} from "./ui";
 import {Media, SettingsContext, StatusContext} from "../contexts/contexts";
 import {DarkModeToggle, HotspotStatusIcon, useLocalStorage} from "./Common";
@@ -8,6 +8,7 @@ import {ShareButton} from "./Share";
 import {
     useCPUTemperature,
     useDriveHealth,
+    useMediaDriveSleep,
     useDriveTemperature,
     useIOStats,
     useLoad,
@@ -401,6 +402,21 @@ export function NavBar() {
         driveHealthIcon = <Tooltip label={message}>{link}</Tooltip>;
     }
 
+    // The media drive is asleep, or spinning up.  Not a warning: it is why WROLPi may take a few seconds to
+    // answer, so it is shown whenever it is so.
+    const {device: sleepingDrive, state: mediaDriveState} = useMediaDriveSleep();
+    let mediaDriveSleepIcon;
+    if (mediaDriveState === 'asleep' || mediaDriveState === 'waking') {
+        const waking = mediaDriveState === 'waking';
+        const message = waking
+            ? `Waking the media drive (${sleepingDrive})…  This takes about 10 seconds.`
+            : `The media drive (${sleepingDrive}) is asleep.  It takes about 10 seconds to wake when it is next read.`;
+        const icon = <Icon data-testid='mediaDriveSleepIcon' component={IconZzz} size='large'
+                           className={waking ? 'wrolpi-pulse' : undefined}
+                           label={waking ? 'Media drive waking' : 'Media drive asleep'}/>;
+        mediaDriveSleepIcon = <Tooltip label={message}><span>{icon}</span></Tooltip>;
+    }
+
     // Power issues, this is always displayed if detected.
     const {underVoltage, overCurrent} = usePowerStats();
     let powerIcon;
@@ -494,6 +510,7 @@ export function NavBar() {
         <NavIconWrapper>{processingIcon}</NavIconWrapper>
         <NavIconWrapper>{upgradeIcon}</NavIconWrapper>
         <NavIconWrapper>{driveHealthIcon}</NavIconWrapper>
+        <NavIconWrapper>{mediaDriveSleepIcon}</NavIconWrapper>
         <NavIconWrapper>{torrentsIcon}</NavIconWrapper>
         <NavIconWrapper>{powerIcon}</NavIconWrapper>
         <NavIconWrapper>{warningIcon}</NavIconWrapper>

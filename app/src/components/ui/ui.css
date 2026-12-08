@@ -26,6 +26,23 @@
     }
 }
 
+/* Something is under way that takes a few seconds (a drive waking). */
+.wrolpi-pulse {
+    animation: wrolpi-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes wrolpi-pulse {
+    50% {
+        opacity: 0.35;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .wrolpi-pulse {
+        animation: none;
+    }
+}
+
 .wrolpi-icon-stack {
     position: relative;
     display: inline-flex;

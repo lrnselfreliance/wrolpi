@@ -1,9 +1,9 @@
 import fs from 'fs';
 import path from 'path';
 import React from 'react';
-import {render, screen} from '@testing-library/react';
+import {act, render, screen} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import {MantineProvider} from '@mantine/core';
+import {MantineProvider, TextInput, Textarea} from '@mantine/core';
 import {IconMoodSmile} from '@tabler/icons-react';
 import {ThemeContext} from '../../contexts/contexts';
 import {cssVariablesResolver, mantineTheme, paletteColorNames} from '../../themes/mantine';
@@ -1585,6 +1585,81 @@ describe('Confirm', () => {
         renderUI(<Confirm open destructive confirmLabel='Wipe' title='Wipe history?'/>);
 
         expect(screen.getByRole('button', {name: 'Wipe'})).toHaveClass('wrolpi-button-danger');
+    });
+});
+
+describe('modal initial focus', () => {
+    /*
+     * Mantine's focus trap focuses the first tabbable element when a modal opens -- the
+     * header's close button -- and it does so after React's `autoFocus`, so a dialog with a
+     * single name to type (New Folder, Rename, ...) made the user click the field first.
+     */
+    /*
+     * Waits out the trap's `setTimeout` before returning: asserting earlier passes on whatever
+     * React's `autoFocus` did, before the trap had its chance to move focus away.
+     */
+    const renderModal = async (body) => {
+        renderUI(
+            <Modal open onClose={jest.fn()} title='Dialog'>
+                <Modal.Content>{body}</Modal.Content>
+                <Modal.Actions><Button>Save</Button></Modal.Actions>
+            </Modal>
+        );
+        await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+    };
+
+    it('focuses the only field to type in', async () => {
+        await renderModal(<TextInput aria-label='Name'/>);
+
+        expect(screen.getByLabelText('Name')).toHaveFocus();
+    });
+
+    it('focuses the only field to type in when a checkbox sits beside it', async () => {
+        await renderModal(<>
+            <TextInput aria-label='Name'/>
+            <Checkbox label='Overwrite'/>
+        </>);
+
+        expect(screen.getByLabelText('Name')).toHaveFocus();
+    });
+
+    it('honours autoFocus when there is more than one field', async () => {
+        await renderModal(<>
+            <TextInput aria-label='First'/>
+            <Textarea aria-label='Second' autoFocus/>
+        </>);
+
+        expect(screen.getByLabelText('Second')).toHaveFocus();
+    });
+
+    it('lets a call site\'s data-autofocus win over the only field', async () => {
+        await renderModal(<>
+            <TextInput aria-label='Name'/>
+            <button data-autofocus>Chosen</button>
+        </>);
+
+        expect(screen.getByRole('button', {name: 'Chosen'})).toHaveFocus();
+    });
+
+    it('focuses no field when two could be meant', async () => {
+        await renderModal(<>
+            <TextInput aria-label='First'/>
+            <TextInput aria-label='Second'/>
+        </>);
+
+        // Mantine's default: the first tabbable element, the close button.
+        expect(document.activeElement?.tagName).toBe('BUTTON');
+        expect(screen.getByLabelText('First')).not.toHaveFocus();
+        expect(screen.getByLabelText('Second')).not.toHaveFocus();
+    });
+
+    it('skips a disabled field when counting', async () => {
+        await renderModal(<>
+            <TextInput aria-label='Locked' disabled/>
+            <TextInput aria-label='Name'/>
+        </>);
+
+        expect(screen.getByLabelText('Name')).toHaveFocus();
     });
 });
 

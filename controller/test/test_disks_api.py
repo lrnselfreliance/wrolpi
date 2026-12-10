@@ -603,11 +603,24 @@ class TestSmartEndpoints:
             assert response.json()["available"] is False
 
     def test_list_smart_returns_drives(self, test_client):
-        mock_drives = [{"device": "sda", "assessment": "PASS"}]
+        mock_drives = [{"device": "sda", "assessment": "PASS", "asleep": False}]
         with mock.patch("controller.api.disks.is_smart_available", return_value=True), \
-                mock.patch("controller.api.disks.get_all_smart_status", return_value=mock_drives):
+                mock.patch("controller.api.disks.build_smart_stats", return_value={"drives": mock_drives}):
             response = test_client.get("/api/disks/smart")
             assert response.status_code == 200
             body = response.json()
             assert body["available"] is True
             assert len(body["drives"]) == 1
+            assert body["drives"][0]["asleep"] is False
+
+
+def test_list_smart_never_wakes_a_sleeping_drive(test_client):
+    """Opening the Controller page must not spin up a sleeping drive: a drive in standby is not read."""
+    with mock.patch("controller.api.disks.is_smart_available", return_value=True), \
+            mock.patch("controller.lib.smart.is_smart_available", return_value=True), \
+            mock.patch("controller.lib.smart._scan_devices", return_value=[("/dev/sdb", "sat")]), \
+            mock.patch("controller.lib.smart._drive_is_asleep", return_value=True), \
+            mock.patch("controller.lib.smart.Device") as device:
+        body = test_client.get("/api/disks/smart").json()
+    device.assert_not_called()
+    assert [(d["device"], d["asleep"]) for d in body["drives"]] == [("sdb", True)]

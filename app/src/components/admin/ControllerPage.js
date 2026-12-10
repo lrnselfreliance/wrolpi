@@ -1,5 +1,5 @@
 import React from 'react';
-import {IconInfoCircle, IconPlayerEject} from '@tabler/icons-react';
+import {IconInfoCircle, IconPlayerEject, IconZzz} from '@tabler/icons-react';
 import {
     Button,
     Checkbox,
@@ -1160,6 +1160,7 @@ function DiskSection() {
                             <Table.HeaderCell>Device</Table.HeaderCell>
                             <Table.HeaderCell>Health</Table.HeaderCell>
                             <Table.HeaderCell>Temperature</Table.HeaderCell>
+                            <Table.HeaderCell>Power</Table.HeaderCell>
                             <Table.HeaderCell>Actions</Table.HeaderCell>
                         </Table.Row>
                     </Table.Header>
@@ -1178,6 +1179,15 @@ function DiskSection() {
                                     {drive.temperature !== null && drive.temperature !== undefined
                                         ? `${drive.temperature}°C`
                                         : '-'}
+                                </Table.Cell>
+                                <Table.Cell>
+                                    {/* An asleep drive is not read (that would wake it); its other values are its
+                                        last reading. */}
+                                    {drive.asleep
+                                        ? <span title='Spun down; the values shown are its last reading'>
+                                            <Icon component={IconZzz} label='Asleep'/> Asleep
+                                        </span>
+                                        : drive.asleep === false ? 'Awake' : '-'}
                                 </Table.Cell>
                                 <Table.Cell>
                                     <Button

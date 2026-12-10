@@ -66,6 +66,22 @@ class TestCollectAllStatus:
         assert any(status[k] is not None for k in other_keys)
 
 
+    @pytest.mark.asyncio
+    async def test_media_drive_stats(self):
+        """Whether the media drive is asleep lands in the payload; a failure leaves it unknown."""
+        from controller.lib.status_worker import collect_all_status
+
+        asleep = {"device": "sdb", "state": "asleep"}
+        with mock.patch("controller.lib.status_worker.media_drive_sleep.poll", return_value=asleep):
+            status = await collect_all_status()
+        assert status["media_drive_stats"] == asleep
+
+        with mock.patch("controller.lib.status_worker.media_drive_sleep.poll", side_effect=Exception("error")):
+            status = await collect_all_status()
+        assert status["media_drive_stats"] is None
+        assert status["cpu_stats"] is not None
+
+
 class TestRefreshSmartStats:
     """SMART must be collected on a slow cadence, not every status cycle."""
 

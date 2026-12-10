@@ -9,12 +9,15 @@ This endpoint provides system-level stats. App-level status (flags, downloads,
 wrol_mode) remain in the main WROLPi API at /api/status.
 """
 
+import asyncio
+
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from controller.lib.admin import get_bluetooth_status, get_desktop_status, get_hotspot_ssid, get_hotspot_status, \
     get_throttle_status, get_vnc_status, BluetoothStatus, HotspotStatus
 from controller.lib.config import is_docker_mode, is_rpi, is_rpi4, is_rpi5
+from controller.lib.drive_sleep import media_drive_sleep
 from controller.lib.status import (
     get_cpu_status,
     get_load_status,
@@ -82,6 +85,9 @@ async def get_all_stats(request: Request):
 
     # Add system info to response
     response = {**cached, **await get_system_info()}
+    # Live, not cached: a drive spins up in about 10 seconds, about one status cycle, so the cached state could miss
+    # "waking" entirely.  `peek` only reads /proc/diskstats; it never waits on the drive.
+    response["media_drive_stats"] = await asyncio.to_thread(media_drive_sleep.peek)
     return JSONResponse(content=response)
 
 

@@ -350,6 +350,19 @@ if command -v qbittorrent-nox &>/dev/null; then
   fi
 fi
 
+# Install hd-idle (spins down idle hard drives; repair.sh configures it) if not already installed.
+if [ ! -x /usr/sbin/hd-idle ]; then
+  echo "Installing hd-idle..."
+  # Optional: offline, drives keep spinning until a later, online upgrade installs it.
+  if apt-get update; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y \
+      -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold hd-idle || \
+      echo "Installing hd-idle failed, continuing..."
+  else
+    echo "Could not refresh apt (offline?); not installing hd-idle, continuing..."
+  fi
+fi
+
 # Install Mesa's EGL and GL drivers if missing (the map tile service draws with them).
 if ! ldconfig -p | grep -q 'libEGL.so.1 ' || ! ldconfig -p | grep -q libEGL_mesa \
     || ! ldconfig -p | grep -q 'libGLESv2.so.2 '; then

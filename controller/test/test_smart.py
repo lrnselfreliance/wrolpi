@@ -8,7 +8,6 @@ import pytest
 
 from controller.lib.smart import (
     is_smart_available,
-    get_all_smart_status,
     build_smart_stats,
     _get_device_smart,
     _get_temperature,
@@ -70,91 +69,6 @@ class TestIsSmartAvailable:
         with mock.patch("controller.lib.smart.is_docker_mode", return_value=False):
             with mock.patch("controller.lib.smart.SMART_AVAILABLE", True):
                 assert is_smart_available() is True
-
-
-class TestGetAllSmartStatus:
-    """Tests for get_all_smart_status function."""
-
-    def test_returns_empty_when_not_available(self):
-        """Should return empty list when SMART not available."""
-        with mock.patch("controller.lib.smart.is_smart_available", return_value=False):
-            result = get_all_smart_status()
-            assert result == []
-
-    def test_returns_device_list(self):
-        """Should return list of device statuses."""
-        mock_device = mock.Mock()
-        mock_device.name = "sda"
-        mock_device.model = "Samsung SSD"
-        mock_device.serial = "S1234"
-        mock_device.capacity = "500 GB"
-        mock_device.assessment = "PASS"
-        mock_device.smart_enabled = True
-        mock_device.attributes = []
-
-        mock_device_list = mock.Mock()
-        mock_device_list.devices = [mock_device]
-
-        with mock.patch("controller.lib.smart.is_smart_available", return_value=True), \
-                mock.patch("controller.lib.smart.DeviceList", return_value=mock_device_list), \
-                mock.patch("controller.lib.smart._scan_devices", return_value=[]):
-            result = get_all_smart_status()
-            assert len(result) == 1
-            assert result[0]["device"] == "sda"
-            assert result[0]["model"] == "Samsung SSD"
-
-    def test_supplements_with_scsi_health_for_bridge_drive(self):
-        """A scan-visible drive that pySMART/DeviceList cannot read (USB
-        enclosure) is added via the coarse SCSI health fallback."""
-        ata = mock.Mock()
-        ata.name = "sdc"
-        ata.model = "WDC"
-        ata.serial = "S2"
-        ata.capacity = "14.0 TB"
-        ata.assessment = "PASS"
-        ata.smart_enabled = True
-        ata.attributes = []
-
-        device_list = mock.Mock()
-        device_list.devices = [ata]
-        limited = {"device": "sda", "path": "/dev/sda", "health": "PASS",
-                   "smart_limited": True}
-
-        with mock.patch("controller.lib.smart.is_smart_available", return_value=True), \
-                mock.patch("controller.lib.smart.DeviceList", return_value=device_list), \
-                mock.patch("controller.lib.smart._scan_devices",
-                           return_value=[("/dev/sdc", "sat"), ("/dev/sda", "sat")]), \
-                mock.patch("controller.lib.smart._limited_device_smart",
-                           return_value=limited) as limited_fn:
-            result = get_all_smart_status()
-
-        # sdc came from DeviceList (covered); only sda hits the fallback.
-        limited_fn.assert_called_once_with("/dev/sda")
-        devices = {d["device"] for d in result}
-        assert devices == {"sdc", "sda"}
-
-    def test_supplement_failure_preserves_pysmart_results(self):
-        """An error in the SCSI supplement must not discard the drives already
-        collected from pySMART."""
-        ata = mock.Mock()
-        ata.name = "sdb"
-        ata.model = "Seagate"
-        ata.serial = "S1"
-        ata.capacity = "8.0 TB"
-        ata.assessment = "PASS"
-        ata.smart_enabled = True
-        ata.attributes = []
-
-        device_list = mock.Mock()
-        device_list.devices = [ata]
-
-        with mock.patch("controller.lib.smart.is_smart_available", return_value=True), \
-                mock.patch("controller.lib.smart.DeviceList", return_value=device_list), \
-                mock.patch("controller.lib.smart._scan_devices",
-                           side_effect=RuntimeError("scan blew up")):
-            result = get_all_smart_status()
-
-        assert [d["device"] for d in result] == ["sdb"]
 
 
 class TestGetDeviceSmart:
@@ -423,6 +337,7 @@ class TestBuildSmartStats:
         assert len(stats["drives"]) == 1
         assert stats["drives"][0]["device"] == "sda"
         assert stats["drives"][0]["temperature"] == 52
+        assert stats["drives"][0]["asleep"] is False
 
     def test_sleeping_drive_is_not_read_and_reuses_previous(self):
         """A standby drive must NOT be read (would wake it); reuse old data."""
@@ -439,10 +354,10 @@ class TestBuildSmartStats:
             stats = build_smart_stats(previous=previous)
 
         Dev.assert_not_called()
-        assert stats["drives"] == [{"device": "sda", "path": "/dev/sda", "temperature": 49}]
+        assert stats["drives"] == [{"device": "sda", "path": "/dev/sda", "temperature": 49, "asleep": True}]
 
-    def test_sleeping_drive_without_previous_is_skipped(self):
-        """Standby drive with no prior reading is simply omitted (not hot)."""
+    def test_sleeping_drive_without_previous_is_listed_by_name(self):
+        """A standby drive never read is listed, asleep, with nothing else known (reading it would wake it)."""
         with mock.patch("controller.lib.smart.is_smart_available", return_value=True), \
                 mock.patch("controller.lib.smart._scan_devices",
                            return_value=[("/dev/sda", "sat")]), \
@@ -451,7 +366,45 @@ class TestBuildSmartStats:
             stats = build_smart_stats(previous=None)
 
         Dev.assert_not_called()
+        [drive] = stats["drives"]
+        assert drive["device"] == "sda" and drive["path"] == "/dev/sda" and drive["asleep"] is True
+        assert drive["health"] is None and drive["temperature"] is None
+
+    def test_drive_pysmart_cannot_read_gets_scsi_health(self):
+        """A USB enclosure without ATA pass-through gets the coarse SCSI health; one that pySMART reads is read."""
+        ata = mock.Mock()
+        ata.name = "sdc"
+        ata.model = "WDC"
+        ata.serial = "S2"
+        ata.capacity = "14.0 TB"
+        ata.assessment = "PASS"
+        ata.smart_enabled = True
+        ata.smart_capable = True
+        ata.attributes = []
+        bridge = mock.Mock(smart_capable=False)
+        limited = {"device": "sda", "path": "/dev/sda", "health": "PASS", "smart_limited": True}
+
+        with mock.patch("controller.lib.smart.is_smart_available", return_value=True), \
+                mock.patch("controller.lib.smart._scan_devices",
+                           return_value=[("/dev/sdc", "sat"), ("/dev/sda", "scsi"), ("/dev/sdd", "scsi")]), \
+                mock.patch("controller.lib.smart._drive_is_asleep", return_value=False), \
+                mock.patch("controller.lib.smart.Device",
+                           side_effect=[ata, bridge, RuntimeError("unreadable")]), \
+                mock.patch("controller.lib.smart._limited_device_smart",
+                           side_effect=[limited, None]) as limited_fn:
+            stats = build_smart_stats()
+
+        assert [c.args for c in limited_fn.call_args_list] == [("/dev/sda",), ("/dev/sdd",)]
+        # sdd: no SCSI health either, so not listed.
+        assert [(d["device"], d["asleep"]) for d in stats["drives"]] == [("sdc", False), ("sda", False)]
+        assert stats["drives"][1]["smart_limited"] is True
+
+    def test_scan_failure_keeps_the_thresholds(self):
+        with mock.patch("controller.lib.smart.is_smart_available", return_value=True), \
+                mock.patch("controller.lib.smart._scan_devices", side_effect=RuntimeError("scan blew up")):
+            stats = build_smart_stats()
         assert stats["drives"] == []
+        assert stats["high_temperature"] == HDD_HIGH_TEMPERATURE
 
 
 class TestReadScsiLimited:

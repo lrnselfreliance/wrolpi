@@ -8,7 +8,7 @@ from typing import Optional
 
 # Import pySMART only if available
 try:
-    from pySMART import DeviceList, Device
+    from pySMART import Device
 
     SMART_AVAILABLE = True
 except ImportError:
@@ -32,43 +32,6 @@ def is_smart_available() -> bool:
     if is_docker_mode():
         return False
     return SMART_AVAILABLE
-
-
-def get_all_smart_status() -> list[dict]:
-    """
-    Get SMART status for all drives.
-
-    Returns:
-        list of SMART status dicts
-    """
-    if not is_smart_available():
-        return []
-
-    try:
-        results = []
-        covered = set()
-        for device in DeviceList().devices:
-            results.append(_get_device_smart(device))
-            covered.add(f"/dev/{device.name}")
-    except Exception:
-        return []
-
-    # Drives behind USB enclosures that reject ATA pass-through (e.g. Seagate
-    # Expansion, WD easystore) are invisible to pySMART/DeviceList.  smartctl
-    # --scan still lists them; add a coarse SCSI health entry so the drive is
-    # at least represented instead of silently unmonitored.  Isolated from the
-    # pySMART read above: a failure here must not discard those results.
-    try:
-        for path, _interface in _scan_devices():
-            if path in covered:
-                continue
-            limited = _limited_device_smart(path)
-            if limited is not None:
-                results.append(limited)
-    except Exception:
-        pass
-
-    return results
 
 
 def _get_device_smart(device) -> dict:
@@ -330,12 +293,46 @@ def _drive_is_asleep(path: str) -> bool:
     return "STANDBY" in output or "SLEEP" in output
 
 
+def _read_drive(path: str, interface: Optional[str]) -> Optional[dict]:
+    """Read an awake drive's SMART data.  A drive pySMART cannot read (a USB
+    enclosure without ATA pass-through, e.g. Seagate Expansion, WD easystore)
+    gets the coarse SCSI health instead, or None if even that is unavailable."""
+    try:
+        device = Device(path, interface=interface)
+    except Exception:
+        return _limited_device_smart(path)
+    if not getattr(device, "smart_capable", True):
+        return _limited_device_smart(path)
+    return _get_device_smart(device)
+
+
+def _asleep_drive(path: str) -> dict:
+    """A sleeping drive never read since the Controller started: only its name
+    is known (reading it would wake it)."""
+    return {
+        "device": path.rsplit("/", 1)[-1],
+        "path": path,
+        "model": None,
+        "serial": None,
+        "capacity": None,
+        "assessment": None,
+        "health": None,
+        "temperature": None,
+        "power_on_hours": None,
+        "reallocated_sectors": None,
+        "pending_sectors": None,
+        "offline_uncorrectable": None,
+        "smart_enabled": None,
+    }
+
+
 def build_smart_stats(previous: Optional[dict] = None) -> dict:
     """Collect SMART status for the navbar/Disk Management warning.
 
     Reading SMART wakes a sleeping drive, so any drive in standby is NOT
     read: instead we reuse its last-known data from ``previous`` (matched by
-    path).  A spun-down drive is not hot, so this is safe.  The warning
+    path), or list it with nothing but its name.  A spun-down drive is not
+    hot, so this is safe.  Every drive says whether it is ``asleep``.  The warning
     thresholds travel in the payload alongside the per-drive list so the
     frontend does not hardcode them.
 
@@ -361,14 +358,11 @@ def build_smart_stats(previous: Optional[dict] = None) -> dict:
             if _drive_is_asleep(path):
                 # Don't wake it; reuse the last reading if we have one.
                 prior = previous_by_path.get(path)
-                if prior is not None:
-                    stats["drives"].append(prior)
+                stats["drives"].append({**(prior or _asleep_drive(path)), "asleep": True})
                 continue
-            try:
-                device = Device(path, interface=interface)
-            except Exception:
-                continue
-            stats["drives"].append(_get_device_smart(device))
+            drive = _read_drive(path, interface)
+            if drive is not None:
+                stats["drives"].append({**drive, "asleep": False})
     except Exception:
         # Never let a status-collection failure blank the whole payload.
         pass

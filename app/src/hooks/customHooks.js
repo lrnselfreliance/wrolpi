@@ -1428,40 +1428,25 @@ export const useStatus = () => {
     // `status` is {} until the first poll lands, and a consumer cannot tell that from a server
     // that reported nothing.  `loaded` is true once a poll returned a real status; the API being
     // down does not count.
-    const [status, setStatus] = useState({});
+    //
+    // The API's status and the Controller's stats are fetched, and kept, separately: an API request
+    // that waits on the media drive (asleep, spinning up) must not hold back the Controller's stats,
+    // which are what say the drive is asleep.  Controller stats override app status for system info.
+    const [appStatus, setAppStatus] = useState({});
+    const [controllerStats, setControllerStats] = useState({});
     const [loaded, setLoaded] = useState(false);
 
-    const fetchStatus = async () => {
+    const fetchAppStatus = async () => {
         try {
-            // Fetch from both endpoints in parallel
-            const [appStatus, controllerStats] = await Promise.all([
-                getStatus().then(result => {
-                    window.apiDown = false;
-                    return result;
-                }).catch(e => {
-                    if (e instanceof ApiDownError) {
-                        window.apiDown = true;
-                        return {};
-                    }
-                    throw e;
-                }),
-                getControllerStats().catch(e => {
-                    // Controller may be down, continue with app status only
-                    console.debug('Controller stats unavailable:', e.message);
-                    return {};
-                }),
-            ]);
-
-            // Merge both responses - controller stats override app status for system info
-            setStatus({...appStatus, ...controllerStats});
-            if (!window.apiDown) {
-                setLoaded(true);
-            }
+            const result = await getStatus();
+            window.apiDown = false;
+            setAppStatus(result);
+            setLoaded(true);
         } catch (e) {
             if (e instanceof ApiDownError) {
                 // API is down, do not log this error.
                 window.apiDown = true;
-                setStatus({});
+                setAppStatus({});
                 return;
             }
             // Ignore SyntaxError because they happen when the API is down.
@@ -1471,18 +1456,36 @@ export const useStatus = () => {
         }
     }
 
+    const fetchControllerStats = async () => {
+        try {
+            setControllerStats(await getControllerStats());
+        } catch (e) {
+            // Controller may be down, continue with app status only
+            console.debug('Controller stats unavailable:', e.message);
+            setControllerStats({});
+        }
+    }
+
+    const fetchStatus = async () => {
+        await Promise.all([fetchAppStatus(), fetchControllerStats()]);
+    }
+
     useEffect(() => {
         // Used to tell other hooks to stop fetching intervals.
         window.apiDown = false;
     }, []);
 
-    return {status, loaded, fetchStatus}
+    const status = React.useMemo(() => ({...appStatus, ...controllerStats}), [appStatus, controllerStats]);
+
+    return {status, loaded, fetchStatus, fetchAppStatus, fetchControllerStats}
 }
 
 export const useStatusInterval = () => {
-    const {status, loaded, fetchStatus} = useStatus();
+    const {status, loaded, fetchStatus, fetchAppStatus, fetchControllerStats} = useStatus();
 
-    useRecurringTimeout(fetchStatus, 1000 * 3);
+    // Each on its own timer: one waiting does not delay the other.
+    useRecurringTimeout(fetchAppStatus, 1000 * 3);
+    useRecurringTimeout(fetchControllerStats, 1000 * 3);
 
     return {status, loaded, fetchStatus};
 }
@@ -1550,6 +1553,15 @@ export const useDriveHealth = () => {
         failingDevices, failing: failingDevices.length > 0,
         warningDevices, warning: warningDevices.length > 0,
     };
+}
+
+// Whether the media drive is asleep or spinning up, so the navbar can explain a slow response: an asleep
+// hard drive answers nothing for about 10 seconds.  From the Controller, which does not wait on the drive.
+// `state` is 'active', 'asleep', 'waking', or null (unknown, not a hard drive, Docker).
+export const useMediaDriveSleep = () => {
+    const {status} = React.useContext(StatusContext);
+    const stats = status?.media_drive_stats;
+    return {device: stats?.device || null, state: stats?.state || null};
 }
 
 export const useLoad = () => {

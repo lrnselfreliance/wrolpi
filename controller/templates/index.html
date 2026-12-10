@@ -2073,12 +2073,15 @@
                 const assessmentText = (drive.health || drive.assessment || 'Unknown')
                     + (drive.smart_limited ? ' (limited)' : '');
                 const tempText = drive.temperature !== null ? `${drive.temperature}°C` : '--';
+                // An asleep drive is not read (that would wake it); its other values are its last reading.
+                const powerText = drive.asleep ? 'Asleep' : (drive.asleep === false ? 'Awake' : '--');
 
                 html += `
                     <div class="health-card">
                         <h4>${drive.device}</h4>
                         <p class="assessment ${assessmentClass}">${assessmentText}</p>
                         <p class="temp">${tempText}</p>
+                        <p class="power" title="${drive.asleep ? 'Spun down; the values shown are its last reading' : ''}">${powerText}</p>
                         <button class="btn btn-sm btn-secondary" onclick="showSmartDetails('${drive.device}')">Details</button>
                     </div>
                 `;

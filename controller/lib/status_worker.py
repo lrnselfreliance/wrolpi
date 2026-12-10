@@ -13,6 +13,7 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
+from controller.lib.drive_sleep import media_drive_sleep
 from controller.lib.smart import build_smart_stats
 from controller.lib.status import (
     get_cpu_status,
@@ -48,7 +49,7 @@ async def collect_all_status(smart_stats: Optional[dict] = None) -> CachedStatus
     """
     # Run all status collections concurrently using asyncio.to_thread
     # since the status functions are synchronous (use psutil)
-    cpu, memory, load, drives, network, power, iostat, processes, disk_bandwidth, uptime = await asyncio.gather(
+    results = await asyncio.gather(
         asyncio.to_thread(get_cpu_status),
         asyncio.to_thread(get_memory_status),
         asyncio.to_thread(get_load_status),
@@ -59,8 +60,11 @@ async def collect_all_status(smart_stats: Optional[dict] = None) -> CachedStatus
         asyncio.to_thread(get_processes_status),
         asyncio.to_thread(get_disk_bandwidth_status),
         asyncio.to_thread(get_uptime_status),
+        # Whether the media drive is asleep (an asleep drive takes seconds to answer the API).
+        asyncio.to_thread(media_drive_sleep.poll),
         return_exceptions=True,
     )
+    cpu, memory, load, drives, network, power, iostat, processes, disk_bandwidth, uptime, media_drive = results
 
     # Handle individual failures gracefully - return None for failed stats
     status = {
@@ -75,6 +79,7 @@ async def collect_all_status(smart_stats: Optional[dict] = None) -> CachedStatus
         "disk_bandwidth_stats": disk_bandwidth if not isinstance(disk_bandwidth, Exception) else {},
         "uptime_stats": uptime if not isinstance(uptime, Exception) else None,
         "smart_stats": smart_stats,
+        "media_drive_stats": media_drive if not isinstance(media_drive, Exception) else None,
         "last_status": datetime.now().isoformat(),
     }
 

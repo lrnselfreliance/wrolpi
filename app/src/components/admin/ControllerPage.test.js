@@ -389,6 +389,35 @@ describe('DiskSection primary unmount', () => {
 });
 
 
+describe('SMART Health power', () => {
+    const controllerApi = require('../../api/controller');
+
+    beforeEach(() => {
+        require('../../hooks/customHooks').useHotspot.mockReturnValue({on: false, setHotspot: jest.fn()});
+        controllerApi.getSmartStatus.mockResolvedValue({
+            available: true,
+            drives: [
+                {device: 'sda', health: 'PASS', temperature: null, asleep: true},
+                {device: 'sdb', health: 'PASS', temperature: 34, asleep: false},
+            ],
+        });
+    });
+
+    afterEach(() => {
+        controllerApi.getSmartStatus.mockResolvedValue({});
+    });
+
+    test('says which drives are asleep', async () => {
+        renderControllerPage();
+        const sda = (await screen.findByText('sda')).closest('tr');
+        expect(within(sda).getByText(/Asleep/)).toBeInTheDocument();
+        expect(within(sda).getByLabelText('Asleep')).toBeInTheDocument();
+        const sdb = screen.getByText('sdb').closest('tr');
+        expect(within(sdb).getByText('Awake')).toBeInTheDocument();
+    });
+});
+
+
 describe('groupServices', () => {
     const {groupServices} = require('./ControllerPage');
 

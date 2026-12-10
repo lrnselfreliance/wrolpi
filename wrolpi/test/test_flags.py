@@ -1,4 +1,7 @@
 import asyncio
+import os
+import shutil
+import sqlite3
 from pathlib import Path
 from unittest import mock
 
@@ -151,3 +154,78 @@ def test_destinations_have_mounted_storage_dotdot_escape(async_client, test_dire
     get_wrolpi_config().videos_destination = '../outside'
     with _patch_mounts({test_directory}, test_directory):
         assert flags._destinations_have_mounted_storage() is False
+
+
+@pytest.fixture
+def db_file(test_session) -> Path:
+    """The test database, with the `alembic_version` row `check_db_is_up` reads; the held connection is released
+    afterward."""
+    from wrolpi.db import get_db_file
+    db_file = get_db_file()
+    with sqlite3.connect(db_file) as conn:
+        conn.execute('CREATE TABLE IF NOT EXISTS alembic_version (version_num VARCHAR(32) NOT NULL)')
+        conn.execute("INSERT INTO alembic_version VALUES ('test')")
+    conn.close()
+    try:
+        yield db_file
+    finally:
+        flags._release_db()
+
+
+def _read_and_close(db_file: Path):
+    """What every NullPool session does: open, read, close."""
+    conn = sqlite3.connect(db_file)
+    conn.execute('SELECT version_num FROM alembic_version').fetchone()
+    conn.close()
+
+
+def test_check_db_is_up_keeps_wal_files(db_file):
+    """An idle WROLPi must not write to the media drive.  The last connection to close deletes `-wal` and `-shm`, the
+    next one to open creates them again, and each is a directory change ext4 writes to the drive; every few seconds
+    while idle, so the drive never spun down."""
+    wal, shm = Path(f'{db_file}-wal'), Path(f'{db_file}-shm')
+    flags.check_db_is_up()
+    for _ in range(3):
+        _read_and_close(db_file)
+        flags.check_db_is_up()
+        assert wal.is_file() and shm.is_file()
+    wal_inode, shm_inode = wal.stat().st_ino, shm.stat().st_ino
+    _read_and_close(db_file)
+    flags.check_db_is_up()
+    # The same files, not new ones.
+    assert (wal.stat().st_ino, shm.stat().st_ino) == (wal_inode, shm_inode)
+
+
+def test_held_connection_does_not_stop_checkpoints(db_file):
+    """The held connection is never in a transaction: a reader's snapshot would stop checkpoints, and the WAL would
+    grow without end."""
+    flags.check_db_is_up()
+    conn, _ = flags._db_anchor
+    assert not conn.in_transaction
+    with sqlite3.connect(db_file) as writer:
+        writer.execute("INSERT INTO alembic_version VALUES ('another')")
+    busy, _, _ = writer.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+    writer.close()
+    assert busy == 0
+    assert Path(f'{db_file}-wal').stat().st_size == 0
+
+
+def test_held_connection_is_released_when_the_db_is_down(db_file):
+    """A held file keeps the drive busy; let go of it whenever the database is not up."""
+    flags.check_db_is_up()
+    assert flags._db_anchor
+    with mock.patch('wrolpi.db.get_db_file', return_value=db_file.parent / 'missing.db'):
+        flags.check_db_is_up()
+    assert flags._db_anchor is None
+
+
+def test_held_connection_follows_a_replaced_db_file(db_file):
+    """A connection to a replaced database file would hold the old file open, and its WAL would not match the new
+    one."""
+    flags.check_db_is_up()
+    copy = db_file.with_name('copy.db')
+    shutil.copy(db_file, copy)
+    os.replace(copy, db_file)
+    flags.check_db_is_up()
+    _, inode = flags._db_anchor
+    assert inode == db_file.stat().st_ino

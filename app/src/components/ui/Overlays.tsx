@@ -127,6 +127,43 @@ function useModalStackPosition(opened: boolean): {isTop: boolean; zIndex: number
     };
 }
 
+/*
+ * Initial focus.
+ *
+ * Mantine's focus trap moves focus when a modal opens, in a `setTimeout` after mount, to the
+ * element marked `data-autofocus` -- or, with none, to the first tabbable element, which is
+ * the header's close button.  That runs after React's own `autoFocus`, so a field asking for
+ * focus lost it, and a dialog with one field to type in made the user click it first.
+ *
+ * So before the trap runs, the body picks the field and marks it:
+ *   - A field that already took focus through `autoFocus` keeps it.
+ *   - Otherwise, a body with exactly one field to type in focuses that field.
+ * A field the call site marked `data-autofocus` itself always wins.
+ */
+const TEXT_ENTRY_SELECTOR = [
+    'textarea',
+    'input:not([type])',
+    ...['text', 'search', 'email', 'number', 'password', 'tel', 'url'].map(type => `input[type="${type}"]`),
+].join(', ');
+
+const isTypeable = (element: Element): element is HTMLInputElement | HTMLTextAreaElement =>
+    element.matches(TEXT_ENTRY_SELECTOR)
+    && !(element as HTMLInputElement).disabled
+    && !(element as HTMLInputElement).readOnly;
+
+/** Exported for the tests. */
+export function markInitialFocus(body: HTMLElement | null) {
+    if (!body || body.querySelector('[data-autofocus]')) return;
+    const active = document.activeElement;
+    const target = active && body.contains(active) && isTypeable(active)
+        ? active
+        : (() => {
+            const fields = Array.from(body.querySelectorAll(TEXT_ENTRY_SELECTOR)).filter(isTypeable);
+            return fields.length === 1 ? fields[0] : null;
+        })();
+    target?.setAttribute('data-autofocus', '');
+}
+
 function ModalBase({
     open, opened, size, closeIcon, title, children,
     /*
@@ -179,7 +216,9 @@ function ModalBase({
         trapFocus={isTop && trapFocus}
         zIndex={zIndex ?? stackZIndex}
     >
-        {slots.body}
+        {/* `display: contents` so the wrapper leaves the body's layout alone; it exists only
+            for the ref, which runs in the commit that mounts the body -- before the trap. */}
+        <div style={{display: 'contents'}} ref={markInitialFocus}>{slots.body}</div>
         {slots.actions.length > 0 && <div className='wrolpi-modal-actions'>{slots.actions}</div>}
     </MModal>
 }

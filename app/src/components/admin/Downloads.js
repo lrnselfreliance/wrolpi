@@ -558,8 +558,8 @@ function OnceDownloadRow({download, fetchDownloads, isSelected, onSelect}) {
                 onChange={() => onSelect(id)}
             />
         </Table.Cell>
-        <Table.Cell className='column-ellipsis'>
-            {link(url)}
+        <Table.Cell className='column-ellipsis' title={download.torrent_name ? url : undefined}>
+            {link(download.torrent_name || url)}
         </Table.Cell>
         <Table.Cell>
             {completedAtCell}

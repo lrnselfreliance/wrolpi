@@ -54,6 +54,26 @@ describe('OnceDownloadsTable', () => {
         expect(checkboxes).toHaveLength(4);
     });
 
+    it('names a torrent rather than showing its magnet link', () => {
+        const magnet = 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567';
+        renderWithProviders(
+            <OnceDownloadsTable
+                downloads={[
+                    {id: 4, url: magnet, downloader: 'torrent', status: 'complete', location: '/admin/torrents',
+                        torrent_name: 'ubuntu.iso'},
+                    {id: 5, url: `${magnet}8`, downloader: 'torrent', status: 'complete', location: '/admin/torrents',
+                        torrent_name: null},
+                ]}
+                fetchDownloads={mockFetchDownloads}
+            />
+        );
+
+        expect(screen.getByRole('link', {name: 'ubuntu.iso'})).toHaveAttribute('href', '/admin/torrents');
+        expect(screen.queryByText(magnet)).not.toBeInTheDocument();
+        // Its metadata has not arrived: the magnet link is all there is.
+        expect(screen.getByText(`${magnet}8`)).toBeInTheDocument();
+    });
+
     it('renders empty state when no downloads', () => {
         renderWithProviders(
             <OnceDownloadsTable downloads={[]} fetchDownloads={mockFetchDownloads}/>

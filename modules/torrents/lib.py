@@ -32,6 +32,7 @@ from wrolpi.common import MultiFileConfig, get_media_directory, logger, wrol_mod
     get_relative_to_media_directory, get_wrolpi_config
 from wrolpi.errors import ValidationError
 from wrolpi.events import Events
+from wrolpi.files.lib import get_file_location_href
 from wrolpi.vars import DOCKERIZED, PYTEST
 from modules.torrents.qbittorrent import QBittorrent, QBittorrentError, QBittorrentUnavailable
 
@@ -536,6 +537,26 @@ def format_eta(seconds: int) -> Optional[str]:
     return f'{hours}:{minutes:02}:{seconds:02}' if hours else f'{minutes}:{seconds:02}'
 
 
+TORRENTS_LOCATION = '/admin/torrents'
+
+
+def torrent_files_location(torrent: dict) -> Optional[str]:
+    """Where a finished torrent's files are shown: its folder, or its file (as the File downloader links to a file);
+    None if they are outside the media directory, or missing (a later pass links them once they are there)."""
+    if not (content_path := torrent.get('content_path') or torrent.get('save_path')):
+        return None
+    content_path = pathlib.Path(content_path)
+    try:
+        relative = content_path.relative_to(get_media_directory())
+    except ValueError:
+        return None
+    if content_path.is_file():
+        return get_file_location_href(content_path)
+    if content_path.is_dir():
+        return f'/files?{urllib.parse.urlencode(dict(folders=str(relative)))}'
+    return None
+
+
 def sync_download_rows(torrents: dict):
     """Show each torrent's progress on its Download (the Downloads page), which finished when it was added: no
     download worker waits days for a torrent.  It is shown as completed once the torrent is.
@@ -545,11 +566,15 @@ def sync_download_rows(torrents: dict):
     from wrolpi.downloader import Download, set_download_progress, clear_download_progress, count_download_changes
     from wrolpi.dates import now
     with get_db_session() as session:
-        downloads = [(d.id, (d.info_json or {}).get('torrent_hash'), d.last_successful_download)
+        downloads = [(d.id, d.info_json or {}, d.last_successful_download, d.location)
                      for d in session.query(Download).filter(Download.downloader == TORRENT_DOWNLOADER)]
-    completed, downloading = [], []
-    for download_id, torrent_hash, last_successful_download in downloads:
+    completed, downloading, renamed, relinked = [], [], {}, {}
+    for download_id, info_json, last_successful_download, location in downloads:
+        torrent_hash = info_json.get('torrent_hash')
         torrent = torrents.get(torrent_hash)
+        # A magnet link's torrent is named by its hash (or its `dn`) until the metadata arrives.
+        if torrent and torrent.get('name') and torrent['name'] not in (torrent_hash, info_json.get('name')):
+            renamed[download_id] = {**info_json, 'name': torrent['name']}
         if not torrent:
             clear_download_progress(download_id)
         elif torrent.get('progress', 0) < 1:
@@ -562,13 +587,25 @@ def sync_download_rows(torrents: dict):
             ))
             if last_successful_download is not None:
                 downloading.append(download_id)
+            if location != TORRENTS_LOCATION:
+                relinked[download_id] = TORRENTS_LOCATION
         else:
             clear_download_progress(download_id)
             if last_successful_download is None:
                 completed.append(download_id)
-    if not completed and not downloading:
+            # Only while it still links to the Torrents page, so the files are not looked at every pass.
+            if location in (None, TORRENTS_LOCATION) and (files_location := torrent_files_location(torrent)):
+                relinked[download_id] = files_location
+    if not completed and not downloading and not renamed and not relinked:
         return
     with get_db_session(commit=True) as session:
+        # (info_json and location are not in download_manager.yaml, so these changes are not counted.)
+        for download_id, info_json in renamed.items():
+            session.query(Download).filter(Download.id == download_id) \
+                .update(dict(info_json=info_json), synchronize_session=False)
+        for download_id, location in relinked.items():
+            session.query(Download).filter(Download.id == download_id) \
+                .update(dict(location=location), synchronize_session=False)
         # A bulk update bypasses the flush that counts changes to download_manager.yaml's columns.
         count_download_changes(session, downloading + completed)
         if downloading:

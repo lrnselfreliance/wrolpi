@@ -64,7 +64,7 @@ class TorrentDownloader(Downloader):
     def finalize_download(self, session: Session, download: Download, executed: ExecutedTorrent) -> DownloadResult:
         # The torrents worker finds this Download's torrent by its hash.
         download.info_json = dict(torrent_hash=executed.hash, name=executed.name)
-        return DownloadResult(success=True, location='/admin/torrents')
+        return DownloadResult(success=True, location=lib.TORRENTS_LOCATION)
 
 
 async def fetch_torrent_file(url: str) -> bytes:

@@ -9,7 +9,7 @@ const ethereumAddress = '0xC27C39b31A3a9D12C345A58aFe8a42a2e1eb0448';
 const ethereumContent = `ethereum:${ethereumAddress}`;
 const litecoinAddress = `LKngzDZUZcggxk2fTAZYmBcksLBMrnhioA`;
 const litecoinContent = `litecoin:${litecoinAddress}`;
-const moneroAddress = '87jv2NpGb5sbUwk7zYYwEY5RAoh1jRfTo4d1BAewVdJJFKg2bDF2UXtLfTc8LZkkSagDsnJyevLpZaZ846QHcLDjUenBrcY';
+const moneroAddress = '84qgmPU7DZxQaYTatZtzuX6ufMtpiSjJo4HZS5doL4yB38RX6WRH1xm3Bngrp6LyUufdANjgH1i9VRt5i6pfjGDuJaZMGdL';
 const moneroContent = `monero:${moneroAddress};`
 
 function CoinQRButton({qrCodeValue, header, buttonColor}) {

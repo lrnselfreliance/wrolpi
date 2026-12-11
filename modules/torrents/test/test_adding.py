@@ -189,6 +189,40 @@ def test_download_rows_show_torrent_progress(test_session, test_directory):
     assert other.id not in progress
 
 
+def test_download_rows_name_magnet_once_metadata_arrives(test_session, test_directory, test_download_manager):
+    """A magnet link with no `dn` names its torrent by its hash until the metadata arrives; then the Downloads list
+    shows the torrent's name rather than the magnet link."""
+    download = Download(url=f'magnet:?xt=urn:btih:{HASH}', downloader=lib.TORRENT_DOWNLOADER, status='complete',
+                        info_json=dict(torrent_hash=HASH, name=HASH))
+    test_session.add(download)
+    test_session.commit()
+
+    def fe_download():
+        test_session.expire_all()
+        downloads = test_download_manager.get_fe_downloads(test_session)['once_downloads']
+        return next(i for i in downloads if i['id'] == download.id)
+
+    with mock.patch('wrolpi.downloader.set_download_progress'), \
+            mock.patch('wrolpi.downloader.clear_download_progress'):
+        # Getting metadata: qBittorrent names the torrent by its hash.
+        lib.sync_download_rows({HASH: dict(hash=HASH, name=HASH, progress=0, state='metaDL')})
+        assert fe_download()['torrent_name'] is None
+
+        lib.sync_download_rows({HASH: dict(hash=HASH, name='ubuntu.iso', progress=0.1, state='downloading')})
+        assert fe_download()['torrent_name'] == 'ubuntu.iso'
+        assert test_session.get(Download, download.id).info_json == dict(torrent_hash=HASH, name='ubuntu.iso')
+
+
+def test_download_rows_name_torrent_url(test_session, test_directory, test_download_manager):
+    """A .torrent URL's Download is named from the .torrent file as soon as it is added."""
+    download = Download(url='https://example.com/ubuntu.iso.torrent', downloader=lib.TORRENT_DOWNLOADER,
+                        status='complete', info_json=dict(torrent_hash=HASH, name='ubuntu.iso'))
+    test_session.add(download)
+    test_session.commit()
+    downloads = test_download_manager.get_fe_downloads(test_session)['once_downloads']
+    assert next(i for i in downloads if i['id'] == download.id)['torrent_name'] == 'ubuntu.iso'
+
+
 def test_download_rows_unchanged_take_no_write_lock(test_session, test_directory):
     """Torrents sync every few seconds; a pass that changes no Download must not take the write lock (a VACUUM or
     a long refresh holds it, and the write would fail after `busy_timeout`)."""

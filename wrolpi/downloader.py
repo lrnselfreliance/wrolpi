@@ -1595,7 +1595,11 @@ class DownloadManager:
                     settings,
                     status,
                     tag_names,
-                    url
+                    url,
+                    -- The Downloads list names a torrent once its name is known (not just its hash).
+                    CASE WHEN downloader = 'torrent'
+                            AND json_extract(info_json, '$.name') != json_extract(info_json, '$.torrent_hash')
+                        THEN json_extract(info_json, '$.name') END AS torrent_name
                 FROM download
                 WHERE frequency IS NULL
                 ORDER BY

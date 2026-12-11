@@ -545,11 +545,15 @@ def sync_download_rows(torrents: dict):
     from wrolpi.downloader import Download, set_download_progress, clear_download_progress, count_download_changes
     from wrolpi.dates import now
     with get_db_session() as session:
-        downloads = [(d.id, (d.info_json or {}).get('torrent_hash'), d.last_successful_download)
+        downloads = [(d.id, d.info_json or {}, d.last_successful_download)
                      for d in session.query(Download).filter(Download.downloader == TORRENT_DOWNLOADER)]
-    completed, downloading = [], []
-    for download_id, torrent_hash, last_successful_download in downloads:
+    completed, downloading, renamed = [], [], {}
+    for download_id, info_json, last_successful_download in downloads:
+        torrent_hash = info_json.get('torrent_hash')
         torrent = torrents.get(torrent_hash)
+        # A magnet link's torrent is named by its hash (or its `dn`) until the metadata arrives.
+        if torrent and torrent.get('name') and torrent['name'] not in (torrent_hash, info_json.get('name')):
+            renamed[download_id] = {**info_json, 'name': torrent['name']}
         if not torrent:
             clear_download_progress(download_id)
         elif torrent.get('progress', 0) < 1:
@@ -566,9 +570,13 @@ def sync_download_rows(torrents: dict):
             clear_download_progress(download_id)
             if last_successful_download is None:
                 completed.append(download_id)
-    if not completed and not downloading:
+    if not completed and not downloading and not renamed:
         return
     with get_db_session(commit=True) as session:
+        # (info_json is not in download_manager.yaml, so a rename is not counted.)
+        for download_id, info_json in renamed.items():
+            session.query(Download).filter(Download.id == download_id) \
+                .update(dict(info_json=info_json), synchronize_session=False)
         # A bulk update bypasses the flush that counts changes to download_manager.yaml's columns.
         count_download_changes(session, downloading + completed)
         if downloading:

@@ -223,6 +223,43 @@ def test_download_rows_name_torrent_url(test_session, test_directory, test_downl
     assert next(i for i in downloads if i['id'] == download.id)['torrent_name'] == 'ubuntu.iso'
 
 
+def test_download_rows_link_completed_torrent(test_session, test_directory):
+    """A finished torrent's Download links to its files (as the File downloader's does); while it downloads, it
+    links to the Torrents page."""
+    folder = test_directory / 'torrents/planet'
+    folder.mkdir(parents=True)
+    single = test_directory / 'torrents/ubuntu.iso'
+    single.write_bytes(b'iso')
+    other_hash = '1' * 40
+    folder_download = Download(url=f'magnet:?xt=urn:btih:{HASH}', downloader=lib.TORRENT_DOWNLOADER,
+                               status='complete', location='/admin/torrents', info_json=dict(torrent_hash=HASH))
+    file_download = Download(url=f'magnet:?xt=urn:btih:{other_hash}', downloader=lib.TORRENT_DOWNLOADER,
+                             status='complete', location='/admin/torrents', info_json=dict(torrent_hash=other_hash))
+    test_session.add_all([folder_download, file_download])
+    test_session.commit()
+
+    def locations():
+        test_session.expire_all()
+        return test_session.get(Download, folder_download.id).location, \
+            test_session.get(Download, file_download.id).location
+
+    with mock.patch('wrolpi.downloader.set_download_progress'), \
+            mock.patch('wrolpi.downloader.clear_download_progress'):
+        lib.sync_download_rows({
+            HASH: dict(hash=HASH, progress=1.0, content_path=str(folder), save_path=str(folder.parent)),
+            other_hash: dict(hash=other_hash, progress=1.0, content_path=str(single), save_path=str(single.parent)),
+        })
+        assert locations() == ('/files?folders=torrents%2Fplanet',
+                               '/files?folders=torrents&preview=torrents%2Fubuntu.iso')
+
+        # Downloading again (e.g. its files were rechecked): back to the Torrents page.
+        lib.sync_download_rows({
+            HASH: dict(hash=HASH, progress=0.5, content_path=str(folder), save_path=str(folder.parent)),
+            other_hash: dict(hash=other_hash, progress=1.0, content_path=str(single), save_path=str(single.parent)),
+        })
+        assert locations() == ('/admin/torrents', '/files?folders=torrents&preview=torrents%2Fubuntu.iso')
+
+
 def test_download_rows_unchanged_take_no_write_lock(test_session, test_directory):
     """Torrents sync every few seconds; a pass that changes no Download must not take the write lock (a VACUUM or
     a long refresh holds it, and the write would fail after `busy_timeout`)."""

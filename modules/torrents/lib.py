@@ -542,7 +542,7 @@ TORRENTS_LOCATION = '/admin/torrents'
 
 def torrent_files_location(torrent: dict) -> Optional[str]:
     """Where a finished torrent's files are shown: its folder, or its file (as the File downloader links to a file);
-    None if they are outside the media directory."""
+    None if they are outside the media directory, or missing (a later pass links them once they are there)."""
     if not (content_path := torrent.get('content_path') or torrent.get('save_path')):
         return None
     content_path = pathlib.Path(content_path)
@@ -552,7 +552,9 @@ def torrent_files_location(torrent: dict) -> Optional[str]:
         return None
     if content_path.is_file():
         return get_file_location_href(content_path)
-    return f'/files?{urllib.parse.urlencode(dict(folders=str(relative)))}'
+    if content_path.is_dir():
+        return f'/files?{urllib.parse.urlencode(dict(folders=str(relative)))}'
+    return None
 
 
 def sync_download_rows(torrents: dict):

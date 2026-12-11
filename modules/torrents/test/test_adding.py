@@ -260,6 +260,31 @@ def test_download_rows_link_completed_torrent(test_session, test_directory):
         assert locations() == ('/admin/torrents', '/files?folders=torrents&preview=torrents%2Fubuntu.iso')
 
 
+def test_download_rows_link_missing_torrent_files_later(test_session, test_directory):
+    """A finished torrent whose files are missing keeps linking to the Torrents page (not a folder that is not
+    there), and is linked to its file once it appears."""
+    single = test_directory / 'torrents/ubuntu.iso'
+    download = Download(url=f'magnet:?xt=urn:btih:{HASH}', downloader=lib.TORRENT_DOWNLOADER, status='complete',
+                        location='/admin/torrents', info_json=dict(torrent_hash=HASH))
+    test_session.add(download)
+    test_session.commit()
+    torrent = dict(hash=HASH, progress=1.0, content_path=str(single), save_path=str(single.parent))
+
+    def location():
+        test_session.expire_all()
+        return test_session.get(Download, download.id).location
+
+    with mock.patch('wrolpi.downloader.set_download_progress'), \
+            mock.patch('wrolpi.downloader.clear_download_progress'):
+        lib.sync_download_rows({HASH: torrent})
+        assert location() == '/admin/torrents'
+
+        single.parent.mkdir(parents=True)
+        single.write_bytes(b'iso')
+        lib.sync_download_rows({HASH: torrent})
+        assert location() == '/files?folders=torrents&preview=torrents%2Fubuntu.iso'
+
+
 def test_download_rows_unchanged_take_no_write_lock(test_session, test_directory):
     """Torrents sync every few seconds; a pass that changes no Download must not take the write lock (a VACUUM or
     a long refresh holds it, and the write would fail after `busy_timeout`)."""

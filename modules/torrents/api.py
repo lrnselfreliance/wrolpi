@@ -1,3 +1,4 @@
+import json
 from dataclasses import dataclass
 from typing import Optional
 
@@ -118,6 +119,23 @@ async def put_limits(_: Request, body: LimitsRequest):
     wrolpi_config.torrent_upload_limit = body.upload
     wrolpi_config.torrent_download_limit = body.download
     return response.empty()
+
+
+@torrents_bp.post('/webui/preferences')
+@openapi.description("qBittorrent's WebUI saving its settings (Caddy sends its `setPreferences` here): form field "
+                     "`json`.  Only the settings the WebUI may change are passed on to qBittorrent; the rest are "
+                     "ignored, as WROLPi manages them.")
+@wrol_mode_check
+async def set_webui_preferences(request: Request):
+    try:
+        preferences = json.loads(request.form.get('json') or '')
+    except json.JSONDecodeError as e:
+        raise ValidationError('`json` must be a JSON object of settings') from e
+    if not isinstance(preferences, dict):
+        raise ValidationError('`json` must be a JSON object of settings')
+    await lib.set_webui_preferences(preferences)
+    # What qBittorrent answers.
+    return response.empty(status=200)
 
 
 @torrents_bp.post('/share')

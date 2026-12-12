@@ -360,6 +360,48 @@ async def enforce_preferences(client: QBittorrent, vpn_status: dict) -> dict:
     return changed
 
 
+# The settings qBittorrent's WebUI may change: Caddy sends its Save (`setPreferences`) to WROLPi, which passes on only
+# these.  Not on it: settings which run programs (autorun, the search plugins' Python), choose where files are read or
+# written (save, temporary, export and watched directories, the log file, an IP filter, an alternative WebUI), reach
+# the network other than through the tunnel (interfaces, ports, proxy, UPnP, I2P, dynamic DNS, mail, the embedded
+# tracker), or would lock WROLPi out of qBittorrent (the WebUI's address, port and authentication); those WROLPi sets
+# itself (`desired_preferences`); and removing a torrent's files when it reaches its seeding limit (`max_ratio_act`).
+WEBUI_PREFERENCES = frozenset({
+    # Queueing.
+    'queueing_enabled', 'max_active_downloads', 'max_active_uploads', 'max_active_torrents',
+    'max_active_checking_torrents', 'dont_count_slow_torrents', 'slow_torrent_dl_rate_threshold',
+    'slow_torrent_ul_rate_threshold', 'slow_torrent_inactive_timer', 'add_to_top_of_queue',
+    # Seeding limits (each torrent's own are set on the Torrents page).
+    'max_ratio_enabled', 'max_ratio', 'max_seeding_time_enabled', 'max_seeding_time',
+    'max_inactive_seeding_time_enabled', 'max_inactive_seeding_time',
+    # Connections.
+    'max_connec', 'max_connec_per_torrent', 'max_uploads', 'max_uploads_per_torrent',
+    # Speed: the alternative limits and their schedule (the usual limits are on the Torrents page).
+    'alt_dl_limit', 'alt_up_limit', 'scheduler_enabled', 'schedule_from_hour', 'schedule_from_min',
+    'schedule_to_hour', 'schedule_to_min', 'scheduler_days', 'limit_lan_peers', 'limit_tcp_overhead',
+    'limit_utp_rate', 'bittorrent_protocol',
+    # BitTorrent.
+    'dht', 'pex', 'encryption', 'preallocate_all', 'announce_to_all_trackers', 'announce_to_all_tiers',
+    'torrent_stop_condition',
+    # The WebUI itself.
+    'locale', 'performance_warning', 'status_bar_external_ip', 'confirm_torrent_deletion', 'confirm_torrent_recheck',
+})
+
+
+async def set_webui_preferences(preferences: dict, client: QBittorrent = None) -> List[str]:
+    """Apply the WebUI's Save to the settings it may change (`WEBUI_PREFERENCES`).  Returns the other settings it tried
+    to change; the WebUI sends every setting in its dialog, so those it left as they were are not reported."""
+    client = client or QBittorrent()
+    allowed = {k: v for k, v in preferences.items() if k in WEBUI_PREFERENCES}
+    if allowed:
+        await client.set_preferences(allowed)
+    current = await client.preferences()
+    ignored = sorted(k for k, v in preferences.items() if k not in WEBUI_PREFERENCES and current.get(k) != v)
+    if ignored:
+        logger.warning(f"qBittorrent's WebUI cannot change these settings: {ignored}")
+    return ignored
+
+
 async def add_from_config(client: QBittorrent, entity: dict, stopped: bool, skip_checking: bool = False):
     config = get_torrents_config()
     torrent_file = config.get_torrent_file(entity['slug'])

@@ -7,9 +7,9 @@ on a Raspberry Pi or Debian, or the `vpn` container's on Docker.  Its WebUI must
 Caddy, which serves it to the LAN on port 8091) through the namespace's uplink, and never through the tunnel.  So the
 WebUI listens only on the uplink's address, and needs no password from the addresses allowed (`--allow`: the host's
 end of the veth pair on a Raspberry Pi, the compose network on Docker).  WROLPi has no logins; the LAN reaches the
-WebUI only through Caddy, over TLS, and Caddy refuses qBittorrent's settings (they can run programs).  Torrents use
-only the tunnel's interface from the first moment; WROLPi enforces the rest of the preferences once qBittorrent is
-up.
+WebUI only through Caddy, over TLS, which sends its settings to WROLPi to pass on only the safe ones (some run
+programs).  Torrents use only the tunnel's interface from the first moment; WROLPi enforces the rest of the
+preferences once qBittorrent is up.
 
 This runs standalone (in the `vpn` container, or before wrolpi-torrent.service), so it imports only the standard
 library.
@@ -66,7 +66,7 @@ def prepare(profile: pathlib.Path, address: str, allowed: list[str]) -> pathlib.
             'Session\\Interface': TUNNEL_INTERFACE,
             'Session\\InterfaceName': TUNNEL_INTERFACE,
         },
-        # Never run a program (WROLPi also forces these off, and Caddy refuses the WebUI's settings).
+        # Never run a program (WROLPi also forces these off, and never lets the WebUI change them).
         'AutoRun': {
             'enabled': 'false',
             'OnTorrentAdded\\Enabled': 'false',

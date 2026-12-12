@@ -1,14 +1,17 @@
 """Torrents: qBittorrent kept as config/torrents/ says, and the config following qBittorrent's WebUI."""
+import asyncio
 import configparser
 import json
 import subprocess
 from pathlib import Path
 from unittest import mock
 
+import aiohttp
 import pytest
 import yaml
+from aiohttp import web
 
-from modules.torrents import lib, qbittorrent_prepare
+from modules.torrents import lib, qbittorrent, qbittorrent_prepare
 
 REPOSITORY = Path(__file__).parent.parent.parent.parent
 A, B, C = 'a' * 40, 'b' * 40, 'c' * 40
@@ -61,6 +64,29 @@ async def test_webui_changes_only_its_preferences(test_directory, fake_qbittorre
     client.calls.clear()
     assert await lib.set_webui_preferences({'autorun_enabled': True}, client=client) == ['autorun_enabled']
     assert client.calls == []
+
+
+async def test_saving_preferences_waits_for_qbittorrent(unused_tcp_port):
+    """qBittorrent takes seconds to save a changed setting (more on a busy drive); the WebUI's Save must not fail
+    while it does.  Other requests keep the short timeout."""
+    async def slow(request):
+        await asyncio.sleep(0.5)
+        return web.Response(text='v5.1.0' if request.path.endswith('version') else '')
+
+    app = web.Application()
+    app.router.add_route('*', '/api/v2/app/{name}', slow)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, '127.0.0.1', unused_tcp_port).start()
+    try:
+        client = qbittorrent.QBittorrent(f'http://127.0.0.1:{unused_tcp_port}')
+        with mock.patch.object(qbittorrent, 'TIMEOUT', aiohttp.ClientTimeout(total=0.2)), \
+                mock.patch.object(qbittorrent, 'SAVE_TIMEOUT', aiohttp.ClientTimeout(total=5)):
+            await client.set_preferences({'max_active_torrents': 10})
+            with pytest.raises(qbittorrent.QBittorrentUnavailable):
+                await client.version()
+    finally:
+        await runner.cleanup()
 
 
 def test_webui_cannot_change_what_wrolpi_sets(test_directory):

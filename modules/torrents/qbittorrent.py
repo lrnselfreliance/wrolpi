@@ -16,6 +16,9 @@ WEBUI_PORT = 8091
 # namespace's end of its veth pair (etc/raspberrypios/wrolpi-vpn-netns.sh).
 QBITTORRENT_URL = f'http://vpn:{WEBUI_PORT}' if DOCKERIZED else f'http://10.211.0.2:{WEBUI_PORT}'
 TIMEOUT = aiohttp.ClientTimeout(total=10)
+# qBittorrent answers a changed setting only once it has applied and saved it: seconds, more on a busy drive.  (Less
+# than Sanic's 60 second response timeout, as the WebUI's Save waits for it.)
+SAVE_TIMEOUT = aiohttp.ClientTimeout(total=45)
 
 
 class QBittorrentUnavailable(Exception):
@@ -31,9 +34,10 @@ class QBittorrent:
     def __init__(self, url: str = QBITTORRENT_URL):
         self.url = url.rstrip('/')
 
-    async def _request(self, method: str, path: str, params: dict = None, data=None) -> bytes:
+    async def _request(self, method: str, path: str, params: dict = None, data=None,
+                       timeout: aiohttp.ClientTimeout = None) -> bytes:
         try:
-            async with aiohttp.ClientSession(timeout=TIMEOUT) as session:
+            async with aiohttp.ClientSession(timeout=timeout or TIMEOUT) as session:
                 async with session.request(method, f'{self.url}/api/v2/{path}', params=params, data=data) as response:
                     body = await response.read()
                     if response.status >= 400:
@@ -52,7 +56,8 @@ class QBittorrent:
         return await self._get_json('app/preferences')
 
     async def set_preferences(self, preferences: dict):
-        await self._request('POST', 'app/setPreferences', data={'json': json.dumps(preferences)})
+        await self._request('POST', 'app/setPreferences', data={'json': json.dumps(preferences)},
+                            timeout=SAVE_TIMEOUT)
 
     async def transfer_info(self) -> dict:
         return await self._get_json('transfer/info')

@@ -43,6 +43,37 @@ async def test_preferences(test_directory, fake_qbittorrent):
     assert 'listen_port' not in lib.desired_preferences({'state': 'connected', 'forwarded_port': None})
 
 
+async def test_webui_changes_only_its_preferences(test_directory, fake_qbittorrent):
+    """The WebUI's Save sends every setting in its dialog; only those on the allowlist reach qBittorrent."""
+    client = fake_qbittorrent(preferences={'max_active_downloads': 3, 'autorun_enabled': False, 'web_ui_port': 8091,
+                                           'save_path': '/media/wrolpi/torrents'})
+    ignored = await lib.set_webui_preferences({
+        'max_active_downloads': 10, 'max_active_torrents': 20, 'queueing_enabled': True,
+        # Would run a program, lock WROLPi out of the WebUI, or write files outside the library.
+        'autorun_enabled': True, 'autorun_program': 'sh -c "id"', 'web_ui_port': 8091, 'save_path': '/etc',
+    }, client=client)
+    assert client.calls == [('set_preferences', {'max_active_downloads': 10, 'max_active_torrents': 20,
+                                                 'queueing_enabled': True})]
+    # Unchanged settings (the dialog sends them all) are not reported.
+    assert ignored == ['autorun_enabled', 'autorun_program', 'save_path']
+
+    # Nothing allowed: qBittorrent is not asked to change anything.
+    client.calls.clear()
+    assert await lib.set_webui_preferences({'autorun_enabled': True}, client=client) == ['autorun_enabled']
+    assert client.calls == []
+
+
+def test_webui_cannot_change_what_wrolpi_sets(test_directory):
+    """WROLPi enforces these every pass; the WebUI changing them would only be undone (or briefly take effect)."""
+    managed = set(lib.desired_preferences({'state': 'connected', 'forwarded_port': 36523}))
+    assert not managed & lib.WEBUI_PREFERENCES
+    for refused in ('autorun_enabled', 'autorun_program', 'autorun_on_torrent_added_enabled',
+                    'autorun_on_torrent_added_program', 'web_ui_address', 'web_ui_port', 'bypass_auth_subnet_whitelist',
+                    'save_path', 'temp_path', 'export_dir', 'export_dir_fin', 'scan_dirs', 'file_log_path',
+                    'proxy_type', 'max_ratio_act', 'current_network_interface'):
+        assert refused not in lib.WEBUI_PREFERENCES, refused
+
+
 async def test_new_profile_gets_every_torrent(test_torrents_config, fake_qbittorrent):
     make_entity(test_torrents_config, A)
     make_entity(test_torrents_config, B, torrent_file=False, magnet=f'magnet:?xt=urn:btih:{B}', paused=True)
@@ -451,7 +482,12 @@ class TestInstalled:
         block = text[text.index(':8091 {'):]
         block = block[:block.index('\n}\n')]
         assert f'reverse_proxy {upstream}' in block
-        for refused in ('/api/v2/app/setPreferences', '/api/v2/app/shutdown', '/api/v2/search/*'):
+        for refused in ('/api/v2/app/shutdown', '/api/v2/search/*'):
             assert refused in block, refused
-        assert 'respond @qbittorrent_settings' in block
+        assert 'handle @qbittorrent_refused {\n\t\trespond "Refused by WROLPi" 403' in block
+        # Its settings go to WROLPi, which passes on only those the WebUI may change.
+        settings = block[block.index('handle /api/v2/app/setPreferences {'):]
+        settings = settings[:settings.index('\n\t}')]
+        assert 'rewrite * /api/torrents/webui/preferences' in settings
+        assert ('reverse_proxy api:8081' if upstream == 'vpn:8091' else 'reverse_proxy 0.0.0.0:8081') in settings
         assert 'tls ' in block

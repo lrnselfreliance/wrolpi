@@ -1,5 +1,6 @@
 """Adding torrents (magnet links, .torrent files and URLs), managing them, and their progress on the Downloads page."""
 import hashlib
+import json
 from http import HTTPStatus
 from unittest import mock
 
@@ -435,6 +436,13 @@ class TestAPI:
             torrent = response.json['torrents'][0]
             assert (torrent['managed'], torrent['paused'], torrent['seed_ratio_limit']) == (True, True, 3.0)
             assert response.json['limits'] == {'upload': 100, 'download': 0}
+            # The WebUI's Save, which Caddy sends here.
+            request, response = await async_client.post('/api/torrents/webui/preferences', data={
+                'json': json.dumps({'max_active_downloads': 10, 'autorun_enabled': True})})
+            assert response.status_code == HTTPStatus.OK
+            assert ('set_preferences', {'max_active_downloads': 10}) in client.calls
+            request, response = await async_client.post('/api/torrents/webui/preferences', data={'json': '[1]'})
+            assert response.status_code == HTTPStatus.BAD_REQUEST
             request, response = await async_client.delete(f'/api/torrents/{HASH}?delete_files=true')
             assert response.status_code == HTTPStatus.NO_CONTENT
             assert ('delete', [HASH], True) in client.calls

@@ -98,6 +98,7 @@ const iconNameAliases: Record<string, keyof typeof Tabler> = {
     'font': 'IconTypography',
     'globe': 'IconWorld',
     'hand point right': 'IconHandFinger',
+    'hashtag': 'IconHash',
     'hdd': 'IconDeviceSdCard',
     'heart': 'IconHeart',
     'heartbeat': 'IconHeartRateMonitor',

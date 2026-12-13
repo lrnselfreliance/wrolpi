@@ -17,6 +17,7 @@
     "cypress": "^15.21.2",
     "dompurify": "^3.5.0",
     "esptool-js": "^0.7.1",
+    "hash-wasm": "^4.13.0",
     "lodash": "^4.18.1",
     "maplibre-gl": "^5.24.1",
     "markdown-it": "^15.0.3",

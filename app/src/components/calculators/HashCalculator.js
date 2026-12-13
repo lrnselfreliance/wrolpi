@@ -109,6 +109,13 @@ export function HashCalculator() {
     const [entries, setEntries] = React.useState([]);
     // Ids of entries removed while queued or hashing; the hashing loop stops at its next chunk.
     const cancelled = React.useRef(new Set());
+    // Id of the entry being hashed, so leaving the calculator can stop it.
+    const inflight = React.useRef(null);
+    React.useEffect(() => () => {
+        if (inflight.current != null) {
+            cancelled.current.add(inflight.current);
+        }
+    }, []);
 
     const checksum = normalizeChecksum(checksumText);
     const checksumAlgorithm = checksum ? algorithmForChecksum(checksum) : null;
@@ -129,8 +136,12 @@ export function HashCalculator() {
         if (active || !next) {
             return;
         }
-        const {id, file, algorithms} = next;
-        updateEntry(id, {status: 'hashing', bytes: 0, startedAt: Date.now()});
+        // Hash with the algorithms checked now, not when the file was dropped: the user may have changed
+        // them while this file waited its turn.
+        const {id, file} = next;
+        const algorithms = algorithmsToRun.length > 0 ? algorithmsToRun : next.algorithms;
+        inflight.current = id;
+        updateEntry(id, {status: 'hashing', bytes: 0, startedAt: Date.now(), algorithms});
         hashFile(file, algorithms, {
             onProgress: bytes => updateEntry(id, {bytes}),
             isCancelled: () => cancelled.current.has(id),
@@ -141,7 +152,13 @@ export function HashCalculator() {
                 console.error(e);
                 updateEntry(id, {status: 'error', error: e.message || String(e)});
             }
+        }).finally(() => {
+            if (inflight.current === id) {
+                inflight.current = null;
+            }
         });
+        // Start a file only when the active or next file changes; a checkbox change must not restart one.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [active?.id, next?.id]);
 
     const addFiles = (files) => {

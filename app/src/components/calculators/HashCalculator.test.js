@@ -2,6 +2,7 @@ import React from "react";
 import {fireEvent, screen, waitFor, within} from "@testing-library/react";
 import {renderWithProviders} from "../../test-utils";
 import {HashCalculator} from "./HashCalculator";
+import * as hashing from "./hashing";
 
 const SHA256 = 'b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9';
 const MD5 = '5eb63bbbe01eeed093cb22bb8f5acdc3';
@@ -107,5 +108,43 @@ describe('HashCalculator', () => {
         renderWithProviders(<HashCalculator/>);
         fireEvent.click(screen.getByLabelText('SHA-256'));
         expect(screen.getByText(/check at least one algorithm/i)).toBeInTheDocument();
+    });
+});
+
+describe('HashCalculator queue', () => {
+    // Hold each hashFile call open until the test resolves it, recording what it was asked to do.
+    let calls;
+    beforeEach(() => {
+        calls = [];
+        jest.spyOn(hashing, 'hashFile').mockImplementation((file, algorithms, options) => new Promise(resolve => {
+            calls.push({file, algorithms, options, resolve});
+        }));
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    test('a queued file is hashed with the algorithms checked when its turn comes', async () => {
+        renderWithProviders(<HashCalculator/>);
+        dropFiles([helloWorld(), new File(['x'], 'x.txt')]);
+        await waitFor(() => expect(calls).toHaveLength(1));
+
+        // x.txt is still waiting while hello.txt hashes; check MD5 now.
+        fireEvent.click(screen.getByLabelText('MD5'));
+        calls[0].resolve({sha256: SHA256});
+
+        await waitFor(() => expect(calls).toHaveLength(2));
+        expect(calls[0].algorithms).toEqual(['sha256']);
+        expect(calls[1].file.name).toBe('x.txt');
+        expect(calls[1].algorithms).toEqual(['md5', 'sha256']);
+    });
+
+    test('leaving the calculator cancels the file being hashed', async () => {
+        const {unmount} = renderWithProviders(<HashCalculator/>);
+        dropFiles([helloWorld()]);
+        await waitFor(() => expect(calls).toHaveLength(1));
+        expect(calls[0].options.isCancelled()).toBe(false);
+
+        unmount();
+
+        expect(calls[0].options.isCancelled()).toBe(true);
     });
 });

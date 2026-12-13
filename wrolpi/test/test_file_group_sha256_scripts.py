@@ -191,7 +191,7 @@ def test_part_names(test_directory):
 
 
 def test_ignored_directories(test_directory, capsys):
-    """Hardlinks in tags/ and playlists/ are not rewritten (which would detach them from the real file)."""
+    """tags/ and playlists/ hold hardlinks of FileGroups, not FileGroups of their own; they are never walked."""
     channel = test_directory / 'videos/channel'
     make_video(channel, 'clip')
     for directory in ('tags/Good', 'playlists/Mine'):
@@ -200,11 +200,27 @@ def test_ignored_directories(test_directory, capsys):
         (test_directory / directory / 'clip.mp4').hardlink_to(channel / 'clip.mp4')
 
     assert write_file_group_sha256.main([str(test_directory)]) == 0
-    assert 'Updated 1 of 1 file group(s)' in capsys.readouterr().out
+    # The hardlinks are not groups of their own: one group is written, once.
+    assert 'Updated 1 of 1 file group(s), 3 file(s) hashed' in capsys.readouterr().out
     assert 'wrolpi' in read_json(channel / 'clip.info.json')
-    for directory in ('tags/Good', 'playlists/Mine'):
-        assert 'wrolpi' not in read_json(test_directory / directory / 'clip.info.json')
 
     # Asking for an ignored directory is an error, not a silent success.
     assert write_file_group_sha256.main(['tags']) == 1
     assert verify_file_group_sha256.main(['playlists']) == 1
+
+
+def test_write_relinks_tags_and_playlists(test_directory):
+    """The rewritten metadata JSON's hardlinks in tags/ and playlists/ point at the new file, not a stale copy."""
+    channel = test_directory / 'videos/channel'
+    make_video(channel, 'clip')
+    links = [test_directory / 'tags/Good/clip.info.json', test_directory / 'playlists/Mine/0001_clip.info.json']
+    for link in links:
+        link.parent.mkdir(parents=True)
+        link.hardlink_to(channel / 'clip.info.json')
+
+    assert write_file_group_sha256.main([str(channel)]) == 0
+    info_json = channel / 'clip.info.json'
+    assert info_json.stat().st_nlink == 3
+    for link in links:
+        assert link.stat().st_ino == info_json.stat().st_ino, f'{link} is a stale copy'
+        assert 'sha256' in read_json(link)['wrolpi']

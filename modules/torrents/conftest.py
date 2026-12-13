@@ -34,6 +34,8 @@ class FakeQBittorrent:
                                                  'current_network_interface': 'vpn0'})
         self.metadata = metadata
         self.calls = []
+        # The errors in qBittorrent's log: (timestamp, message).
+        self.critical_messages = []
         # The torrent creator: the .torrent it makes, and the statuses it reports in turn.
         self.created = created
         self.creator_statuses = list(creator_statuses or [{'status': 'Finished', 'progress': None}])
@@ -47,6 +49,9 @@ class FakeQBittorrent:
     async def set_preferences(self, preferences):
         self.calls.append(('set_preferences', preferences))
         self._preferences.update(preferences)
+
+    async def critical_log(self):
+        return list(self.critical_messages)
 
     async def transfer_info(self):
         return {'connection_status': 'connected', 'up_info_speed': 100, 'dl_info_speed': 0}

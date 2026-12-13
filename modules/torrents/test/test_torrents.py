@@ -3,6 +3,7 @@ import asyncio
 import configparser
 import json
 import subprocess
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -256,6 +257,98 @@ async def test_removed_in_the_webui_leaves_the_config(test_torrents_config, fake
     assert test_torrents_config.get(A) is None
     assert not test_torrents_config.get_file(A).exists()
     assert not test_torrents_config.get_torrent_file(A).exists()
+
+
+def failed_to_resume(hash_, timestamp=None):
+    """qBittorrent's log entry for a torrent it could not load, logged a moment from now unless told when."""
+    return (timestamp or time.time() + 1,
+            f'Failed to resume torrent. Torrent: "{hash_}". Reason: "File size exceeds limit."')
+
+
+async def test_failed_to_load_is_not_forgotten(test_torrents_config, fake_qbittorrent):
+    """A torrent qBittorrent could not load when it started is missing from it, but was not "removed in the WebUI":
+    it stays in the config, and is not added again (which would replace the resume data qBittorrent still has)."""
+    make_entity(test_torrents_config, A)
+    make_entity(test_torrents_config, B)
+    client = fake_qbittorrent([qbt_torrent(A), qbt_torrent(B)], tags=[lib.TAG])
+    state = lib.ReconcileState()
+    await lib.reconcile(client, wrol_mode=False, state=state)
+    # qBittorrent restarts, and cannot load A.  B is removed in the WebUI.
+    await client.delete([A, B])
+    client.calls.clear()
+    client.critical_messages = [failed_to_resume(A)]
+    with mock.patch.object(lib.Events, 'send_torrent_not_loaded') as send_torrent_not_loaded:
+        done = await lib.reconcile(client, wrol_mode=False, state=state)
+        assert done['forgotten'] == [B] and done['not_loaded'] == [A] and done['added'] == []
+        with mock.patch.object(lib.time, 'monotonic', return_value=lib.time.monotonic() + lib.ADD_GRACE_SECONDS * 2):
+            done = await lib.reconcile(client, wrol_mode=False, state=state)
+        # Reported once, and never added again.
+        assert not any(done.values())
+        send_torrent_not_loaded.assert_called_once()
+        assert f'torrent {A[:4]}' in send_torrent_not_loaded.call_args.args[0]
+    assert not [c for c in client.calls if c[0] == 'add']
+    assert test_torrents_config.get(A) and test_torrents_config.get_torrent_file(A).is_file()
+    assert test_torrents_config.get(B) is None
+
+    # The error leaves qBittorrent's log (which keeps only the newest): the torrent is still not loaded.
+    client.critical_messages = []
+    with mock.patch.object(lib.time, 'monotonic', return_value=lib.time.monotonic() + lib.ADD_GRACE_SECONDS * 2):
+        assert not any((await lib.reconcile(client, wrol_mode=False, state=state)).values())
+    assert test_torrents_config.get(A) and not [c for c in client.calls if c[0] == 'add']
+
+    # qBittorrent restarts again, and loads it.
+    client._torrents[A] = qbt_torrent(A)
+    assert not any((await lib.reconcile(client, wrol_mode=False, state=state)).values())
+    # Removed in the WebUI now, it is forgotten.
+    await client.delete([A])
+    assert (await lib.reconcile(client, wrol_mode=False, state=state))['forgotten'] == [A]
+    assert test_torrents_config.get(A) is None
+
+
+async def test_older_error_does_not_keep_a_torrent_removed_in_the_webui(test_torrents_config, fake_qbittorrent):
+    """qBittorrent logs errors naming a torrent it has loaded (its resume data could not be saved); they stay in its
+    log.  Only an error since the torrent was last in qBittorrent says it could not be loaded."""
+    make_entity(test_torrents_config, A)
+    client = fake_qbittorrent([qbt_torrent(A)], tags=[lib.TAG])
+    client.critical_messages = [(time.time() - 100, f"Couldn't save torrent resume data to '{A}.fastresume'.")]
+    state = lib.ReconcileState()
+    await lib.reconcile(client, wrol_mode=False, state=state)
+    await client.delete([A])
+    with mock.patch.object(lib.Events, 'send_torrent_not_loaded') as send_torrent_not_loaded:
+        done = await lib.reconcile(client, wrol_mode=False, state=state)
+    assert done['forgotten'] == [A] and done['not_loaded'] == []
+    send_torrent_not_loaded.assert_not_called()
+    assert test_torrents_config.get(A) is None
+
+
+async def test_failed_to_load_are_reported_together(test_torrents_config, fake_qbittorrent):
+    """Only the newest event of a subject is shown, so one event names every torrent."""
+    make_entity(test_torrents_config, A)
+    make_entity(test_torrents_config, B)
+    client = fake_qbittorrent([], tags=[lib.TAG])
+    client.critical_messages = [failed_to_resume(A), failed_to_resume(B)]
+    with mock.patch.object(lib.Events, 'send_torrent_not_loaded') as send_torrent_not_loaded:
+        done = await lib.reconcile(client, wrol_mode=False, state=lib.ReconcileState())
+    assert done['not_loaded'] == [A, B]
+    send_torrent_not_loaded.assert_called_once()
+    message = send_torrent_not_loaded.call_args.args[0]
+    assert f'torrent {A[:4]}' in message and f'torrent {B[:4]}' in message
+
+
+async def test_failed_to_load_is_not_added_again_after_a_restart(test_torrents_config, fake_qbittorrent):
+    """WROLPi restarted too, so it has never seen the torrent: it is still not added from the config."""
+    make_entity(test_torrents_config, A)
+    client = fake_qbittorrent([], tags=[lib.TAG])
+    client.critical_messages = [failed_to_resume(A)]
+    state = lib.ReconcileState()
+    with mock.patch.object(lib.Events, 'send_torrent_not_loaded'):
+        with mock.patch.object(lib.time, 'monotonic', return_value=1000.0):
+            assert (await lib.reconcile(client, wrol_mode=False, state=state))['not_loaded'] == [A]
+        with mock.patch.object(lib.time, 'monotonic', return_value=1000.0 + lib.ADD_GRACE_SECONDS):
+            done = await lib.reconcile(client, wrol_mode=False, state=state)
+    assert done['added'] == [] and done['forgotten'] == []
+    assert not [c for c in client.calls if c[0] == 'add']
+    assert test_torrents_config.get(A)
 
 
 async def test_being_added_is_not_forgotten(test_torrents_config, fake_qbittorrent):

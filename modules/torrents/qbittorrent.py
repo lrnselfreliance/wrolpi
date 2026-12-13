@@ -5,7 +5,7 @@ qBittorrent runs inside the VPN's network namespace.  WROLPi reaches its WebUI t
 which it needs no password (see qbittorrent_prepare.py).
 """
 import json
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import aiohttp
 
@@ -58,6 +58,12 @@ class QBittorrent:
     async def set_preferences(self, preferences: dict):
         await self._request('POST', 'app/setPreferences', data={'json': json.dumps(preferences)},
                             timeout=SAVE_TIMEOUT)
+
+    async def critical_log(self) -> List[Tuple[int, str]]:
+        """The errors in qBittorrent's log (in its WebUI's language): (when it was logged, the message).  The log holds
+        only the newest messages since qBittorrent started."""
+        messages = await self._get_json('log/main', normal='false', info='false', warning='false', critical='true')
+        return [(m['timestamp'], m['message']) for m in messages]
 
     async def transfer_info(self) -> dict:
         return await self._get_json('transfer/info')

@@ -132,3 +132,40 @@ def test_file_group_update_wrolpi_json_noop_no_metadata_json(test_session, make_
     fg.update_wrolpi_json({'key': 'value'})
     assert not (get_media_directory() / 'video.info.json').exists()
     assert not (get_media_directory() / 'video.readability.json').exists()
+
+
+@pytest.mark.asyncio
+async def test_write_json_relinks_tags_and_playlists(test_session, test_directory, tag_factory, await_switches):
+    """Rewriting a metadata JSON replaces its inode; its hardlinks in the tags and playlists directories are
+    re-linked to the new file, not left as stale copies of the old JSON."""
+    from wrolpi.collections.models import Collection
+    from wrolpi.collections.sync import get_playlists_directory, sync_playlists_directory
+
+    video, info_json = test_directory / 'video.mp4', test_directory / 'video.info.json'
+    video.write_bytes(b'fake video')
+    info_json.write_text(json.dumps({'title': 'Video'}))
+    fg = FileGroup.from_paths(test_session, video, info_json)
+    test_session.add(fg)
+    test_session.commit()
+
+    tag = await tag_factory('favorite')
+    fg.add_tag(test_session, tag.id)
+    playlist = Collection(name='Mine', kind='playlist')
+    test_session.add(playlist)
+    test_session.flush([playlist])
+    playlist.add_file_group(fg, session=test_session)
+    test_session.commit()
+    await await_switches()
+    sync_playlists_directory()
+
+    tag_link = test_directory / 'tags/favorite/video.info.json'
+    playlist_link = get_playlists_directory() / 'Mine/0001_video.info.json'
+    assert tag_link.stat().st_ino == playlist_link.stat().st_ino == info_json.stat().st_ino
+
+    fg.update_wrolpi_json({'sha256': {'.mp4': 'abc'}})
+    await await_switches()
+
+    assert info_json.stat().st_nlink == 3
+    for link in (tag_link, playlist_link):
+        assert link.stat().st_ino == info_json.stat().st_ino, f'{link} is a stale copy'
+        assert json.loads(link.read_text())['wrolpi'] == {'sha256': {'.mp4': 'abc'}}

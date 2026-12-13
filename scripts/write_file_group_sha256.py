@@ -10,7 +10,8 @@ A file that already has a sum keeps it; only files without one are hashed, so a 
 recorded is not silently re-blessed (use --force for that).  A file that cannot be hashed keeps any sum it had.
 
 Directories file refresh never indexes (config/, tags/, playlists/, repos/, and the ignored directories of
-wrolpi.yaml) are skipped: they hold hardlinks to, or are not, FileGroups.
+wrolpi.yaml) are skipped: they hold hardlinks to, or are not, FileGroups.  Writing a metadata JSON gives it a new
+inode, so its hardlinks in the tags and playlists directories are re-linked to the new file.
 
 Exits 1 when a path does not exist, a directory cannot be read, or a file cannot be hashed or recorded.
 
@@ -34,9 +35,11 @@ from typing import Dict, Generator, Iterable, List, Optional, Set, Tuple
 sys.path.append(os.getcwd())
 
 from modules.repos.lib import repos_destination_root
+from wrolpi.collections.sync import get_playlists_directory
 from wrolpi.common import get_media_directory, get_wrolpi_config, replace_file
 from wrolpi.files.lib import METADATA_JSON_SUFFIXES, get_special_directories, sha256_by_suffix, sha256_files, \
     split_path_stem_and_suffix
+from wrolpi.tags import get_tags_directory
 
 PART_SUFFIX = '.part'
 
@@ -157,8 +160,43 @@ def find_file_groups(paths: Iterable[pathlib.Path], errors: List[str]) -> Genera
             yield from directory_file_groups(path.parent, files)
 
 
-def write_group_sums(group: FileGroupFiles, force: bool = False, dry_run: bool = False) \
-        -> Tuple[int, int, List[pathlib.Path]]:
+class LinkIndex:
+    """The hardlinks in the tags and playlists directories, by inode.  The directories are read once, when a file
+    with more than one link is first looked up."""
+
+    def __init__(self):
+        self._index: Optional[Dict[Tuple[int, int], List[pathlib.Path]]] = None
+
+    def _build(self) -> Dict[Tuple[int, int], List[pathlib.Path]]:
+        index = defaultdict(list)
+        for directory in (get_tags_directory(), get_playlists_directory()):
+            for parent, _, files in os.walk(directory):
+                for name in files:
+                    path = pathlib.Path(parent) / name
+                    stat = path.lstat()
+                    if stat.st_nlink > 1:
+                        index[(stat.st_dev, stat.st_ino)].append(path)
+        return index
+
+    def links(self, path: pathlib.Path) -> List[pathlib.Path]:
+        """The tags and playlists directory hardlinks of `path`."""
+        stat = path.stat()
+        if stat.st_nlink < 2:
+            return list()
+        if self._index is None:
+            self._index = self._build()
+        return list(self._index.get((stat.st_dev, stat.st_ino), list()))
+
+
+def relink(source: pathlib.Path, links: List[pathlib.Path]):
+    """Replace each of `links` with a hardlink to `source`."""
+    for link in links:
+        link.unlink()
+        link.hardlink_to(source)
+
+
+def write_group_sums(group: FileGroupFiles, force: bool = False, dry_run: bool = False,
+                     link_index: LinkIndex = None) -> Tuple[int, int, List[pathlib.Path]]:
     """Hash the group's files that have no recorded sum (all of them when `force`), and record the sums in its
     metadata JSON.  Returns (files hashed, files already recorded, files that could not be hashed).  A file that
     could not be hashed keeps the sum it had, even when `force`."""
@@ -182,8 +220,11 @@ def write_group_sums(group: FileGroupFiles, force: bool = False, dry_run: bool =
         wrolpi = contents.get('wrolpi') if isinstance(contents.get('wrolpi'), dict) else dict()
         wrolpi['sha256'] = kept | computed
         contents['wrolpi'] = wrolpi
+        # replace_file writes a new inode; re-link the old file's hardlinks so they are not left as stale copies.
+        links = (link_index or LinkIndex()).links(group.metadata_json)
         # Same format as FileGroup.replace_info_json and replace_readability_json.
         replace_file(group.metadata_json, json.dumps(contents, indent=2, sort_keys=True))
+        relink(group.metadata_json, links)
     return len(computed), len(paths) - len(missing), failed
 
 
@@ -196,13 +237,15 @@ def main(args: List[str] = None) -> int:
 
     groups = written = hashed = no_json = 0
     errors = list()
+    link_index = LinkIndex()
     for group in find_file_groups((resolve_path(i) for i in args.paths), errors):
         groups += 1
         if not group.metadata_json:
             no_json += 1
             continue
         try:
-            new, existing, failed = write_group_sums(group, force=args.force, dry_run=args.dry_run)
+            new, existing, failed = write_group_sums(group, force=args.force, dry_run=args.dry_run,
+                                                    link_index=link_index)
         except Exception as e:
             errors.append(str(group))
             print(f'ERROR {group}: {e}', file=sys.stderr)

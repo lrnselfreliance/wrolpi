@@ -21,6 +21,7 @@ from wrolpi.files import indexers
 from wrolpi.media_path import MediaPathType
 from wrolpi.files.progress import save_recently_viewed_config
 from wrolpi.tags import Tag, TagFile, save_tags_config, sync_tags_directory, get_tags_directory
+from wrolpi.switches import activate_switch
 from wrolpi.vars import PYTEST
 
 logger = logger.getChild(__name__)
@@ -456,7 +457,16 @@ class FileGroup(ModelHelper, Base):
         else:
             contents = json.dumps(data)
 
+        # replace_file writes a new inode; any hardlink of the old file (in the tags or playlists directory) would
+        # be left as a stale copy.  Those syncs re-link a hardlink whose inode no longer matches its source.
+        hardlinked = json_path.is_file() and json_path.stat().st_nlink > 1
+
         replace_file(json_path, contents, missing_ok=True)
+
+        if hardlinked:
+            sync_tags_directory.activate_switch()
+            # By name: importing wrolpi.collections.sync here would be circular.
+            activate_switch('sync_playlists_directory')
 
         # Register the file if not already tracked.
         tracked_paths = {f['path'] for f in self.files} if self.files else set()

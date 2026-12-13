@@ -10,7 +10,7 @@ import pytest
 from wrolpi.vars import PROJECT_DIR
 
 CONFIG = PROJECT_DIR / 'etc/raspberrypios/hd-idle'
-START = PROJECT_DIR / 'scripts/hd_idle_start.sh'
+START = PROJECT_DIR / 'wrolpi/scripts/hd_idle_start.sh'
 
 
 def _source_config() -> dict:
@@ -48,7 +48,7 @@ def test_config_is_installed(script):
 def test_unit_starts_through_the_script():
     unit = (PROJECT_DIR / 'etc/raspberrypios/hd-idle.service.conf').read_text().splitlines()
     # An empty ExecStart= clears the package's before setting ours.
-    assert unit[unit.index('ExecStart=') + 1] == f'ExecStart=/opt/wrolpi/scripts/{START.name}'
+    assert unit[unit.index('ExecStart=') + 1] == f'ExecStart=/opt/wrolpi/{START.relative_to(PROJECT_DIR)}'
 
 
 def _start(tmp_path, mounts: dict, lsblk: dict) -> list:

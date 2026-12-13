@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Fail when vulture finds dead code that is not in scripts/vulture_baseline.txt.
+Fail when vulture finds dead code that is not in wrolpi/scripts/vulture_baseline.txt.
 
 vulture's 60% hits are mostly dataclass/schema fields and attributes set on library objects, which
 nothing in Python reads by name, so this reports only what is worth acting on: unused functions,
@@ -26,7 +26,7 @@ from collections import Counter
 from pathlib import Path
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
-BASELINE = PROJECT_DIR / 'scripts/vulture_baseline.txt'
+BASELINE = PROJECT_DIR / 'wrolpi/scripts/vulture_baseline.txt'
 
 # Tests and migrations are scanned so their uses count; anything they call is not dead.
 PATHS = ['wrolpi', 'modules', 'controller', 'alembic', 'main.py', 'conftest.py']
@@ -125,7 +125,7 @@ def main():
         print()
 
     if new:
-        print('vulture found dead code that is not in scripts/vulture_baseline.txt:')
+        print('vulture found dead code that is not in wrolpi/scripts/vulture_baseline.txt:')
         for key in sorted(new):
             for output in found[key]:
                 print(f'  {output}')

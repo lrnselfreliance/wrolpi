@@ -122,6 +122,25 @@ test('Repos rows link to each repo, and the Other estimate gets the search', asy
     expect(searchEstimateOthers).toHaveBeenCalledWith([], 'kiwix');
 });
 
+test('coordinates in any system link to the map in decimal degrees', async () => {
+    let resolve;
+    searchSuggestions.mockReturnValue(new Promise(res => resolve = res));
+    renderProbe();
+    act(() => {
+        hook.setSearchStr('UTM zone 12 N 4,467,811.639 m, E 423,569.319 m');
+    });
+    act(() => {
+        jest.advanceTimersByTime(DEBOUNCE);
+    });
+    await act(async () => {
+        resolve({channels: [], domains: [], authors: [], subjects: [], repos: []});
+    });
+    expect(results().map.results).toEqual([{
+        type: 'map', title: '40.357369,-111.900099', description: 'View on map',
+        location: '/map?lat=40.357369&lon=-111.900099&z=18',
+    }]);
+});
+
 test('no Repos group when none match', async () => {
     let resolve;
     searchSuggestions.mockReturnValue(new Promise(res => resolve = res));

@@ -6,9 +6,10 @@ Reads every file, and reports:
     MISMATCH          the file's sha256 is not the one recorded (corrupt, or changed since it was recorded)
     MISSING SUM       the file has no recorded sum (record it with scripts/write_file_group_sha256.py)
     NO METADATA JSON  the file has no recorded sum, and its group has no metadata JSON to record one in
-    MISSING FILE      a sum is recorded for a suffix that has no file
+    MISSING FILE      a sum is recorded for a file that is gone, or is no longer a regular file (a broken link)
 
-Exits 1 when anything is reported, 0 when every file matches its sum.
+Exits 1 when anything is reported (including a path that does not exist, or a directory that cannot be read), 0 when
+every file matches its sum.  Directories file refresh never indexes (tags/, playlists/, ...) are skipped.
 
 Usage:
     python3 scripts/verify_file_group_sha256.py videos/Homesteading/maineprepper
@@ -44,8 +45,12 @@ def verify_group(group: FileGroupFiles) -> List[tuple]:
 
     problems = [(MISSING_SUM, i) for suffix, i in by_suffix.items() if suffix not in recorded]
     to_check = [i for suffix, i in by_suffix.items() if suffix in recorded]
-    for path, (_, sha256) in sha256_files(to_check).items():
-        if sha256 != recorded[split_path_stem_and_suffix(path)[1]]:
+    sums = sha256_files(to_check)
+    for path in to_check:
+        if path not in sums:
+            # sha256_files skips a file that is no longer a regular file (deleted, a broken link).
+            problems.append((MISSING_FILE, path))
+        elif sums[path][1] != recorded[split_path_stem_and_suffix(path)[1]]:
             problems.append((MISMATCH, path))
     stem = split_path_stem_and_suffix(group.metadata_json, full=True)[0]
     problems.extend((MISSING_FILE, f'{stem}{i}') for i in recorded if i not in by_suffix)
@@ -60,7 +65,8 @@ def main(args: List[str] = None) -> int:
 
     groups = ok = files = 0
     counts = {MISMATCH: 0, MISSING_SUM: 0, NO_METADATA_JSON: 0, MISSING_FILE: 0, 'ERROR': 0}
-    for group in find_file_groups(resolve_path(i) for i in args.paths):
+    errors = list()
+    for group in find_file_groups((resolve_path(i) for i in args.paths), errors):
         groups += 1
         try:
             problems = verify_group(group)
@@ -77,6 +83,7 @@ def main(args: List[str] = None) -> int:
             if args.verbose:
                 print(f'OK: {group}', flush=True)
 
+    counts['ERROR'] += len(errors)
     summary = ', '.join(f'{count} {name.lower()}' for name, count in counts.items())
     print(f'Checked {files} file(s) of {groups} file group(s): {ok} OK; {summary}')
     return 1 if any(counts.values()) else 0

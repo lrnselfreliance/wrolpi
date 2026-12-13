@@ -7,7 +7,12 @@ file a download records its sums in.  The sums go in the JSON's `wrolpi.sha256` 
 ({".mp4": "<hex>", ".jpg": "<hex>"}).  A group with no metadata JSON has nowhere to keep sums and is skipped.
 
 A file that already has a sum keeps it; only files without one are hashed, so a file that changed since its sum was
-recorded is not silently re-blessed (use --force for that).
+recorded is not silently re-blessed (use --force for that).  A file that cannot be hashed keeps any sum it had.
+
+Directories file refresh never indexes (config/, tags/, playlists/, repos/, and the ignored directories of
+wrolpi.yaml) are skipped: they hold hardlinks to, or are not, FileGroups.
+
+Exits 1 when a path does not exist, a directory cannot be read, or a file cannot be hashed or recorded.
 
 Check the sums with scripts/verify_file_group_sha256.py.
 
@@ -24,12 +29,16 @@ import os
 import pathlib
 import sys
 from collections import defaultdict
-from typing import Dict, Generator, Iterable, List, Optional, Tuple
+from typing import Dict, Generator, Iterable, List, Optional, Set, Tuple
 
 sys.path.append(os.getcwd())
 
-from wrolpi.common import get_media_directory, replace_file
-from wrolpi.files.lib import METADATA_JSON_SUFFIXES, sha256_by_suffix, sha256_files, split_path_stem_and_suffix
+from modules.repos.lib import repos_destination_root
+from wrolpi.common import get_media_directory, get_wrolpi_config, replace_file
+from wrolpi.files.lib import METADATA_JSON_SUFFIXES, get_special_directories, sha256_by_suffix, sha256_files, \
+    split_path_stem_and_suffix
+
+PART_SUFFIX = '.part'
 
 
 class FileGroupFiles:
@@ -77,62 +86,105 @@ def resolve_path(path: str) -> pathlib.Path:
     return get_media_directory() / path
 
 
+def get_stem(name: str) -> str:
+    """The stem of a file name.  A .part name that is not a yt-dlp download (`notes.part`) is the stem of the name
+    without .part."""
+    try:
+        return split_path_stem_and_suffix(name)[0]
+    except AttributeError:
+        # split_path_stem_and_suffix only parses yt-dlp .part names.
+        return split_path_stem_and_suffix(name.removesuffix(PART_SUFFIX))[0]
+
+
+def get_ignored_directories() -> Set[pathlib.Path]:
+    """The directories file refresh never indexes: wrolpi.yaml's ignored directories (config/, tags/, ...), the
+    playlists directory, and the repos root.  Read from wrolpi.yaml, writing nothing."""
+    config = get_wrolpi_config().initialize()
+    media_directory = get_media_directory()
+    special = set(get_special_directories())
+    names = [*config.ignored_directories, config.playlists_destination,
+             repos_destination_root(config.repos_destination)]
+    return {i for i in ((media_directory / name).resolve() for name in names if name) if i not in special}
+
+
+def is_ignored(path: pathlib.Path, ignored: Set[pathlib.Path]) -> bool:
+    path = path.resolve()
+    return any(path == i or i in path.parents for i in ignored)
+
+
 def directory_file_groups(directory: pathlib.Path, files: Iterable[str]) -> List[FileGroupFiles]:
     """The FileGroups among `files` of `directory`.  A group still downloading (any .part file) is skipped."""
     by_stem = defaultdict(list)
     for name in files:
         if name.startswith('.'):
             continue
-        stem, _ = split_path_stem_and_suffix(name)
-        by_stem[stem].append(directory / name)
+        by_stem[get_stem(name)].append(directory / name)
 
     groups = list()
     for stem, paths in sorted(by_stem.items()):
         group = FileGroupFiles(paths)
-        if any(i.name.endswith('.part') for i in paths):
+        if any(i.name.endswith(PART_SUFFIX) for i in paths):
             print(f'SKIP (still downloading): {group}', file=sys.stderr)
             continue
         groups.append(group)
     return groups
 
 
-def find_file_groups(paths: Iterable[pathlib.Path]) -> Generator[FileGroupFiles, None, None]:
-    """Every FileGroup in `paths`; a directory is searched recursively, a file finds its own group."""
+def find_file_groups(paths: Iterable[pathlib.Path], errors: List[str]) -> Generator[FileGroupFiles, None, None]:
+    """Every FileGroup in `paths`; a directory is searched recursively, a file finds its own group.  A path that does
+    not exist, is in an ignored directory, or cannot be read is appended to `errors`."""
+    ignored = get_ignored_directories()
+
+    def error(message: str):
+        errors.append(message)
+        print(f'ERROR {message}', file=sys.stderr, flush=True)
+
     for path in paths:
-        if path.is_dir():
-            for directory, directories, files in os.walk(path):
+        if not path.exists():
+            error(f'Does not exist: {path}')
+        elif is_ignored(path, ignored):
+            error(f'In an ignored directory (tags, playlists, ...): {path}')
+        elif path.is_dir():
+            for directory, directories, files in os.walk(path, onerror=lambda e: error(f'Cannot read: {e}')):
+                directory = pathlib.Path(directory)
                 directories.sort()
-                directories[:] = [i for i in directories if not i.startswith('.')]
-                yield from directory_file_groups(pathlib.Path(directory), files)
-        elif path.is_file():
-            stem, _ = split_path_stem_and_suffix(path)
-            files = [i.name for i in path.parent.iterdir()
-                     if i.is_file() and split_path_stem_and_suffix(i)[0] == stem]
-            yield from directory_file_groups(path.parent, files)
+                directories[:] = [i for i in directories
+                                  if not i.startswith('.') and not is_ignored(directory / i, ignored)]
+                yield from directory_file_groups(directory, files)
         else:
-            print(f'Does not exist: {path}', file=sys.stderr)
+            stem = get_stem(path.name)
+            files = [i.name for i in path.parent.iterdir() if i.is_file() and get_stem(i.name) == stem]
+            yield from directory_file_groups(path.parent, files)
 
 
-def write_group_sums(group: FileGroupFiles, force: bool = False, dry_run: bool = False) -> Tuple[int, int]:
+def write_group_sums(group: FileGroupFiles, force: bool = False, dry_run: bool = False) \
+        -> Tuple[int, int, List[pathlib.Path]]:
     """Hash the group's files that have no recorded sum (all of them when `force`), and record the sums in its
-    metadata JSON.  Returns (files hashed, files already recorded)."""
+    metadata JSON.  Returns (files hashed, files already recorded, files that could not be hashed).  A file that
+    could not be hashed keeps the sum it had, even when `force`."""
     contents = group.read_metadata_json()
-    recorded = dict() if force else group.recorded_sums()
+    previous = group.recorded_sums()
+    recorded = dict() if force else previous
 
     paths = group.hashable_paths
     missing = [i for i in paths if split_path_stem_and_suffix(i)[1] not in recorded]
     if not missing:
-        return 0, len(paths)
+        return 0, len(paths), list()
     if dry_run:
-        return len(missing), len(paths) - len(missing)
+        return len(missing), len(paths) - len(missing), list()
 
-    computed = sha256_by_suffix(sha256_files(missing))
-    wrolpi = contents.get('wrolpi') if isinstance(contents.get('wrolpi'), dict) else dict()
-    wrolpi['sha256'] = recorded | computed
-    contents['wrolpi'] = wrolpi
-    # Same format as FileGroup.replace_info_json and replace_readability_json.
-    replace_file(group.metadata_json, json.dumps(contents, indent=2, sort_keys=True))
-    return len(computed), len(paths) - len(missing)
+    # sha256_files skips a file that is no longer a regular file (deleted, a broken link).
+    sums = sha256_files(missing)
+    failed = [i for i in missing if i not in sums]
+    computed = sha256_by_suffix(sums)
+    if computed:
+        kept = {k: v for k, v in previous.items() if k not in computed}
+        wrolpi = contents.get('wrolpi') if isinstance(contents.get('wrolpi'), dict) else dict()
+        wrolpi['sha256'] = kept | computed
+        contents['wrolpi'] = wrolpi
+        # Same format as FileGroup.replace_info_json and replace_readability_json.
+        replace_file(group.metadata_json, json.dumps(contents, indent=2, sort_keys=True))
+    return len(computed), len(paths) - len(missing), failed
 
 
 def main(args: List[str] = None) -> int:
@@ -142,18 +194,22 @@ def main(args: List[str] = None) -> int:
     parser.add_argument('--dry-run', action='store_true', help='Report what would be hashed, write nothing')
     args = parser.parse_args(args)
 
-    groups = written = hashed = no_json = errors = 0
-    for group in find_file_groups(resolve_path(i) for i in args.paths):
+    groups = written = hashed = no_json = 0
+    errors = list()
+    for group in find_file_groups((resolve_path(i) for i in args.paths), errors):
         groups += 1
         if not group.metadata_json:
             no_json += 1
             continue
         try:
-            new, existing = write_group_sums(group, force=args.force, dry_run=args.dry_run)
+            new, existing, failed = write_group_sums(group, force=args.force, dry_run=args.dry_run)
         except Exception as e:
-            errors += 1
+            errors.append(str(group))
             print(f'ERROR {group}: {e}', file=sys.stderr)
             continue
+        for path in failed:
+            errors.append(str(path))
+            print(f'ERROR cannot hash (not a regular file): {path}', file=sys.stderr)
         if new:
             written += 1
             hashed += new
@@ -162,7 +218,7 @@ def main(args: List[str] = None) -> int:
 
     verb = 'Would update' if args.dry_run else 'Updated'
     print(f'{verb} {written} of {groups} file group(s), {hashed} file(s) hashed, '
-          f'{no_json} without metadata JSON skipped, {errors} error(s)')
+          f'{no_json} without metadata JSON skipped, {len(errors)} error(s)')
     return 1 if errors else 0
 
 

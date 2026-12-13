@@ -140,3 +140,71 @@ def test_verify(test_directory, capsys):
     assert f'NO METADATA JSON: {test_directory}/notes.txt' in out
     assert 'good' not in out
     assert '1 OK; 2 mismatch, 4 missing sum, 1 no metadata json, 1 missing file, 0 error' in out
+
+
+def test_verify_broken_link(test_directory, capsys):
+    """A recorded file that is no longer a regular file is reported, never counted OK."""
+    make_video(test_directory, 'clip')
+    write_file_group_sha256.main([str(test_directory)])
+    (test_directory / 'clip.jpg').unlink()
+    (test_directory / 'clip.jpg').symlink_to(test_directory / 'does-not-exist.jpg')
+    capsys.readouterr()
+
+    assert verify_file_group_sha256.main([str(test_directory)]) == 1
+    out = capsys.readouterr().out
+    assert f'MISSING FILE: {test_directory}/clip.jpg' in out
+    assert '0 OK' in out
+
+
+def test_write_force_keeps_unhashable_sum(test_directory, capsys):
+    """--force does not drop the sum of a file it cannot hash, and the run fails."""
+    make_video(test_directory, 'clip')
+    write_file_group_sha256.main([str(test_directory)])
+    (test_directory / 'clip.jpg').unlink()
+    (test_directory / 'clip.jpg').symlink_to(test_directory / 'does-not-exist.jpg')
+    capsys.readouterr()
+
+    assert write_file_group_sha256.main(['--force', str(test_directory)]) == 1
+    assert read_json(test_directory / 'clip.info.json')['wrolpi']['sha256']['.jpg'] == sha256(b'poster clip')
+    assert f'cannot hash (not a regular file): {test_directory}/clip.jpg' in capsys.readouterr().err
+
+
+def test_missing_path_fails(test_directory, capsys):
+    missing = str(test_directory / 'typo')
+    assert write_file_group_sha256.main([missing]) == 1
+    assert verify_file_group_sha256.main([missing]) == 1
+    assert '1 error' in capsys.readouterr().out
+
+
+def test_part_names(test_directory):
+    """A .part file that is not a yt-dlp download does not abort the walk."""
+    make_video(test_directory, 'clip')
+    for name in ('notes.part', 'file.tar.gz.part', 'clip.description.part'):
+        (test_directory / name).write_text('partial')
+    make_video(test_directory, 'other')
+
+    assert write_file_group_sha256.main([str(test_directory)]) == 0
+    assert write_file_group_sha256.main([str(test_directory / 'other.mp4')]) == 0
+    assert 'wrolpi' in read_json(test_directory / 'other.info.json')
+    # The .part file is part of clip's group, so it is still downloading.
+    assert 'wrolpi' not in read_json(test_directory / 'clip.info.json')
+
+
+def test_ignored_directories(test_directory, capsys):
+    """Hardlinks in tags/ and playlists/ are not rewritten (which would detach them from the real file)."""
+    channel = test_directory / 'videos/channel'
+    make_video(channel, 'clip')
+    for directory in ('tags/Good', 'playlists/Mine'):
+        (test_directory / directory).mkdir(parents=True)
+        (test_directory / directory / 'clip.info.json').hardlink_to(channel / 'clip.info.json')
+        (test_directory / directory / 'clip.mp4').hardlink_to(channel / 'clip.mp4')
+
+    assert write_file_group_sha256.main([str(test_directory)]) == 0
+    assert 'Updated 1 of 1 file group(s)' in capsys.readouterr().out
+    assert 'wrolpi' in read_json(channel / 'clip.info.json')
+    for directory in ('tags/Good', 'playlists/Mine'):
+        assert 'wrolpi' not in read_json(test_directory / directory / 'clip.info.json')
+
+    # Asking for an ignored directory is an error, not a silent success.
+    assert write_file_group_sha256.main(['tags']) == 1
+    assert verify_file_group_sha256.main(['playlists']) == 1

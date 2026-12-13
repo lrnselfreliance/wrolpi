@@ -13,13 +13,39 @@ import _ from "lodash";
  *                against it reads the media root as "nowhere".
  */
 
+/*
+ * The label of one file's progress bar: its status and its path relative to the destination.
+ *
+ * A path that does not fit loses its folders first, so the file name stays readable; the full
+ * path is the tooltip.  The name itself is cut only when it alone is too long.
+ *
+ * The name never shrinks (`flex-shrink: 0`), it is only capped at the room there is.  Sharing
+ * the shrinking between the two, however unevenly, takes a fraction of a pixel from the name,
+ * and that is enough for the browser to replace its end with an ellipsis.
+ */
+const ellipsis = {overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'};
+
+export function UploadProgressLabel({status, path}) {
+    const slash = path.lastIndexOf('/');
+    const folders = path.slice(0, slash + 1);
+    const name = path.slice(slash + 1);
+    return <span title={path} style={{display: 'flex', minWidth: 0, maxWidth: '100%'}}>
+        {status && <span style={{flex: '0 0 auto', whiteSpace: 'pre'}}>{status} </span>}
+        <span style={{display: 'flex', flex: '0 1 auto', minWidth: 0}}>
+            {folders && <span style={{...ellipsis, flex: '0 1 auto', minWidth: 0}}>{folders}</span>}
+            <span style={{...ellipsis, flex: '0 0 auto', maxWidth: '100%'}}>{name}</span>
+        </span>
+    </span>
+}
+
 export function UploadForm({
     askForDestination, destination, setDestination, disabled, inProgress, progresses, overallProgress,
     tagsSelector, overwrite, setOverwrite, getRootProps, getInputProps,
 }) {
     let progressBars;
     if (!_.isEmpty(progresses)) {
-        progressBars = Object.entries(progresses).map(([name, value]) => {
+        // Keyed by each file's relative path, so files that share a name get a bar each.
+        progressBars = Object.entries(progresses).map(([path, value]) => {
             const {percent, status, type} = value;
             let color = 'grey';
             let statusString;
@@ -36,10 +62,12 @@ export function UploadForm({
                 statusString = 'Already Exists:';
             }
 
-            return <Group key={name} align='center' wrap='nowrap' gap='sm'>
-                <Icon name={mimetypeIconName(type, name.toLowerCase())} size='large'/>
-                <Box style={{flex: 1}}>
-                    <Progress percent={percent} color={color} label={`${statusString} ${name}`}/>
+            return <Group key={path} align='center' wrap='nowrap' gap='sm'>
+                <Icon name={mimetypeIconName(type, path.toLowerCase())} size='large'/>
+                {/* `minWidth: 0` lets a long path shrink the bar instead of widening the dialog. */}
+                <Box style={{flex: 1, minWidth: 0}}>
+                    <Progress percent={percent} color={color}
+                              label={<UploadProgressLabel status={statusString} path={path}/>}/>
                 </Box>
             </Group>
         })

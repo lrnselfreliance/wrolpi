@@ -59,6 +59,7 @@ import MapSpeciesPanel, {RANGE_LAYERS, SPECIES_LAYER_PREFIX} from "./MapSpeciesP
 import {DEFAULT_WEAPON} from "../map-shared/fallout/targets.js";
 import {contourInterval, contourThresholds, DEFAULT_TERRAIN_MAX_ZOOM, terrainMaxZoom} from "../map-shared/terrain.js";
 import {quadAt} from "./mapQuads";
+import {formatLatLon, parseCoordinates} from "./mapCoordinates";
 import {
     EXPORT_DPI,
     exportFileName,
@@ -578,9 +579,6 @@ function AddPinDialog({lat, lon, target = false, weapon: initialWeapon = null, o
     </div>;
 }
 
-// Coordinate regex: "45.5, -122.6" or "45.5 -122.6"
-const COORD_REGEX = /^\s*(-?\d+\.?\d*)\s*[,\s]\s*(-?\d+\.?\d*)\s*$/;
-
 function MapSearch({map}) {
     const [query, setQuery] = useState("");
     const [results, setResults] = useState([]);
@@ -607,16 +605,16 @@ function MapSearch({map}) {
             return;
         }
 
-        // Check for coordinate input first.
-        const coordMatch = q.match(COORD_REGEX);
-        if (coordMatch) {
-            const lat = parseFloat(coordMatch[1]);
-            const lon = parseFloat(coordMatch[2]);
-            if (lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
-                setResults([{name: `${lat}, ${lon}`, kind: "coordinates", lat, lon, min_zoom: 0, source: "input"}]);
-                setShowResults(true);
-                return;
-            }
+        // Coordinates in any system are shown, and kept, in decimal degrees.
+        const coordinates = parseCoordinates(q);
+        if (coordinates) {
+            const [lat, lon] = formatLatLon(coordinates.lat, coordinates.lon).split(",").map(Number);
+            setResults([{
+                name: formatLatLon(lat, lon), kind: "coordinates", lat, lon, zoom: coordinates.zoom, min_zoom: 0,
+                source: "input",
+            }]);
+            setShowResults(true);
+            return;
         }
 
         // Get current map center for proximity bias.
@@ -651,7 +649,7 @@ function MapSearch({map}) {
             searchMarker.remove();
         }
 
-        const zoom = result.kind === "coordinates" ? 14 : Math.max(map.getZoom(), 12);
+        const zoom = result.kind === "coordinates" ? result.zoom : Math.max(map.getZoom(), 12);
         map.flyTo({center: [result.lon, result.lat], zoom});
 
         const marker = new maplibregl.Marker({color: "#6435c9"})

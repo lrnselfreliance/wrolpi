@@ -22,6 +22,7 @@ import {Accordion, Header, Icon, Label, Loading, Panel, Stack} from "./ui";
 import {QueryContext} from "../contexts/contexts";
 import {KeyboardShortcutsContext} from "../contexts/KeyboardShortcutsContext";
 import {HeadlineText} from "./Headline";
+import {formatLatLon, parseCoordinates} from "./mapCoordinates";
 
 const SUGGESTED_APPS = [
     {location: '/admin', title: 'Downloads', description: 'View and control your downloads'},
@@ -378,10 +379,8 @@ export function useSearchSuggestions(defaultSearchStr, defaultTagNames, anyTag) 
             results.apps = {name: 'Apps', results: matchingApps.slice(0, 5)};
         }
 
-        // Detect coordinates (e.g., "40.76, -111.89" or "40.76 -111.89").
-        const coordMatch = searchStr && searchStr.trim().match(
-            /^(-?\d+\.?\d*)[,\s]+(-?\d+\.?\d*)$/
-        );
+        // Coordinates in any system (decimal degrees, DMS, UTM, MGRS, State Plane, ...).
+        const coordinates = parseCoordinates(searchStr);
         // Map places suggestion in dropdown.
         if (newSuggestions.mapPlaces > 0) {
             results['map places'] = {
@@ -394,25 +393,17 @@ export function useSearchSuggestions(defaultSearchStr, defaultTagNames, anyTag) 
             };
         }
 
-        if (coordMatch) {
-            const lat = parseFloat(coordMatch[1]);
-            const lon = parseFloat(coordMatch[2]);
-            if (lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
-                // Derive zoom from decimal precision: 0dp=3, 1dp=7, 2dp=10, 3dp=13, 4dp=16, 5+=18
-                const maxDecimals = Math.max(
-                    (coordMatch[1].split('.')[1] || '').length,
-                    (coordMatch[2].split('.')[1] || '').length,
-                );
-                const zoom = Math.min([3, 7, 10, 13, 16, 18][maxDecimals] || 18, 18);
-                results.map = {
-                    name: 'Map', results: [{
-                        type: 'map',
-                        title: `${lat}, ${lon}`,
-                        description: 'View on map',
-                        location: `/map?lat=${lat}&lon=${lon}&z=${zoom}`,
-                    }]
-                };
-            }
+        if (coordinates) {
+            const latLon = formatLatLon(coordinates.lat, coordinates.lon);
+            const [lat, lon] = latLon.split(',');
+            results.map = {
+                name: 'Map', results: [{
+                    type: 'map',
+                    title: latLon,
+                    description: 'View on map',
+                    location: `/map?lat=${lat}&lon=${lon}&z=${coordinates.zoom}`,
+                }]
+            };
         }
 
         setSuggestionsResults(results);

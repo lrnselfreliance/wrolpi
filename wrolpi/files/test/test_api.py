@@ -1027,6 +1027,34 @@ async def test_post_upload_text(test_session, async_client, test_directory, make
 
 
 @pytest.mark.asyncio
+async def test_post_upload_sibling_directory(test_session, async_client, test_directory, make_files_structure,
+                                             make_multipart_form):
+    """A file can be uploaded next to a directory which shares its stem (`page.md` and `page.assets/`)."""
+    make_files_structure(['uploads/page.assets/image.png'])
+
+    contents = 'hello'
+    forms = [
+        dict(name='chunkNumber', value='0'),
+        dict(name='filename', value='page.md'),
+        dict(name='totalChunks', value='0'),
+        dict(name='destination', value='uploads'),
+        dict(name='chunkSize', value=5),
+        dict(name='chunk', value=contents, filename='chunk'),
+    ]
+    body = make_multipart_form(forms)
+    headers = {'Content-Type': 'multipart/form-data; boundary=-----------------------------sanic'}
+    request, response = await async_client.post('/api/files/upload', content=body, headers=headers)
+    assert response.status_code == HTTPStatus.CREATED, response.content.decode()
+
+    assert (test_directory / 'uploads/page.md').read_text() == contents
+    assert (test_directory / 'uploads/page.assets/image.png').is_file()
+    # The directory is not part of the uploaded file's FileGroup.
+    file_group: FileGroup = test_session.query(FileGroup).one()
+    assert file_group.primary_path == test_directory / 'uploads/page.md'
+    assert [i['path'] for i in file_group.my_files()] == [test_directory / 'uploads/page.md']
+
+
+@pytest.mark.asyncio
 async def test_post_upload_new_directory(test_session, async_client, test_directory, make_files_structure,
                                          make_multipart_form,
                                          tag_factory, video_bytes):

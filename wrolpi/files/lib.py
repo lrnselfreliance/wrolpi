@@ -1705,13 +1705,15 @@ def glob_shared_stem(path: pathlib.Path) -> List[pathlib.Path]:
     Example paths: foo.mp4, foo.png, foo.info.json, foobar.txt
     >>> glob_shared_stem(pathlib.Path('foo.mp4'))
     ['foo.mp4', 'foo.png', 'foo.info.json']
+
+    A directory is never a file of a FileGroup, so a directory that shares the stem (`foo.assets/`) is not returned.
     """
     path = path if isinstance(path, pathlib.Path) else pathlib.Path(path)
 
     stem, suffix = split_path_stem_and_suffix(path)
     escaped_stem = glob.escape(stem)
     paths = [pathlib.Path(i) for i in path.parent.glob(f'{escaped_stem}*')
-             if i == path or i.name.startswith(f'{stem}.')]
+             if i == path or (i.name.startswith(f'{stem}.') and not i.is_dir())]
     return paths
 
 

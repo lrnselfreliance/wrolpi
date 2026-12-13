@@ -1081,6 +1081,18 @@ def test_glob_shared_stem(make_files_structure):
     check(vid2j, ['video2 [name].mp4', 'video2 [name].info.json'])
 
 
+def test_glob_shared_stem_ignores_directories(make_files_structure):
+    """A directory which shares a file's stem is not one of the file's FileGroup files."""
+    md, _ = make_files_structure([
+        'page.md',
+        'page.assets/image.png',
+    ])
+    assert [i.name for i in lib.glob_shared_stem(md)] == ['page.md']
+    # The file may not exist yet (it is about to be uploaded), the directory is still not a match.
+    md.unlink()
+    assert lib.glob_shared_stem(md) == []
+
+
 def test_matching_directories(make_files_structure, test_directory):
     make_files_structure([
         'foo/qux/',

@@ -59,6 +59,11 @@ class QBittorrent:
         await self._request('POST', 'app/setPreferences', data={'json': json.dumps(preferences)},
                             timeout=SAVE_TIMEOUT)
 
+    async def critical_log(self) -> List[str]:
+        """The errors qBittorrent has logged since it started (in its WebUI's language)."""
+        messages = await self._get_json('log/main', normal='false', info='false', warning='false', critical='true')
+        return [m['message'] for m in messages]
+
     async def transfer_info(self) -> dict:
         return await self._get_json('transfer/info')
 

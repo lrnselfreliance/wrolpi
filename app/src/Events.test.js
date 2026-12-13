@@ -43,3 +43,15 @@ describe('torrent_refused', () => {
         expect(options.description).toContain('planet was removed');
     });
 });
+
+describe('torrent_not_loaded', () => {
+    it('says which torrent qBittorrent could not load', () => {
+        handleEvents([{event: 'torrent_not_loaded', subject: 'torrents', dt: '2026-12-13',
+            message: 'planet could not be loaded by qBittorrent'}]);
+
+        expect(toast).toHaveBeenCalledTimes(1);
+        const options = toast.mock.calls[0][0];
+        expect(options.title).toBe('Torrent Not Loaded');
+        expect(options.description).toContain('planet could not be loaded');
+    });
+});

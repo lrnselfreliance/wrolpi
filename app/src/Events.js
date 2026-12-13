@@ -66,6 +66,10 @@ export function handleEvents(events) {
             eventToast('Torrent Refused', message, 'error');
         }
 
+        if (event === 'torrent_not_loaded') {
+            eventToast('Torrent Not Loaded', message, 'error');
+        }
+
         if (event === 'map_import_complete') {
             eventToast('Map import completed', message, 'success');
         }

@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Fails when vulture finds dead code that is not in scripts/vulture_baseline.txt.  vulture only
+  # Fails when vulture finds dead code that is not in wrolpi/scripts/vulture_baseline.txt.  vulture only
   # parses the source, so WROLPi's requirements are not installed.
   vulture:
     runs-on: ubuntu-latest

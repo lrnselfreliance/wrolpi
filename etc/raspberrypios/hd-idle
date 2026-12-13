@@ -2,7 +2,7 @@
 #
 # hd-idle watches the I/O counters of every sd* disk (SD cards and NVMe are never touched) and stops one
 # that has been idle for 30 minutes; the next access spins it up again (about 10 seconds).  The disk the system
-# runs from is never stopped: scripts/hd_idle_start.sh adds it at each start.
+# runs from is never stopped: wrolpi/scripts/hd_idle_start.sh adds it at each start.
 #
 # -c ata: the default SCSI stop puts many USB bridges' drives in ATA SLEEP, from which a SMART check
 # (the Controller's, smartd's) wakes the drive without hd-idle noticing, so it is never stopped again.

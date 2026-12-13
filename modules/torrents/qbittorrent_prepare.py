@@ -23,6 +23,11 @@ import subprocess
 
 WEBUI_PORT = 8091
 TUNNEL_INTERFACE = 'vpn0'
+# The largest .torrent file qBittorrent reads, and the largest resume file (BT_backup/*.fastresume): a torrent whose
+# resume file is larger is not loaded when qBittorrent starts.  qBittorrent's own limit is 100 MiB; the resume file of
+# a hybrid (v1 and v2) torrent holds the hash tree of every file, which is larger than that for a few files of several
+# gigabytes each.  This is the most libtorrent can decode.
+TORRENT_FILE_SIZE_LIMIT = 512 * 1024 * 1024
 
 
 def find_uplink() -> tuple[str, str]:
@@ -65,6 +70,7 @@ def prepare(profile: pathlib.Path, address: str, allowed: list[str]) -> pathlib.
         'BitTorrent': {
             'Session\\Interface': TUNNEL_INTERFACE,
             'Session\\InterfaceName': TUNNEL_INTERFACE,
+            'TorrentFileSizeLimit': str(TORRENT_FILE_SIZE_LIMIT),
         },
         # Never run a program (WROLPi also forces these off, and never lets the WebUI change them).
         'AutoRun': {

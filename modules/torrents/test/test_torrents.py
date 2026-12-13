@@ -378,6 +378,18 @@ class TestPrepare:
         assert config['Network']['Cookies'] == '@Invalid()'
         assert 'WebUI\\Port=8091' in path.read_text()
 
+    def test_resume_files_over_100_mib_are_read(self, tmp_path):
+        """qBittorrent reads a torrent's resume file at startup only when it is within its .torrent size limit
+        (100 MiB unless set); a hybrid torrent of large files has a larger one."""
+        path = tmp_path / 'qBittorrent' / 'config' / 'qBittorrent.conf'
+        path.parent.mkdir(parents=True)
+        path.write_text('[BitTorrent]\nTorrentFileSizeLimit=104857600\n')
+        qbittorrent_prepare.prepare(tmp_path, '10.211.0.2', ['10.211.0.1/32'])
+        config = configparser.RawConfigParser(strict=False)
+        config.optionxform = str
+        config.read(path)
+        assert int(config['BitTorrent']['TorrentFileSizeLimit']) == 512 * 1024 * 1024
+
     def test_uplink(self):
         outputs = {
             ('ip', '-j', '-4', 'route', 'show', 'default'):

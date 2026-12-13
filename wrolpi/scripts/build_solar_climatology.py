@@ -7,7 +7,7 @@ app/public/data/solar-climatology.bin, which the React app fetches when the Sola
 This needs the Internet and is run by a developer; WROLPi never runs it.  The output only changes
 when NASA publishes a new climatology period, so regenerating it should be rare.
 
-    python3 scripts/build_solar_climatology.py
+    python3 wrolpi/scripts/build_solar_climatology.py
 
 Downloaded tiles are cached (see --cache), so an interrupted run resumes where it stopped.
 
@@ -40,9 +40,9 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-REPO = pathlib.Path(__file__).resolve().parent.parent
+REPO = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_OUTPUT = REPO / 'app/public/data/solar-climatology.bin'
-DEFAULT_CACHE = REPO / 'scripts/.solar_climatology_cache'
+DEFAULT_CACHE = REPO / 'wrolpi/scripts/.solar_climatology_cache'
 
 API = 'https://power.larc.nasa.gov/api/temporal/climatology/regional'
 # The regional endpoint accepts at most a 10° x 10° box and one parameter per request.

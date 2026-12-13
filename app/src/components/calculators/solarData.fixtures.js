@@ -1,6 +1,6 @@
 import {cellIndex, COLUMNS, PARAMETERS, ROWS} from "./solarData";
 
-// Build a climatology file for tests, the same format scripts/build_solar_climatology.py writes.
+// Build a climatology file for tests, the same format wrolpi/scripts/build_solar_climatology.py writes.
 // `valueAt(key, month, latitude, longitude)` returns the value for a cell center, or null for no data.
 export function encodeClimatology(valueAt) {
     const header = 8;

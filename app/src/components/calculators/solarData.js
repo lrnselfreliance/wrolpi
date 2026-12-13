@@ -1,7 +1,7 @@
 import React from "react";
 
 // Offline solar climatology for the Solar calculator: NASA POWER's 2001-2020 monthly averages on a
-// 1° grid, built by scripts/build_solar_climatology.py.  The format is described in that script and
+// 1° grid, built by wrolpi/scripts/build_solar_climatology.py.  The format is described in that script and
 // must match PARAMETERS below.  The file is only fetched when the calculator opens.
 
 export const CLIMATOLOGY_URL = `${process.env.PUBLIC_URL || ''}/data/solar-climatology.bin`;

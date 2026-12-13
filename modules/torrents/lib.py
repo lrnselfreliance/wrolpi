@@ -445,20 +445,31 @@ class ReconcileState:
     seen in qBittorrent; one never seen is being added, or must be added."""
     seen: set = field(default_factory=set)
     missing_since: dict = field(default_factory=dict)
-    # Those qBittorrent could not load when it started, which the user has been told of.
+    # When (time.time()) each torrent was last in qBittorrent.
+    last_seen: dict = field(default_factory=dict)
+    # Those qBittorrent could not load when it started, and has not loaded since.
     not_loaded: set = field(default_factory=set)
 
 
 RECONCILE_STATE = ReconcileState()
 
 
-async def failed_to_load(client: QBittorrent, slugs: set) -> set:
-    """Those of `slugs` qBittorrent could not load when it started (e.g. a resume file it cannot read): it logs an
-    error naming each.  qBittorrent keeps the resume data of such a torrent, and loads it at a later start if it can."""
-    if not slugs:
-        return set()
+async def failed_to_load(client: QBittorrent, missing: set, state: ReconcileState) -> set:
+    """Those of the `missing` torrents qBittorrent could not load when it started (e.g. a resume file it cannot read).
+    qBittorrent keeps the resume data of such a torrent, and loads it at a later start if it can.
+
+    qBittorrent logs an error naming a torrent it could not load.  It logs other errors naming a torrent it has loaded
+    (e.g. its resume data could not be saved), so only an error logged since the torrent was last in qBittorrent
+    counts.  Its log keeps only the newest messages, so a torrent which failed to load is that until qBittorrent has
+    it again, whether or not the error is still in the log."""
+    known = state.not_loaded & missing
+    unknown = missing - known
+    if not unknown:
+        return known
     messages = await client.critical_log()
-    return {slug for slug in slugs if any(slug in message for message in messages)}
+    return known | {slug for slug in unknown
+                    if any(slug in message and timestamp >= state.last_seen.get(slug, 0)
+                           for timestamp, message in messages)}
 
 
 async def reconcile(client: QBittorrent, wrol_mode: bool, state: ReconcileState = None) -> dict:
@@ -501,8 +512,10 @@ async def reconcile(client: QBittorrent, wrol_mode: bool, state: ReconcileState 
             await client.delete([slug], delete_files=False)
             done['removed'].append(slug)
             state.seen.discard(slug)
+            state.last_seen.pop(slug, None)
             continue
         state.seen.add(slug)
+        state.last_seen[slug] = time.time()
 
         save_path = save_path_of(entity)
         if pathlib.Path(torrent['save_path']) != pathlib.Path(save_path) \
@@ -550,24 +563,24 @@ async def reconcile(client: QBittorrent, wrol_mode: bool, state: ReconcileState 
     now = time.monotonic()
     missing = entities.keys() - torrents.keys()
     state.missing_since = {slug: since for slug, since in state.missing_since.items() if slug in missing}
-    not_loaded = await failed_to_load(client, missing)
-    state.not_loaded &= not_loaded
-    for slug in missing:
-        if slug in not_loaded:
-            # Not removed in the WebUI, so not forgotten; not added again, which would replace the resume data (which
-            # files to download, what is downloaded) qBittorrent may yet load.
-            if slug not in state.not_loaded:
-                state.not_loaded.add(slug)
-                name = entities[slug]['name']
-                logger.error(f'qBittorrent could not load torrent {name} ({slug}); see its log')
-                Events.send_torrent_not_loaded(
-                    f"{name} could not be loaded by qBittorrent, and is not downloading or seeding.  "
-                    f"qBittorrent's log says why.")
-                done['not_loaded'].append(slug)
-        elif slug in state.seen:
+    state.not_loaded &= missing
+    not_loaded = await failed_to_load(client, missing, state)
+    # Not removed in the WebUI, so not forgotten; not added again, which would replace the resume data (which files to
+    # download, what is downloaded) qBittorrent may yet load.
+    if newly := sorted(not_loaded - state.not_loaded):
+        state.not_loaded |= not_loaded
+        names = ', '.join(entities[slug]['name'] for slug in newly)
+        logger.error(f'qBittorrent could not load these torrents; see its log: {names} ({", ".join(newly)})')
+        # One event for them all: only the newest event of a subject is shown.
+        Events.send_torrent_not_loaded(
+            f"qBittorrent could not load: {names}.  Not downloading or seeding; qBittorrent's log says why.")
+        done['not_loaded'].extend(newly)
+    for slug in missing - not_loaded:
+        if slug in state.seen:
             # Removed in the WebUI.
             config.delete(slug)
             state.seen.discard(slug)
+            state.last_seen.pop(slug, None)
             done['forgotten'].append(slug)
         elif now - state.missing_since.setdefault(slug, now) >= ADD_GRACE_SECONDS:
             # Never shown by qBittorrent: its add failed, or the config was restored.

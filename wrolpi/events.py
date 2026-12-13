@@ -62,7 +62,8 @@ class Events:
 
     @staticmethod
     def send_torrent_not_loaded(message: str):
-        send_event('torrent_not_loaded', message, subject='torrents')
+        # Not the subject of `torrent_refused`: only the newest event of a subject is shown.
+        send_event('torrent_not_loaded', message, subject='torrents_not_loaded')
 
     @staticmethod
     def send_user_notify(message: str, url: str = None):

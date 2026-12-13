@@ -34,7 +34,7 @@ class FakeQBittorrent:
                                                  'current_network_interface': 'vpn0'})
         self.metadata = metadata
         self.calls = []
-        # The errors qBittorrent has logged since it started.
+        # The errors in qBittorrent's log: (timestamp, message).
         self.critical_messages = []
         # The torrent creator: the .torrent it makes, and the statuses it reports in turn.
         self.created = created

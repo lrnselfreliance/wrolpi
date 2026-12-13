@@ -1,4 +1,4 @@
-// Generated from the EPSG database by scripts/generate_state_plane_zones.py; do not edit by hand.
+// Generated from the EPSG database by wrolpi/scripts/build_state_plane_zones.py; do not edit by hand.
 // NAD83 State Plane Coordinate System zones; lengths are meters, angles are degrees.
 // `foot` is the foot a zone's coordinates are given in when written in feet.
 export const STATE_PLANE_ZONES = [

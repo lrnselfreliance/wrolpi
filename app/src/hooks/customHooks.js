@@ -1855,6 +1855,18 @@ export const useSearchDate = () => {
     return {dateRange: [fromDate, toDate], setDates, months, clearDate, isEmpty}
 }
 
+/**
+ * Where an uploading file will land, relative to the upload destination: `docs/install/index.md`.
+ *
+ * This is what identifies a file in an upload.  A dropped folder often holds several files with the same
+ * name (`index.md` in every sub-folder), so the name alone does not.
+ */
+export const uploadRelativePath = (file) => {
+    const path = file.path || file.webkitRelativePath || file.name || '';
+    // A dropped file arrives as `./name` or `/folder/name` depending on the browser.
+    return path.replace(/^(\.?\/)+/, '');
+}
+
 export const useUploadFile = () => {
     const [files, setFiles] = useState([]);
     const [progresses, setProgresses] = useState({});
@@ -1866,9 +1878,10 @@ export const useUploadFile = () => {
     const [overallProgress, setOverallProgress] = useState(0);
     const [inProgress, setInProgress] = useState(false);
 
-    const handleProgress = (name, chunk, totalChunks, status, type) => {
+    // Progress is kept per relative path, never per name: files of the same name would share one entry.
+    const handleProgress = (file, chunk, totalChunks, status) => {
         const percent = Math.round((100 * chunk) / totalChunks);
-        const newProgress = {[name]: {percent, status, type}};
+        const newProgress = {[uploadRelativePath(file)]: {percent, status, type: file.type}};
 
         setProgresses(prevState => {
             const updatedProgresses = {...prevState, ...newProgress};
@@ -1876,7 +1889,7 @@ export const useUploadFile = () => {
             // Calculate total uploaded size based on all files' progress
             let totalUploaded = 0;
             files.forEach(file => {
-                const fileProgress = updatedProgresses[file.name];
+                const fileProgress = updatedProgresses[uploadRelativePath(file)];
                 if (fileProgress) {
                     const chunkSize = 10 * 1024 * 1024; // 10MB - same as in doUpload
                     const fileSize = file.size;
@@ -1911,7 +1924,7 @@ export const useUploadFile = () => {
         let newTotalSize = 0;
 
         newFiles.forEach(file => {
-            newProgresses = {...newProgresses, [file.name]: {percent: 0, status: 'pending'}};
+            newProgresses = {...newProgresses, [uploadRelativePath(file)]: {percent: 0, status: 'pending'}};
             newTotalSize += file.size;
         });
 
@@ -1981,7 +1994,7 @@ export const useUploadFile = () => {
                             if (chunkXhr.readyState === 4) {
                                 if (chunkXhr.status === 200 || chunkXhr.status === 416) {
                                     const data = JSON.parse(chunkXhr.responseText);
-                                    handleProgress(file.name, currentChunkNum, totalChunks, 'pending', file.type);
+                                    handleProgress(file, currentChunkNum, totalChunks, 'pending');
                                     const expectedChunk = data['expected_chunk'];
                                     if (chunkXhr.status === 416) {
                                         console.warn(`Server requested a different chunk ${currentChunkNum}`);
@@ -1992,18 +2005,18 @@ export const useUploadFile = () => {
                                         uploadNextChunk(expectedChunk, 0);
                                     }
                                 } else if (chunkXhr.status === 201) {
-                                    handleProgress(file.name, totalChunks, totalChunks, 'complete', file.type);
+                                    handleProgress(file, totalChunks, totalChunks, 'complete');
                                     console.info(`Uploading of ${file.path} completed.`);
                                     resolve(); // File upload completed successfully
                                 } else if (chunkXhr.status === 400) {
-                                    handleProgress(file.name, totalChunks, totalChunks, 'conflicting', file.type);
+                                    handleProgress(file, totalChunks, totalChunks, 'conflicting');
                                     const data = JSON.parse(chunkXhr.responseText);
                                     if (data['code'] === 'FILE_UPLOAD_FAILED') {
                                         console.error('File already exists. Giving up.');
                                         reject(new Error('File already exists'));
                                     }
                                 } else {
-                                    handleProgress(file.name, totalChunks, totalChunks, 'failed', file.type);
+                                    handleProgress(file, totalChunks, totalChunks, 'failed');
                                     console.error(`Failed to upload chunk ${currentChunkNum}. Giving up.`);
                                     reject(new Error(`Failed to upload chunk ${currentChunkNum}`));
                                 }

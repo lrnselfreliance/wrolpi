@@ -1,6 +1,6 @@
 import React from 'react';
 import {screen} from '@testing-library/react';
-import {UploadModal} from './Upload';
+import {UploadModal, UploadProgressLabel} from './Upload';
 import {renderWithProviders} from '../test-utils';
 
 const mockUseUploadFile = {
@@ -86,5 +86,51 @@ describe('one upload dialog, two entry points', () => {
         render(<UploadModal open={true} onClose={() => {}}/>);
 
         expect(mockUseUploadFile.doClear).toHaveBeenCalled();
+    });
+});
+
+/*
+ * A dropped folder holds many files of the same name.  Each is its own bar, told apart by its
+ * path under the destination.
+ */
+describe('upload progress bars', () => {
+    afterEach(() => {
+        mockUseUploadFile.progresses = {};
+    });
+
+    it('shows one bar per file, labelled with its relative path', () => {
+        mockUseUploadFile.progresses = {
+            'docs/install/index.md': {percent: 100, status: 'complete', type: 'text/markdown'},
+            'docs/models/index.md': {percent: 0, status: 'pending', type: 'text/markdown'},
+        };
+        render(<UploadModal open={true} onClose={() => {}} destination='uploads'/>);
+
+        expect(screen.getByTitle('docs/install/index.md')).toHaveTextContent('Complete: docs/install/index.md');
+        expect(screen.getByTitle('docs/models/index.md')).toHaveTextContent('Pending: docs/models/index.md');
+    });
+
+    /*
+     * jsdom does no layout, so what is pinned is the arrangement that produces the truncation:
+     * the folders give way (with an ellipsis) long before the name, and the tooltip is whole.
+     */
+    it('truncates the folders of a long path before the file name', () => {
+        const path = 'a/very/long/path/of/many/nested/folders/that/does/not/fit/the/bar/index.md';
+        render(<UploadProgressLabel status='Pending:' path={path}/>);
+
+        const folders = screen.getByText('a/very/long/path/of/many/nested/folders/that/does/not/fit/the/bar/');
+        const name = screen.getByText('index.md');
+        expect(folders).toHaveStyle({textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap'});
+        expect(name).toHaveStyle({textOverflow: 'ellipsis', overflow: 'hidden'});
+        // The folders shrink; the name does not, it is only capped at the room there is.
+        expect(folders.style.flexShrink).toBe('1');
+        expect(name.style.flexShrink).toBe('0');
+        expect(name).toHaveStyle({maxWidth: '100%'});
+        expect(screen.getByTitle(path)).toBeInTheDocument();
+    });
+
+    it('labels a file at the top of the upload with just its name', () => {
+        render(<UploadProgressLabel status='Complete:' path='notes.txt'/>);
+
+        expect(screen.getByTitle('notes.txt')).toHaveTextContent('Complete: notes.txt');
     });
 });

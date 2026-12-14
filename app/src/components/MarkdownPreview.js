@@ -5,11 +5,35 @@ import {useLocalStorage} from "./Common";
 import {Button, ButtonGroup, Loading, Message} from "./ui";
 
 /*
- * Raw HTML in the file is escaped, not parsed: markdown files arrive with downloads, and the preview
- * renders on the API's origin.  `validateLink` (on by default) refuses javascript:, vbscript:, file:,
- * and non-image data: URLs.  DOMPurify runs anyway, so neither guard is the only one.
+ * Markdown files arrive with downloads, and the preview renders on the API's origin, so the rendered
+ * HTML is sanitized twice over:
+ *  - Raw HTML in the file is parsed (exported docs use <figure>, <img>, <details>, tables), but only the
+ *    tags and attributes allowed below survive DOMPurify; nothing else that can load a resource does.
+ *  - Nothing loads from another site.  `<img>` is the only element that loads anything, and it may only
+ *    load from this WROLPi (a /media/ URL) or an embedded data:image; any other image becomes a link.
+ *    `style` survives only as markdown's table alignment, so CSS cannot url() a resource either.
+ * `validateLink` (on by default) refuses javascript:, vbscript:, file:, and non-image data: URLs in
+ * markdown syntax; DOMPurify refuses them in HTML.
  */
-const markdown = new MarkdownIt({html: false, linkify: true});
+const markdown = new MarkdownIt({html: true, linkify: true});
+
+const purify = DOMPurify(window);
+
+const ALLOWED_TAGS = [
+    'a', 'abbr', 'b', 'blockquote', 'br', 'caption', 'code', 'col', 'colgroup', 'dd', 'del', 'details', 'div',
+    'dl', 'dt', 'em', 'figcaption', 'figure', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'i', 'img', 'ins', 'kbd',
+    'li', 'mark', 'ol', 'p', 'pre', 's', 'small', 'span', 'strong', 'sub', 'summary', 'sup', 'table', 'tbody',
+    'td', 'tfoot', 'th', 'thead', 'tr', 'u', 'ul',
+];
+// No srcset, poster, background, or id (DOM clobbering); `style` and `class` are narrowed in `restrictToLocal`.
+const ALLOWED_ATTR = [
+    'align', 'alt', 'class', 'colspan', 'height', 'href', 'open', 'rel', 'rowspan', 'src', 'start', 'style',
+    'target', 'title', 'type', 'width',
+];
+// The only styles markdown-it writes (table column alignment), and the only classes (fenced code language).
+const TABLE_ALIGN_STYLE = /^text-align:\s*(left|right|center);?$/;
+const CODE_LANGUAGE_CLASS = /^language-[\w+-]+$/;
+const WEB_URL = /^(https?:)?\/\//i;
 
 // A URL with a scheme (https:, mailto:, ...) points somewhere other than the media directory.
 const URL_WITH_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
@@ -56,7 +80,7 @@ function openInNewTab(token) {
 
 /** An image the preview may load: one served by this WROLPi, or embedded in the file. */
 function isLocalImage(src) {
-    return !src || src.startsWith('data:') || (src.startsWith('/') && !src.startsWith('//'));
+    return !src || /^data:image\//i.test(src) || (src.startsWith('/') && !src.startsWith('//'));
 }
 
 /**
@@ -101,10 +125,69 @@ markdown.core.ruler.push('wrolpi_media_urls', (state) => {
     }
 });
 
+/** Replace a remote <img> written as HTML with a link to it, as `replaceRemoteImage` does for markdown. */
+function replaceRemoteImageElement(img) {
+    const src = img.getAttribute('src');
+    const label = img.getAttribute('alt') || src;
+    if (!WEB_URL.test(src) || img.closest('a')) {
+        // Inside a link, the image becomes the outer link's text; links cannot nest.
+        img.replaceWith(img.ownerDocument.createTextNode(img.closest('a') ? label : ''));
+        return;
+    }
+    const a = img.ownerDocument.createElement('a');
+    a.setAttribute('href', src);
+    a.textContent = label;
+    img.replaceWith(a);
+}
+
+/**
+ * Apply the markdown URL rules to sanitized HTML, which also holds the file's raw HTML: relative URLs
+ * resolve against the file, only local images load, and links open in a new tab.
+ */
+function restrictToLocal(root, fileURL) {
+    for (const el of root.querySelectorAll('[style]')) {
+        if (!(['TD', 'TH'].includes(el.tagName) && TABLE_ALIGN_STYLE.test(el.getAttribute('style').trim()))) {
+            el.removeAttribute('style');
+        }
+    }
+    for (const el of root.querySelectorAll('[class]')) {
+        if (!(el.tagName === 'CODE' && CODE_LANGUAGE_CLASS.test(el.getAttribute('class')))) {
+            el.removeAttribute('class');
+        }
+    }
+    for (const img of root.querySelectorAll('img[src]')) {
+        const resolved = resolveRelativeURL(img.getAttribute('src'), fileURL);
+        if (resolved === null) {
+            img.removeAttribute('src');
+        } else if (isLocalImage(resolved)) {
+            img.setAttribute('src', resolved);
+        } else {
+            replaceRemoteImageElement(img);
+        }
+    }
+    for (const a of root.querySelectorAll('a')) {
+        const href = a.getAttribute('href');
+        const resolved = resolveRelativeURL(href, fileURL);
+        if (resolved === null) {
+            a.removeAttribute('href');
+        } else if (resolved) {
+            a.setAttribute('href', resolved);
+        }
+        a.removeAttribute('target');
+        a.removeAttribute('rel');
+        if (resolved && !resolved.startsWith('#')) {
+            a.setAttribute('target', '_blank');
+            a.setAttribute('rel', 'noopener noreferrer');
+        }
+    }
+}
+
 /** Render markdown to sanitized HTML.  Relative URLs resolve against `fileURL`, the file's /media/ URL. */
 export function renderMarkdown(text, fileURL) {
     const html = markdown.render(text, {fileURL});
-    return DOMPurify.sanitize(html, {ADD_ATTR: ['target']});
+    const body = purify.sanitize(html, {ALLOWED_TAGS, ALLOWED_ATTR, RETURN_DOM: true});
+    restrictToLocal(body, fileURL);
+    return body.innerHTML;
 }
 
 export function isMarkdownFile(mimetype, lowerPath) {

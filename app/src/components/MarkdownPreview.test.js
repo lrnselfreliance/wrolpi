@@ -38,12 +38,106 @@ describe('renderMarkdown', () => {
         expect(div.querySelectorAll('table td')).toHaveLength(2);
     });
 
-    test('raw HTML in the file is shown as text, never parsed', () => {
-        const div = renderToDOM('<script>alert(1)</script>\n\n<img src=x onerror="alert(2)">');
+    test('scripts and event handlers in raw HTML are removed', () => {
+        const div = renderToDOM('<script>alert(1)</script>\n\n<img src=x.png onerror="alert(2)">'
+            + '\n\n<a href="javascript:alert(3)">x</a>');
 
         expect(div.querySelector('script')).toBeNull();
+        expect(div.textContent).not.toContain('alert(1)');
+        const img = div.querySelector('img');
+        expect(img.hasAttribute('onerror')).toBe(false);
+        expect(img.getAttribute('src')).toBe('/media/notes/water/x.png');
+        expect(div.querySelector('a').hasAttribute('href')).toBe(false);
+    });
+
+    test('an exported figure shows its relative image and caption', () => {
+        // The way GitBook and similar exports embed screenshots.
+        const div = renderToDOM('<figure><img src="docs.assets/pump-1a2b.png" alt="pump" width="563">'
+            + '<figcaption><p>A hand pump.</p></figcaption></figure>');
+
+        const img = div.querySelector('figure img');
+        expect(img.getAttribute('src')).toBe('/media/notes/water/docs.assets/pump-1a2b.png');
+        expect(img.getAttribute('width')).toBe('563');
+        expect(div.querySelector('figcaption').textContent).toBe('A hand pump.');
+    });
+
+    test('raw HTML tables, details, and inline formatting are rendered', () => {
+        const div = renderToDOM('<table><tr><td colspan="2"><strong>Qwen</strong></td></tr></table>\n\n'
+            + '<details><summary>More</summary>\n\nHidden *text*\n\n</details>\n\nH<sub>2</sub>O <kbd>Ctrl</kbd>');
+
+        expect(div.querySelector('td').getAttribute('colspan')).toBe('2');
+        expect(div.querySelector('td strong').textContent).toBe('Qwen');
+        expect(div.querySelector('details summary').textContent).toBe('More');
+        expect(div.querySelector('details em').textContent).toBe('text');
+        expect(div.querySelector('sub').textContent).toBe('2');
+        expect(div.querySelector('kbd').textContent).toBe('Ctrl');
+    });
+
+    test.each([
+        ['https://tracker.example/pixel.gif'],
+        ['http://tracker.example/pixel.gif'],
+        ['//tracker.example/pixel.gif'],
+    ])('an HTML image from another site (%s) is not loaded, it becomes a link', (src) => {
+        const div = renderToDOM(`<p><img src="${src}" alt="pixel"></p>`);
+
         expect(div.querySelector('img')).toBeNull();
-        expect(div.textContent).toContain('<script>alert(1)</script>');
+        const a = div.querySelector('a');
+        expect(a.getAttribute('href')).toBe(src);
+        expect(a.textContent).toBe('pixel');
+        expect(a.getAttribute('target')).toBe('_blank');
+        expect(a.getAttribute('rel')).toBe('noopener noreferrer');
+    });
+
+    test('an HTML image from another site inside an HTML link becomes the link text', () => {
+        const div = renderToDOM('<a href="https://ci.example/project"><img src="https://ci.example/badge.svg" alt="build"></a>');
+
+        expect(div.querySelector('img')).toBeNull();
+        const links = div.querySelectorAll('a');
+        expect(links).toHaveLength(1);
+        expect(links[0].textContent).toBe('build');
+        expect(links[0].getAttribute('target')).toBe('_blank');
+    });
+
+    test('an HTML image or link that climbs out of the media directory loses its URL', () => {
+        const div = renderToDOM('<img src="../../../../etc/x.png"> <a href="../../../api/status">api</a>');
+
+        expect(div.querySelector('img').hasAttribute('src')).toBe(false);
+        expect(div.querySelector('a').hasAttribute('href')).toBe(false);
+    });
+
+    test('nothing else that loads a resource survives', () => {
+        const div = renderToDOM([
+            '<img src="a.png" srcset="https://tracker.example/1x.png 1x" style="background:url(https://t.example/s)">',
+            '<div style="background-image:url(https://t.example/d)" class="mantine-Modal-root">x</div>',
+            '<video src="https://t.example/v.mp4" poster="https://t.example/p.png"></video>',
+            '<audio src="https://t.example/a.mp3"></audio>',
+            '<picture><source srcset="https://t.example/p.webp"></picture>',
+            '<iframe src="https://t.example/f"></iframe>',
+            '<object data="https://t.example/o"></object><embed src="https://t.example/e">',
+            '<link rel="stylesheet" href="https://t.example/s.css"><style>body{background:url(https://t.example/c)}</style>',
+            '<svg><image href="https://t.example/i.png"/></svg>',
+            '<table background="https://t.example/t.png"><tr><td>x</td></tr></table>',
+            '<form action="https://t.example/f"><input src="https://t.example/i.png" type="image"></form>',
+            '<base href="https://t.example/">',
+        ].join('\n'));
+
+        expect(div.innerHTML).not.toContain('example');
+        expect(div.querySelector('img').getAttribute('src')).toBe('/media/notes/water/a.png');
+        expect(div.querySelector('[style], [class], [srcset]')).toBeNull();
+    });
+
+    test('markdown table alignment and code language survive the style and class rules', () => {
+        const div = renderToDOM('| a |\n|--:|\n| 1 |\n\n```js\nx\n```');
+
+        expect(div.querySelector('td').getAttribute('style')).toBe('text-align:right');
+        expect(div.querySelector('code').getAttribute('class')).toBe('language-js');
+    });
+
+    test('a non-image data URL in HTML does not load', () => {
+        const div = renderToDOM('<img src="data:text/html;base64,PHNjcmlwdD4=">');
+
+        expect(div.querySelector('img')).toBeNull();
+        expect(div.querySelector('a')).toBeNull();
     });
 
     test('script URLs are not turned into links', () => {

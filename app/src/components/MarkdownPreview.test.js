@@ -170,6 +170,16 @@ describe('renderMarkdown', () => {
         expect(links[2].getAttribute('href')).toBe('mailto:a@b.c');
     });
 
+    test('links written back to back are separated, once their button styling is gone', () => {
+        // GitBook exports a row of buttons as adjacent <a class="button"> with no space between them.
+        const p = renderToDOM('<a href="https://a.example/">Download</a><a href="https://b.example/">Features</a>'
+            + '<a href="https://c.example/">GitHub</a>\n\n[x](https://x.example/), [y](https://y.example/)')
+            .querySelectorAll('p');
+
+        expect(p[0].textContent).toBe('Download Features GitHub');
+        expect(p[1].textContent).toBe('x, y');
+    });
+
     test('markdown table alignment and code language survive the style and class rules', () => {
         const div = renderToDOM('| a |\n|--:|\n| 1 |\n\n```js\nx\n```');
 

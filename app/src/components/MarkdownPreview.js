@@ -131,6 +131,11 @@ function restrictToLocal(root, fileURL) {
     }
     for (const a of root.querySelectorAll('a')) {
         restrictLink(a, fileURL);
+        // Exports write a row of buttons as links back to back; without the button styling they would run
+        // together as one word.
+        if (a.nextSibling?.nodeName === 'A') {
+            a.after(a.ownerDocument.createTextNode(' '));
+        }
     }
 }
 

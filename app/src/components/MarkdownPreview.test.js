@@ -1,6 +1,13 @@
 import React from 'react';
 import {fireEvent, screen, waitFor} from '@testing-library/react';
-import {isMarkdownFile, MarkdownPreview, renderMarkdown} from './MarkdownPreview';
+import {
+    isMarkdownFile,
+    MarkdownPreview,
+    PREVIEW_SANDBOX,
+    previewCSP,
+    previewDocument,
+    renderMarkdown,
+} from './MarkdownPreview';
 import {renderUI} from '../test-utils';
 
 const FILE_URL = '/media/notes/water/storage.md';
@@ -11,6 +18,13 @@ const renderToDOM = (text, fileURL = FILE_URL) => {
     div.innerHTML = renderMarkdown(text, fileURL);
     return div;
 };
+
+// URLs are written back as the browser's URL parser normalizes them (a scheme-relative URL gains a scheme).
+const normalized = (url) => new URL(url, window.location.href).href;
+
+/** The document inside the preview frame; jsdom does not render srcdoc, so parse it. */
+const frameDocument = () => new DOMParser().parseFromString(
+    screen.getByTestId('markdown-frame').getAttribute('srcdoc'), 'text/html');
 
 describe('renderMarkdown', () => {
     test('formats headings, emphasis, lists, code, and tables', () => {
@@ -82,7 +96,7 @@ describe('renderMarkdown', () => {
 
         expect(div.querySelector('img')).toBeNull();
         const a = div.querySelector('a');
-        expect(a.getAttribute('href')).toBe(src);
+        expect(a.getAttribute('href')).toBe(normalized(src));
         expect(a.textContent).toBe('pixel');
         expect(a.getAttribute('target')).toBe('_blank');
         expect(a.getAttribute('rel')).toBe('noopener noreferrer');
@@ -126,6 +140,36 @@ describe('renderMarkdown', () => {
         expect(div.querySelector('[style], [class], [srcset]')).toBeNull();
     });
 
+    test.each([
+        // Browsers read a backslash as a slash, and drop tabs and newlines, so each is //tracker.example.
+        ['/\\tracker.example/pixel.gif'],
+        ['\\\\tracker.example/pixel.gif'],
+        ['/&#9;/tracker.example/pixel.gif'],
+        ['/&#10;/tracker.example/pixel.gif'],
+        ['&#9;//tracker.example/pixel.gif'],
+    ])('an image that only looks local (%s) is not loaded', (src) => {
+        const div = renderToDOM(`<img src="${src}" alt="pixel">`);
+
+        expect(div.querySelector('img')).toBeNull();
+        // The link carries the URL the browser would have loaded, not the disguise.
+        expect(div.querySelector('a').getAttribute('href')).toBe(normalized('//tracker.example/pixel.gif'));
+    });
+
+    test('an image on this WROLPi but outside the media directory is not loaded', () => {
+        const div = renderToDOM('<img src="/api/status"> <img src="/media/../api/status">');
+
+        expect(div.querySelectorAll('img[src]')).toHaveLength(0);
+    });
+
+    test('links only use web and mail schemes', () => {
+        const links = renderToDOM('<a href="ftp://h/x">a</a> <a href="tel:1">b</a> <a href="mailto:a@b.c">c</a>')
+            .querySelectorAll('a');
+
+        expect(links[0].hasAttribute('href')).toBe(false);
+        expect(links[1].hasAttribute('href')).toBe(false);
+        expect(links[2].getAttribute('href')).toBe('mailto:a@b.c');
+    });
+
     test('markdown table alignment and code language survive the style and class rules', () => {
         const div = renderToDOM('| a |\n|--:|\n| 1 |\n\n```js\nx\n```');
 
@@ -136,7 +180,7 @@ describe('renderMarkdown', () => {
     test('a non-image data URL in HTML does not load', () => {
         const div = renderToDOM('<img src="data:text/html;base64,PHNjcmlwdD4=">');
 
-        expect(div.querySelector('img')).toBeNull();
+        expect(div.querySelector('img[src]')).toBeNull();
         expect(div.querySelector('a')).toBeNull();
     });
 
@@ -178,7 +222,7 @@ describe('renderMarkdown', () => {
 
         expect(div.querySelector('img')).toBeNull();
         const a = div.querySelector('a');
-        expect(a.getAttribute('href')).toBe(src);
+        expect(a.getAttribute('href')).toBe(normalized(src));
         expect(a.textContent).toBe('pixel');
         expect(a.getAttribute('target')).toBe('_blank');
         expect(a.getAttribute('rel')).toBe('noopener noreferrer');
@@ -212,6 +256,7 @@ describe('renderMarkdown', () => {
     test('external links open in a new tab without an opener', () => {
         const a = renderToDOM('<https://example.com/page>').querySelector('a');
 
+
         expect(a.getAttribute('href')).toBe('https://example.com/page');
         expect(a.getAttribute('target')).toBe('_blank');
         expect(a.getAttribute('rel')).toBe('noopener noreferrer');
@@ -223,6 +268,40 @@ describe('renderMarkdown', () => {
         expect(root.getAttribute('href')).toBe('/files');
         expect(fragment.getAttribute('href')).toBe('#top');
         expect(fragment.hasAttribute('target')).toBe(false);
+    });
+});
+
+describe('preview frame', () => {
+    test('the sandbox allows no script and gives the frame no origin of its own', () => {
+        const tokens = PREVIEW_SANDBOX.split(/\s+/);
+
+        expect(tokens).not.toContain('allow-scripts');
+        expect(tokens).not.toContain('allow-same-origin');
+        expect(tokens).not.toContain('allow-top-navigation');
+        expect(tokens).not.toContain('allow-forms');
+    });
+
+    test('the CSP allows only media and embedded images, and inline styles', () => {
+        const directives = Object.fromEntries(previewCSP('https://wrolpi.local:8443').split(';')
+            .map(d => d.trim().split(/\s+/)).map(([name, ...values]) => [name, values]));
+
+        expect(directives).toEqual({
+            'default-src': ["'none'"],
+            'img-src': ['https://wrolpi.local:8443/media/', 'data:'],
+            'style-src': ["'unsafe-inline'"],
+            'base-uri': ["'none'"],
+            'form-action': ["'none'"],
+        });
+    });
+
+    test('the CSP is the first thing in the document, before any content it governs', () => {
+        const doc = new DOMParser().parseFromString(previewDocument('<p>x</p>'), 'text/html');
+
+        const first = doc.head.firstElementChild;
+        expect(first.getAttribute('charset')).toBe('utf-8');
+        const csp = first.nextElementSibling;
+        expect(csp.getAttribute('http-equiv')).toBe('Content-Security-Policy');
+        expect(csp.getAttribute('content')).toBe(previewCSP());
     });
 });
 
@@ -244,28 +323,47 @@ describe('MarkdownPreview', () => {
     test('fetches the file and shows it formatted', async () => {
         renderUI(<MarkdownPreview url={FILE_URL}/>);
 
-        const heading = await screen.findByRole('heading', {name: 'Water storage'});
-        expect(heading.tagName).toBe('H1');
+        const frame = await screen.findByTestId('markdown-frame');
+        expect(frame.tagName).toBe('IFRAME');
+        expect(frame.getAttribute('sandbox')).toBe(PREVIEW_SANDBOX);
+        expect(frameDocument().querySelector('.markdown-body h1').textContent).toBe('Water storage');
         expect(global.fetch).toHaveBeenCalledWith(FILE_URL, expect.anything());
     });
 
     test('Raw shows the unformatted source, and the choice is remembered', async () => {
         const {unmount} = renderUI(<MarkdownPreview url={FILE_URL}/>);
-        await screen.findByRole('heading', {name: 'Water storage'});
+        await screen.findByTestId('markdown-frame');
 
         fireEvent.click(screen.getByRole('button', {name: 'Raw'}));
 
-        expect(screen.queryByRole('heading')).toBeNull();
+        expect(screen.queryByTestId('markdown-frame')).toBeNull();
         expect(screen.getByTestId('markdown-raw').textContent).toBe(SOURCE);
 
         // The next preview opens in the mode the reader chose last.
         unmount();
         renderUI(<MarkdownPreview url={FILE_URL}/>);
         await waitFor(() => expect(screen.getByTestId('markdown-raw').textContent).toBe(SOURCE));
-        expect(screen.queryByRole('heading')).toBeNull();
+        expect(screen.queryByTestId('markdown-frame')).toBeNull();
 
         fireEvent.click(screen.getByRole('button', {name: 'Formatted'}));
-        expect(screen.getByRole('heading', {name: 'Water storage'})).toBeTruthy();
+        expect(frameDocument().querySelector('h1').textContent).toBe('Water storage');
+    });
+
+    test('a hostile file reaches the frame without script, handlers, or remote URLs', async () => {
+        global.fetch = jest.fn(() => Promise.resolve({
+            ok: true,
+            text: () => Promise.resolve('<script>alert(1)</script><img src=x.png onerror=alert(2)>'
+                + '<img src="https://t.example/p.gif"><a href="javascript:alert(3)">j</a>'),
+        }));
+
+        renderUI(<MarkdownPreview url={FILE_URL}/>);
+        await screen.findByTestId('markdown-frame');
+
+        const body = frameDocument().body;
+        expect(body.querySelector('script')).toBeNull();
+        expect(body.innerHTML).not.toMatch(/onerror|javascript:/);
+        expect([...body.querySelectorAll('img')].map(img => img.getAttribute('src')))
+            .toEqual(['/media/notes/water/x.png']);
     });
 
     test('a failed fetch shows an error instead of loading forever', async () => {

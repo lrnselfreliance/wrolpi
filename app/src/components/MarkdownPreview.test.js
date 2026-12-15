@@ -369,6 +369,44 @@ describe('renderMarkdown extended (GitBook tags)', () => {
         expect(div.querySelector('a').textContent).toBe('Run');
     });
 
+    test('a % inside a tag attribute does not stop the tag', () => {
+        const div = extended('{% columns %}\n{% column width="50%" %} hello\n{% endcolumn %}\n{% endcolumns %}\n\n'
+            + 'See {% file src="files/my%20file.pdf" %}\n\n{% embed url="https://example.com/a%20b" %} watch');
+
+        expect(div.textContent).not.toContain('{%');
+        const links = [...div.querySelectorAll('a')].map(a => a.getAttribute('href'));
+        expect(links).toEqual(['/media/notes/water/files/my%20file.pdf', 'https://example.com/a%20b']);
+        expect(hasGitBookTags('Intro {% column width="50%" %}')).toBe(true);
+    });
+
+    test('indented code and fences inside containers are left exactly as written', () => {
+        const indented = '    code\n    {% hint style="info" %}\n    more';
+        expect(extended(indented).querySelector('pre code').textContent)
+            .toBe('code\n{% hint style="info" %}\nmore\n');
+        expect(hasGitBookTags(indented)).toBe(false);
+
+        const listFence = '- ```\n  {% hint style="danger" %}\n  secret\n  ```';
+        expect(extended(listFence).querySelector('li pre code').textContent)
+            .toBe('{% hint style="danger" %}\nsecret\n');
+        expect(hasGitBookTags(listFence)).toBe(false);
+
+        const quoteFence = '> ```\n> {% hint style="danger" %}\n> secret\n> ```';
+        expect(extended(quoteFence).querySelector('.hint')).toBeNull();
+        expect(extended(quoteFence).querySelector('blockquote pre code').textContent)
+            .toBe('{% hint style="danger" %}\nsecret\n');
+    });
+
+    test('tags inside a blockquote or a list item are parsed within it', () => {
+        const quote = extended('> {% hint style="info" %}\n> boil\n> {% endhint %}');
+        expect(quote.querySelectorAll('blockquote')).toHaveLength(1);
+        expect(quote.querySelector('blockquote > .hint-info').textContent.trim()).toBe('boil');
+        expect(hasGitBookTags('> {% hint style="info" %}\n> boil\n> {% endhint %}')).toBe(true);
+
+        const list = extended('{% tabs %}\n{% tab title="A" %}\n- one\n- two\n{% endtab %}\n{% endtabs %}\n\nafter');
+        expect(list.querySelectorAll('details li')).toHaveLength(2);
+        expect(list.querySelector('details').textContent).not.toContain('after');
+    });
+
     test('layout tags are dropped and their content kept', () => {
         const div = extended('{% columns %}\n{% column width="50%" %}\n{% content-ref url="/pages/x" %}\n'
             + '[Guide](guide.md)\n{% endcontent-ref %}\n{% endcolumn %}\n{% endcolumns %}\n\n{% unknown-tag %}');

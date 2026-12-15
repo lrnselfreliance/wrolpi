@@ -22,51 +22,123 @@ import {Button, ButtonGroup, Loading, Message} from "./ui";
 const markdown = new MarkdownIt({html: true, linkify: true});
 
 /*
- * GitBook exports write their blocks as template tags on lines of their own: `{% hint style="info" %}`,
- * `{% tabs %}`, `{% tab title="Linux" %}`, `{% stepper %}`, ...  The Extended view turns them into plain
- * HTML that needs no script (tabs become <details>), which then passes the same sanitizer as the rest.
+ * GitBook exports write their blocks as template tags: `{% hint style="info" %}`, `{% tabs %}`,
+ * `{% tab title="Linux" %}`, `{% stepper %}`, ...  The Extended view turns them into plain HTML that needs no
+ * script (tabs become <details>), which then passes the same sanitizer as the rest.
  *
- * Only a line that is nothing but one tag counts, and the rule runs after fenced code is read, so a Jinja
- * template in a code block (`{% for m in messages %}`) or a tag mid-line is left alone.
+ * Tags are found by markdown-it itself, never by rewriting the source, so code (fenced or indented, at any
+ * depth) is never touched and tags inside a blockquote or a list item are parsed within it.  A line that is
+ * one tag is a block; a GitBook tag at the start or end of a paragraph is split off it.  A tag mid-line,
+ * like Jinja's `{% raw %}` in prose, is text.
  */
-const GITBOOK_TAG = /^\{%-?\s*(end)?([a-z][a-z-]*)\b(.*?)-?%\}$/;
-// The tags `hasGitBookTags` looks for: GitBook's, and not Jinja's or Liquid's (for, if, set, raw, ...).
+// An attribute may hold a `%` (`width="50%"`, `src="my%20file.pdf"`), so a quoted value is skipped whole.
+const TAG_BODY = '((?:"[^"]*"|[^"\\n])*?)\\s*-?%\\}';
+const GITBOOK_TAG = new RegExp(`^\\{%-?\\s*(end)?([a-z][a-z-]*)\\b${TAG_BODY}$`);
+// The tags of GitBook, not of Jinja or Liquid (for, if, set, raw, ...).
 const GITBOOK_TAG_NAMES = ['code', 'column', 'columns', 'content-ref', 'embed', 'file', 'hint', 'stepper', 'step',
     'tab', 'tabs', 'update'];
-const GITBOOK_LINE = new RegExp(`^[ \\t]*\\{%-?\\s*(?:${GITBOOK_TAG_NAMES.join('|')})\\b[^\\n]*%\\}[ \\t]*$`, 'm');
+const NAMED_TAG = `\\{%-?\\s*(?:end)?(?:${GITBOOK_TAG_NAMES.join('|')})\\b(?:"[^"]*"|[^"\\n])*?\\s*-?%\\}`;
+const LEADING_TAG = new RegExp(`^\\s*(${NAMED_TAG})\\s*([\\s\\S]*)$`);
+const TRAILING_TAG = new RegExp(`^([\\s\\S]*?)\\s*(${NAMED_TAG})\\s*$`);
 const HINT_STYLES = ['info', 'success', 'warning', 'danger'];
+// Raw HTML blocks whose content is not markdown; a tag line inside one stays theirs.
+const RAW_HTML_BLOCK = /^\s*<(?:script|pre|style|textarea|!--|\?|![A-Z]|!\[CDATA\[)/i;
 
-/** True if `text` has GitBook block tags, so the Extended view has something to show. */
-export function hasGitBookTags(text) {
-    return GITBOOK_LINE.test(text);
-}
+const escapeHtml = markdown.utils.escapeHtml;
 
 function parseTagAttrs(text) {
     return Object.fromEntries([...text.matchAll(/([a-z-]+)="([^"]*)"/g)].map(([, name, value]) => [name, value]));
 }
 
-function gitbookTagRule(state, startLine, endLine, silent) {
-    if (state.sCount[startLine] - state.blkIndent >= 4) {
-        return false;  // Indented code.
+/** The tag a whole string is, as a token's meta, or null. */
+function parseTag(text) {
+    const match = GITBOOK_TAG.exec(text.trim());
+    return match && {end: !!match[1], name: match[2], attrs: parseTagAttrs(match[3])};
+}
+
+/** The tag that line `line` is, or null.  Indented code (four spaces past the container) is never a tag. */
+function tagAtLine(state, line) {
+    if (state.sCount[line] - state.blkIndent >= 4) {
+        return null;
     }
-    const line = state.src.slice(state.bMarks[startLine] + state.tShift[startLine], state.eMarks[startLine]).trim();
-    const match = GITBOOK_TAG.exec(line);
-    if (!match) {
+    return parseTag(state.src.slice(state.bMarks[line] + state.tShift[line], state.eMarks[line]));
+}
+
+function gitbookTagRule(state, startLine, endLine, silent) {
+    const meta = tagAtLine(state, startLine);
+    if (!meta) {
         return false;
     }
     if (!silent) {
         const token = state.push('gitbook_tag', '', 0);
-        token.meta = {end: !!match[1], name: match[2], attrs: parseTagAttrs(match[3])};
+        token.meta = meta;
         token.map = [startLine, startLine + 1];
     }
     state.line = startLine + 1;
     return true;
 }
 
+/**
+ * markdown-it's own HTML block, ended at a tag line.  An HTML block otherwise runs to the next blank line,
+ * and exports put the closing tag right after `<figure>...</figure>`.
+ */
+function htmlBlockUntilTag(htmlBlock) {
+    return (state, startLine, endLine, silent) => {
+        if (!htmlBlock(state, startLine, endLine, silent)) {
+            return false;
+        }
+        const first = state.src.slice(state.bMarks[startLine] + state.tShift[startLine], state.eMarks[startLine]);
+        if (silent || RAW_HTML_BLOCK.test(first)) {
+            return true;
+        }
+        for (let line = startLine + 1; line < state.line; line++) {
+            if (tagAtLine(state, line)) {
+                const token = state.tokens[state.tokens.length - 1];
+                token.map[1] = line;
+                token.content = state.getLines(startLine, line, state.blkIndent, true);
+                state.line = line;
+                break;
+            }
+        }
+        return true;
+    };
+}
+
+/** Split a GitBook tag off the start or end of a paragraph, as GitBook means it: a block of its own. */
+function splitParagraphTags(state) {
+    const tagToken = (text) => {
+        const token = new state.Token('gitbook_tag', '', 0);
+        token.meta = parseTag(text);
+        return token;
+    };
+    const tokens = [];
+    for (let i = 0; i < state.tokens.length; i++) {
+        const [open, inline, close] = state.tokens.slice(i, i + 3);
+        if (open.type !== 'paragraph_open' || inline?.type !== 'inline' || close?.type !== 'paragraph_close') {
+            tokens.push(open);
+            continue;
+        }
+        let content = inline.content;
+        const before = [], after = [];
+        let match;
+        while ((match = LEADING_TAG.exec(content))) {
+            before.push(tagToken(match[1]));
+            content = match[2];
+        }
+        while ((match = TRAILING_TAG.exec(content))) {
+            after.unshift(tagToken(match[2]));
+            content = match[1];
+        }
+        inline.content = content;
+        tokens.push(...before, ...(content.trim() ? [open, inline, close] : []), ...after);
+        i += 2;
+    }
+    state.tokens = tokens;
+}
+
 /** The HTML of one GitBook tag.  Every value from the file is escaped; URLs are judged by `restrictToLocal`. */
 function renderGitBookTag(tokens, idx, options, env) {
     const {end, name, attrs} = tokens[idx].meta;
-    const escape = MarkdownIt().utils.escapeHtml;
     switch (name) {
         case 'hint':
             return end ? '</div>\n'
@@ -81,76 +153,41 @@ function renderGitBookTag(tokens, idx, options, env) {
             }
             const open = env.gitbookFirstTab ? ' open' : '';
             env.gitbookFirstTab = false;
-            return `<details${open}><summary>${escape(attrs.title || 'Tab')}</summary>\n`;
+            return `<details${open}><summary>${escapeHtml(attrs.title || 'Tab')}</summary>\n`;
         }
         case 'stepper':
             return end ? '</ol>\n' : '<ol class="stepper">\n';
         case 'step':
             return end ? '</li>\n' : '<li>\n';
         case 'code':
-            return !end && attrs.title ? `<div class="code-title">${escape(attrs.title)}</div>\n` : '';
+            return !end && attrs.title ? `<div class="code-title">${escapeHtml(attrs.title)}</div>\n` : '';
         case 'embed':
-            return !end && attrs.url ? `<p><a href="${escape(attrs.url)}">${escape(attrs.url)}</a></p>\n` : '';
+            return !end && attrs.url ? `<p><a href="${escapeHtml(attrs.url)}">${escapeHtml(attrs.url)}</a></p>\n` : '';
         case 'file':
             return !end && attrs.src
-                ? `<p><a href="${escape(attrs.src)}">${escape(attrs.src.split('/').pop())}</a></p>\n` : '';
+                ? `<p><a href="${escapeHtml(attrs.src)}">${escapeHtml(attrs.src.split('/').pop())}</a></p>\n` : '';
         case 'update':
-            return !end && attrs.date ? `<p><strong>${escape(attrs.date)}</strong></p>\n` : '';
+            return !end && attrs.date ? `<p><strong>${escapeHtml(attrs.date)}</strong></p>\n` : '';
         default:
             // Layout (columns, column) and wrappers (content-ref) keep their content; unknown tags vanish.
             return '';
     }
 }
 
-const GITBOOK_NAMED_TAG = `\\{%-?\\s*(?:end)?(?:${GITBOOK_TAG_NAMES.join('|')})\\b[^%\\n]*%\\}`;
-const LEADING_TAG = new RegExp(`^(\\s*${GITBOOK_NAMED_TAG})\\s+(\\S.*)$`);
-const TRAILING_TAG = new RegExp(`^(.*\\S)\\s+(${GITBOOK_NAMED_TAG})\\s*$`);
-const FENCE = /^\s{0,3}(`{3,}|~{3,})/;
-
-/**
- * Give every GitBook tag a line of its own with blank lines around it, as GitBook means them: an HTML block
- * or a table otherwise runs on through the next line and would swallow the tag as text.  A GitBook tag
- * written at the start or end of a line of text is split off; any other `{% %}` mid-line is left alone.
- * Fenced code is copied untouched.
- */
-function separateGitBookTags(src) {
-    const out = [];
-    let fence = null;
-    const pending = src.split('\n');
-    while (pending.length) {
-        const line = pending.shift();
-        const opener = FENCE.exec(line);
-        if (fence) {
-            // A closing fence is the opener's character, at least as long, and nothing else.
-            if (opener && opener[1][0] === fence[0] && opener[1].length >= fence.length && !line.trim().slice(opener[1].length).trim()) {
-                fence = null;
-            }
-            out.push(line);
-        } else if (opener) {
-            fence = opener[1];
-            out.push(line);
-        } else if (LEADING_TAG.test(line)) {
-            const [, tag, rest] = LEADING_TAG.exec(line);
-            pending.unshift(tag, rest);
-        } else if (TRAILING_TAG.test(line)) {
-            const [, rest, tag] = TRAILING_TAG.exec(line);
-            pending.unshift(rest, tag);
-        } else if (GITBOOK_TAG.test(line.trim())) {
-            out.push('', line, '');
-        } else {
-            out.push(line);
-        }
-    }
-    return out.join('\n');
-}
-
 const extendedMarkdown = new MarkdownIt({html: true, linkify: true});
-extendedMarkdown.core.ruler.after('normalize', 'gitbook_separate_tags', (state) => {
-    state.src = separateGitBookTags(state.src);
-});
 extendedMarkdown.block.ruler.before('paragraph', 'gitbook_tag', gitbookTagRule,
     {alt: ['paragraph', 'reference', 'blockquote', 'list']});
+// Ruler has no getter for a rule's function, so this reads its internal rule list (the HTML-block tests cover it).
+const htmlBlock = extendedMarkdown.block.ruler.__rules__.find(rule => rule.name === 'html_block').fn;
+extendedMarkdown.block.ruler.at('html_block', htmlBlockUntilTag(htmlBlock), {alt: ['paragraph', 'reference', 'blockquote']});
+extendedMarkdown.core.ruler.after('block', 'gitbook_paragraph_tags', splitParagraphTags);
 extendedMarkdown.renderer.rules.gitbook_tag = renderGitBookTag;
+
+/** True if `text` has GitBook tags the Extended view would render; one inside code does not count. */
+export function hasGitBookTags(text) {
+    return extendedMarkdown.parse(text, {}).some(
+        token => token.type === 'gitbook_tag' && GITBOOK_TAG_NAMES.includes(token.meta.name));
+}
 
 // Our own instance, so another module's DOMPurify config or hooks never apply here.
 const purify = DOMPurify(window);

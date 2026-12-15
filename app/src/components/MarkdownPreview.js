@@ -31,30 +31,102 @@ const markdown = new MarkdownIt({html: true, linkify: true});
  * one tag is a block; a GitBook tag at the start or end of a paragraph is split off it.  A tag mid-line,
  * like Jinja's `{% raw %}` in prose, is text.
  */
-// An attribute may hold a `%` (`width="50%"`, `src="my%20file.pdf"`), so a quoted value is skipped whole.
-const TAG_BODY = '((?:"[^"]*"|[^"\\n])*?)\\s*-?%\\}';
-const GITBOOK_TAG = new RegExp(`^\\{%-?\\s*(end)?([a-z][a-z-]*)\\b${TAG_BODY}$`);
 // The tags of GitBook, not of Jinja or Liquid (for, if, set, raw, ...).
 const GITBOOK_TAG_NAMES = ['code', 'column', 'columns', 'content-ref', 'embed', 'file', 'hint', 'stepper', 'step',
     'tab', 'tabs', 'update'];
-const NAMED_TAG = `\\{%-?\\s*(?:end)?(?:${GITBOOK_TAG_NAMES.join('|')})\\b(?:"[^"]*"|[^"\\n])*?\\s*-?%\\}`;
-const LEADING_TAG = new RegExp(`^\\s*(${NAMED_TAG})\\s*([\\s\\S]*)$`);
-const TRAILING_TAG = new RegExp(`^([\\s\\S]*?)\\s*(${NAMED_TAG})\\s*$`);
 const HINT_STYLES = ['info', 'success', 'warning', 'danger'];
 // Raw HTML blocks whose content is not markdown; a tag line inside one stays theirs.
 const RAW_HTML_BLOCK = /^\s*<(?:script|pre|style|textarea|!--|\?|![A-Z]|!\[CDATA\[)/i;
 
 const escapeHtml = markdown.utils.escapeHtml;
 
-function parseTagAttrs(text) {
-    return Object.fromEntries([...text.matchAll(/([a-z-]+)="([^"]*)"/g)].map(([, name, value]) => [name, value]));
+/*
+ * Tags are read by a scanner rather than regular expressions: the file is untrusted, and a pattern with
+ * overlapping quantifiers backtracks quadratically (a 200 KB line held the tab for minutes).  Each scan
+ * reads one line at most, once.
+ */
+const isNameChar = (c) => (c >= 'a' && c <= 'z') || c === '-';
+const isWordChar = (c) => isNameChar(c) || (c >= '0' && c <= '9') || c === '_';
+
+/** `name="value"` pairs from a tag's body; anything else is skipped. */
+function parseTagAttrs(body) {
+    const attrs = {};
+    let i = 0;
+    while (i < body.length) {
+        while (i < body.length && !isNameChar(body[i])) {
+            i++;
+        }
+        let j = i;
+        while (j < body.length && isNameChar(body[j])) {
+            j++;
+        }
+        if (j > i && body.startsWith('="', j)) {
+            const close = body.indexOf('"', j + 2);
+            if (close < 0) {
+                break;
+            }
+            attrs[body.slice(i, j)] = body.slice(j + 2, close);
+            i = close + 1;
+        } else {
+            i = Math.max(j, i + 1);
+        }
+    }
+    return attrs;
+}
+
+/**
+ * Read the tag that starts at `start` (`{% name attrs %}`, optionally `{%- ... -%}`).  Returns its meta and the
+ * index just past its `%}`, or null.  A quoted value may hold `%` or `%}`; a tag never spans lines.
+ */
+function scanTag(text, start) {
+    if (!text.startsWith('{%', start)) {
+        return null;
+    }
+    let i = start + 2;
+    if (text[i] === '-') {
+        i++;
+    }
+    while (text[i] === ' ' || text[i] === '\t') {
+        i++;
+    }
+    const nameStart = i;
+    while (i < text.length && isNameChar(text[i])) {
+        i++;
+    }
+    let name = text.slice(nameStart, i);
+    if (!name || isWordChar(text[i] ?? '')) {
+        return null;
+    }
+    const end = name.length > 3 && name.startsWith('end');
+    if (end) {
+        name = name.slice(3);
+    }
+    const bodyStart = i;
+    while (i < text.length && text[i] !== '\n') {
+        if (text[i] === '"') {
+            i++;
+            while (i < text.length && text[i] !== '"' && text[i] !== '\n') {
+                i++;
+            }
+            if (text[i] !== '"') {
+                return null;
+            }
+        } else if (text[i] === '%' && text[i + 1] === '}') {
+            return {meta: {end, name, attrs: parseTagAttrs(text.slice(bodyStart, i))}, next: i + 2};
+        }
+        i++;
+    }
+    return null;
 }
 
 /** The tag a whole string is, as a token's meta, or null. */
 function parseTag(text) {
-    const match = GITBOOK_TAG.exec(text.trim());
-    return match && {end: !!match[1], name: match[2], attrs: parseTagAttrs(match[3])};
+    const trimmed = text.trim();
+    const scanned = scanTag(trimmed, 0);
+    return scanned && scanned.next === trimmed.length ? scanned.meta : null;
 }
+
+const isGitBookTag = (scanned) => scanned && GITBOOK_TAG_NAMES.includes(scanned.meta.name);
 
 /** The tag that line `line` is, or null.  Indented code (four spaces past the container) is never a tag. */
 function tagAtLine(state, line) {
@@ -106,9 +178,9 @@ function htmlBlockUntilTag(htmlBlock) {
 
 /** Split a GitBook tag off the start or end of a paragraph, as GitBook means it: a block of its own. */
 function splitParagraphTags(state) {
-    const tagToken = (text) => {
+    const tagToken = (meta) => {
         const token = new state.Token('gitbook_tag', '', 0);
-        token.meta = parseTag(text);
+        token.meta = meta;
         return token;
     };
     const tokens = [];
@@ -120,14 +192,20 @@ function splitParagraphTags(state) {
         }
         let content = inline.content;
         const before = [], after = [];
-        let match;
-        while ((match = LEADING_TAG.exec(content))) {
-            before.push(tagToken(match[1]));
-            content = match[2];
+        for (let scanned; isGitBookTag(scanned = scanTag(content = content.trimStart(), 0));) {
+            before.push(tagToken(scanned.meta));
+            content = content.slice(scanned.next);
         }
-        while ((match = TRAILING_TAG.exec(content))) {
-            after.unshift(tagToken(match[2]));
-            content = match[1];
+        // A trailing tag is on the last line; only the last `{%` there can end the paragraph.
+        for (; ;) {
+            content = content.trimEnd();
+            const opener = content.lastIndexOf('{%');
+            const scanned = opener > content.lastIndexOf('\n') ? scanTag(content, opener) : null;
+            if (!isGitBookTag(scanned) || scanned.next !== content.length) {
+                break;
+            }
+            after.unshift(tagToken(scanned.meta));
+            content = content.slice(0, opener);
         }
         inline.content = content;
         tokens.push(...before, ...(content.trim() ? [open, inline, close] : []), ...after);

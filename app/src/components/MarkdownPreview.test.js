@@ -407,6 +407,20 @@ describe('renderMarkdown extended (GitBook tags)', () => {
         expect(list.querySelector('details').textContent).not.toContain('after');
     });
 
+    test.each([
+        ['an unclosed tag before a long line', '{% hint' + ' '.repeat(200000) + 'x'],
+        ['a long run of spaces in a paragraph', 'a' + ' '.repeat(200000) + 'b'],
+        ['many unclosed tags', 'a ' + '{% hint '.repeat(25000)],
+        ['a long attribute name', '{% hint ' + 'a'.repeat(200000) + ' %}'],
+        ['an unclosed quote', '{% hint style="' + 'x'.repeat(200000)],
+    ])('a hostile file (%s) takes linear time, not quadratic', (label, text) => {
+        // Quadratic matching took 6.7 s at 40 KB; these are five times that.
+        const start = Date.now();
+        hasGitBookTags(text);
+        extended(text);
+        expect(Date.now() - start).toBeLessThan(3000);
+    });
+
     test('layout tags are dropped and their content kept', () => {
         const div = extended('{% columns %}\n{% column width="50%" %}\n{% content-ref url="/pages/x" %}\n'
             + '[Guide](guide.md)\n{% endcontent-ref %}\n{% endcolumn %}\n{% endcolumns %}\n\n{% unknown-tag %}');

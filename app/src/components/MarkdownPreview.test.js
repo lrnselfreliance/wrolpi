@@ -1,6 +1,7 @@
 import React from 'react';
 import {fireEvent, screen, waitFor} from '@testing-library/react';
 import {
+    hasGitBookTags,
     isMarkdownFile,
     MarkdownPreview,
     PREVIEW_SANDBOX,
@@ -180,6 +181,12 @@ describe('renderMarkdown', () => {
         expect(p[1].textContent).toBe('x, y');
     });
 
+    test('data attributes are removed', () => {
+        const a = renderToDOM('<a href="https://a.example/" data-card-target="x">Download</a>').querySelector('a');
+
+        expect(a.hasAttribute('data-card-target')).toBe(false);
+    });
+
     test('markdown table alignment and code language survive the style and class rules', () => {
         const div = renderToDOM('| a |\n|--:|\n| 1 |\n\n```js\nx\n```');
 
@@ -281,6 +288,135 @@ describe('renderMarkdown', () => {
     });
 });
 
+describe('renderMarkdown extended (GitBook tags)', () => {
+    const extended = (text) => {
+        const div = document.createElement('div');
+        div.innerHTML = renderMarkdown(text, FILE_URL, {extended: true});
+        return div;
+    };
+
+    test('without extended, tag lines are left as text', () => {
+        expect(renderToDOM('{% hint style="info" %}\nBoil it.\n{% endhint %}').textContent)
+            .toContain('{% hint style="info" %}');
+    });
+
+    test('a hint is a callout of its style, an unknown style falls back to info', () => {
+        const div = extended('{% hint style="warning" %}\nBoil it **first**.\n{% endhint %}\n\n'
+            + '{% hint style="sparkly" %}\nx\n{% endhint %}');
+
+        const [warning, unknown] = div.querySelectorAll('div');
+        expect(warning.className).toBe('hint hint-warning');
+        expect(warning.querySelector('p strong').textContent).toBe('first');
+        expect(unknown.className).toBe('hint hint-info');
+        expect(div.textContent).not.toContain('{%');
+    });
+
+    test('tabs become one details per tab, with only the first open', () => {
+        const div = extended('{% tabs %}\n{% tab title="Linux" %}\n```bash\nmake\n```\n{% endtab %}\n\n'
+            + '{% tab title="Windows" %}\nUse the installer.\n{% endtab %}\n{% endtabs %}');
+
+        const tabs = div.querySelectorAll('details');
+        expect([...tabs].map(t => t.querySelector('summary').textContent)).toEqual(['Linux', 'Windows']);
+        expect([...tabs].map(t => t.open)).toEqual([true, false]);
+        expect(tabs[0].querySelector('pre code').textContent).toBe('make\n');
+    });
+
+    test('a stepper is a numbered list of its steps', () => {
+        const div = extended('{% stepper %}\n{% step %}\n### Install\nRun it.\n{% endstep %}\n'
+            + '{% step %}\n### Use\n{% endstep %}\n{% endstepper %}');
+
+        const steps = div.querySelectorAll('ol.stepper > li');
+        expect(steps).toHaveLength(2);
+        expect(steps[0].querySelector('h3').textContent).toBe('Install');
+    });
+
+    test('a code title is a caption above its block', () => {
+        const div = extended('{% code title="run.sh" collapsedlinecount="10" %}\n```\nmake\n```\n{% endcode %}');
+
+        const caption = div.querySelector('.code-title');
+        expect(caption.textContent).toBe('run.sh');
+        expect(caption.nextElementSibling.tagName).toBe('PRE');
+    });
+
+    test('template tags inside code, or mid-line, are not GitBook tags', () => {
+        // LLM docs are full of Jinja chat templates.
+        const div = extended('```jinja\n{% for m in messages %}\n{% hint style="info" %}\n```\n\n'
+            + 'Write {% raw %} to escape.');
+
+        expect(div.querySelector('pre code').textContent).toBe('{% for m in messages %}\n{% hint style="info" %}\n');
+        expect(div.querySelector('.hint')).toBeNull();
+        expect(div.querySelector('p').textContent).toBe('Write {% raw %} to escape.');
+    });
+
+    test('a tag right after an HTML block or a table is still a tag', () => {
+        // An HTML block and a table each run to the next blank line; exports put the closing tag right after.
+        const div = extended('{% stepper %}\n{% step %}\nIntro\n\n<figure><img src="a.png"></figure>\n{% endstep %}\n'
+            + '{% step %}\n| a |\n|---|\n| 1 |\n{% endstep %}\n{% endstepper %}');
+
+        expect(div.textContent).not.toContain('{%');
+        const steps = div.querySelectorAll('ol.stepper > li');
+        expect(steps).toHaveLength(2);
+        expect(steps[0].querySelector('figure img')).not.toBeNull();
+        expect(steps[1].querySelector('table td').textContent).toBe('1');
+    });
+
+    test('a GitBook tag written at the start or end of a line of text is split off', () => {
+        const div = extended('{% stepper %}\n{% step %}\nRun the loop. {% endstep %}\n{% endstepper %}\n\n'
+            + '{% columns %}\n{% column %} [Run](run.md)\n{% endcolumn %}\n{% endcolumns %}');
+
+        expect(div.textContent).not.toContain('{%');
+        expect(div.querySelector('ol.stepper > li').textContent.trim()).toBe('Run the loop.');
+        expect(div.querySelector('a').textContent).toBe('Run');
+    });
+
+    test('layout tags are dropped and their content kept', () => {
+        const div = extended('{% columns %}\n{% column width="50%" %}\n{% content-ref url="/pages/x" %}\n'
+            + '[Guide](guide.md)\n{% endcontent-ref %}\n{% endcolumn %}\n{% endcolumns %}\n\n{% unknown-tag %}');
+
+        expect(div.textContent.trim()).toBe('Guide');
+        expect(div.querySelector('a').getAttribute('href')).toBe('/media/notes/water/guide.md');
+    });
+
+    test('an embed and a file are links, never loaded', () => {
+        const div = extended('{% embed url="https://www.youtube.com/watch?v=x" %}\n\n'
+            + '{% file src="files/manual.pdf" %}\nThe manual\n{% endfile %}\n\n{% update date="2026-01-02" %}\nNew.\n{% endupdate %}');
+
+        const [embed, file] = div.querySelectorAll('a');
+        expect(embed.getAttribute('href')).toBe('https://www.youtube.com/watch?v=x');
+        expect(embed.getAttribute('target')).toBe('_blank');
+        expect(file.getAttribute('href')).toBe('/media/notes/water/files/manual.pdf');
+        expect(file.textContent).toBe('manual.pdf');
+        expect(div.querySelector('iframe, img, video')).toBeNull();
+        expect(div.querySelector('strong').textContent).toBe('2026-01-02');
+    });
+
+    test('a tag attribute cannot inject markup or a script URL', () => {
+        const div = extended('{% tabs %}\n{% tab title="<img src=x onerror=alert(1)>" %}\nx\n{% endtab %}\n{% endtabs %}'
+            + '\n\n{% embed url="javascript:alert(1)" %}\n\n{% hint style="info\\" onclick=\\"x" %}\ny\n{% endhint %}');
+
+        expect(div.querySelector('summary').textContent).toBe('<img src=x onerror=alert(1)>');
+        expect(div.querySelector('img')).toBeNull();
+        // The script URL survives only as the link's visible text.
+        const embed = [...div.querySelectorAll('a')].find(a => a.textContent === 'javascript:alert(1)');
+        expect(embed.hasAttribute('href')).toBe(false);
+        expect(div.querySelector('[onclick], [onerror]')).toBeNull();
+        expect(div.querySelector('.hint').className).toBe('hint hint-info');
+    });
+});
+
+describe('hasGitBookTags', () => {
+    test.each([
+        ['{% hint style="info" %}\nx\n{% endhint %}', true],
+        ['  {% tabs %}', true],
+        ['# Plain\n\nNothing here.', false],
+        // Jinja is not GitBook.
+        ['{% for m in messages %}', false],
+        ['Inline {% hint %} mid-line', false],
+    ])('%j -> %s', (text, expected) => {
+        expect(hasGitBookTags(text)).toBe(expected);
+    });
+});
+
 describe('preview frame', () => {
     test('the sandbox allows no script and gives the frame no origin of its own', () => {
         const tokens = PREVIEW_SANDBOX.split(/\s+/);
@@ -357,6 +493,32 @@ describe('MarkdownPreview', () => {
 
         fireEvent.click(screen.getByRole('button', {name: 'Formatted'}));
         expect(frameDocument().querySelector('h1').textContent).toBe('Water storage');
+    });
+
+    test('Extended is offered only for a file with GitBook tags, Formatted stays the default', async () => {
+        const TAGGED = '{% hint style="info" %}\nBoil it.\n{% endhint %}\n';
+        global.fetch = jest.fn(() => Promise.resolve({ok: true, text: () => Promise.resolve(TAGGED)}));
+        const {unmount} = renderUI(<MarkdownPreview url={FILE_URL}/>);
+        await screen.findByTestId('markdown-frame');
+
+        // Formatted shows the tags as written.
+        expect(frameDocument().body.textContent).toContain('{% hint');
+        fireEvent.click(screen.getByRole('button', {name: 'Extended'}));
+        expect(frameDocument().querySelector('.hint-info').textContent.trim()).toBe('Boil it.');
+
+        // The choice is remembered for the next tagged file.
+        unmount();
+        const second = renderUI(<MarkdownPreview url={FILE_URL}/>);
+        await screen.findByTestId('markdown-frame');
+        expect(frameDocument().querySelector('.hint-info')).not.toBeNull();
+        second.unmount();
+
+        // A file without tags has no Extended view; it shows Formatted.
+        global.fetch = jest.fn(() => Promise.resolve({ok: true, text: () => Promise.resolve(SOURCE)}));
+        renderUI(<MarkdownPreview url={FILE_URL}/>);
+        await screen.findByTestId('markdown-frame');
+        expect(screen.queryByRole('button', {name: 'Extended'})).toBeNull();
+        expect(screen.getByRole('button', {name: 'Formatted'})).toHaveAttribute('data-variant', 'filled');
     });
 
     test('a hostile file reaches the frame without script, handlers, or remote URLs', async () => {

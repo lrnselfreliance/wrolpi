@@ -703,12 +703,12 @@ class FileGroup(ModelHelper, Base):
     def move(self, new_primary_path: pathlib.Path):
         """Move all files in this group to a new location.
 
-        With relative paths stored in `files` and `data`, we only need to:
+        `files` and `data` store filenames relative to `directory`, so a move to another directory only needs to:
         1. Move physical files to new location
         2. Update `directory` to point to new parent
         3. Update `primary_path` to the new path
 
-        The relative filenames in `files` and `data` remain unchanged.
+        A rename changes the filenames themselves, so the filenames in `files` and `data` are renamed too.
         """
         from wrolpi.files.lib import split_path_stem_and_suffix, glob_shared_stem, split_file_name_words
 
@@ -752,6 +752,7 @@ class FileGroup(ModelHelper, Base):
 
         # Move physical files and collect new relative file entries
         new_files = []
+        renamed = dict()  # Old filename -> new filename.
         for file in current_files:
             old_path = file['path']  # Already resolved to absolute by my_files()
             _, suffix = split_path_stem_and_suffix(old_path)
@@ -761,6 +762,8 @@ class FileGroup(ModelHelper, Base):
                     shutil.move(old_path, new_path)
                 # Store just the filename (relative path)
                 new_files.append({'path': new_path.name, 'mimetype': file['mimetype']})
+                if old_path.name != new_path.name:
+                    renamed[old_path.name] = new_path.name
 
         logger.debug(f'Moved FileGroup: {self.primary_path} -> {new_primary_path}')
 
@@ -782,13 +785,29 @@ class FileGroup(ModelHelper, Base):
             self.stem = stem
             self.suffix = (suffix or '').lower() or None
 
-        # Note: `data` now contains relative paths that don't need updating!
-        # The filenames stay the same, only the directory changes.
+        # `data` caches filenames of this group (`cover_path`, `poster_path`, `caption_paths`...).  They must always
+        # name files in `files`, the UI builds URLs from them.
+        if self.data and renamed:
+            self.data = self._rename_data_paths(self.data, renamed)
+
         # Only re-index if there's no data yet (new file that hasn't been modeled).
         if not self.data:
             self.indexed = False
 
         # Note: Caller is responsible for flushing/committing
+
+    @staticmethod
+    def _rename_data_paths(data: dict, renamed: dict[str, str]) -> dict:
+        """Return a copy of `data` with the filenames in its `*_path`/`*_paths` keys replaced using `renamed`.
+
+        Only those keys are filenames; other values (a title, for example) may equal a filename by coincidence."""
+        new_data = dict(data)
+        for key, value in data.items():
+            if key.endswith('_path') and isinstance(value, str):
+                new_data[key] = renamed.get(value, value)
+            elif key.endswith('_paths') and isinstance(value, list):
+                new_data[key] = [renamed.get(i, i) if isinstance(i, str) else i for i in value]
+        return new_data
 
     @property
     def location(self):

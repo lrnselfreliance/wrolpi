@@ -2065,6 +2065,59 @@ async def test_rename_non_primary_file_renames_filegroup(async_client, test_sess
 
 
 @pytest.mark.asyncio
+async def test_rename_doc_updates_data_paths(async_client, test_session, test_directory, example_pdf, refresh_files):
+    """Renaming a Doc renames the filenames cached in `FileGroup.data`, so its cover can still be fetched."""
+    await refresh_files()
+
+    file_group = test_session.query(FileGroup).one()
+    assert file_group.data['doc_path'] == 'pdf example.pdf'
+    assert file_group.data['cover_path'] == 'pdf example.jpeg'
+    title = file_group.data.get('title')
+
+    await lib.rename_file(example_pdf, 'pdf-renamed.pdf')
+    test_session.expire_all()
+
+    file_group = test_session.query(FileGroup).one()
+    assert file_group.primary_path == test_directory / 'pdf-renamed.pdf'
+    assert file_group.data['doc_path'] == 'pdf-renamed.pdf'
+    assert file_group.data['cover_path'] == 'pdf-renamed.jpeg'
+    # Every cached filename is one of the FileGroup's files, and exists.
+    assert {file_group.data['doc_path'], file_group.data['cover_path']} == {i['path'] for i in file_group.files}
+    assert file_group.resolve_path(file_group.data['cover_path']).is_file()
+    # Data that is not a filename is kept.
+    assert file_group.data.get('title') == title
+
+
+@pytest.mark.asyncio
+async def test_rename_video_updates_data_paths(async_client, test_session, test_directory, make_files_structure,
+                                               video_bytes, srt_text, image_bytes_factory, refresh_files):
+    """Renaming a Video renames the filenames cached in `FileGroup.data`, including the list of captions."""
+    video, *_ = make_files_structure({
+        'example.mp4': video_bytes,
+        'example.en.srt': srt_text,
+        'example.jpg': image_bytes_factory('.jpg'),
+    })
+    await refresh_files()
+
+    file_group = test_session.query(FileGroup).one()
+    assert file_group.data['video_path'] == 'example.mp4'
+    assert file_group.data['poster_path'] == 'example.jpg'
+    assert file_group.data['caption_paths'] == ['example.en.srt']
+    video_id = file_group.data['id']
+
+    await lib.rename_file(video, 'renamed.mp4')
+    test_session.expire_all()
+
+    file_group = test_session.query(FileGroup).one()
+    assert file_group.data['video_path'] == 'renamed.mp4'
+    assert file_group.data['poster_path'] == 'renamed.jpg'
+    assert file_group.data['caption_paths'] == ['renamed.en.srt']
+    assert file_group.data['id'] == video_id
+    for name in (file_group.data['video_path'], file_group.data['poster_path'], *file_group.data['caption_paths']):
+        assert (test_directory / name).is_file()
+
+
+@pytest.mark.asyncio
 async def test_file_search_url(test_session, make_files_structure, refresh_files):
     """Test searching FileGroups by their URL."""
     foo, bar, baz = make_files_structure({

@@ -67,13 +67,13 @@ class Doc(ModelHelper, Base):
     @serializer
     def __json__(self) -> dict:
         d = self.file_group.__json__()
-        if d.get('data') and d['data'].get('doc_path'):
-            d['data']['doc_path'] = self.file_group.resolve_path(d['data']['doc_path'])
-        if d.get('data') and d['data'].get('cover_path'):
-            d['data']['cover_path'] = self.file_group.resolve_path(d['data']['cover_path'])
-        # Also handle legacy ebook_path key.
-        if d.get('data') and d['data'].get('ebook_path'):
-            d['data']['ebook_path'] = self.file_group.resolve_path(d['data']['ebook_path'])
+        if d.get('data'):
+            # A copy: `d['data']` is the FileGroup's own `data`, which must keep its filenames.
+            data = d['data'] = dict(d['data'])
+            # `ebook_path` is a legacy key.
+            for key in ('doc_path', 'cover_path', 'ebook_path'):
+                if data.get(key):
+                    data[key] = self.file_group.resolve_path(data[key])
         return d
 
     @staticmethod

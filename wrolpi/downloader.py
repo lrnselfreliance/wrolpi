@@ -1733,8 +1733,10 @@ class DownloadManager:
         if download.next_download is None and len(overdue_downloads) >= 1:
             return now_
 
-        # Multiple overdue: spread dynamically from NOW using zig_zag
-        if len(overdue_downloads) > 1 and download in overdue_downloads:
+        # Multiple overdue: spread dynamically from NOW using zig_zag.  A download that just completed is not
+        # overdue (its stale `next_download` is the slot it just ran in), so it waits for its next iteration;
+        # otherwise it may get a slot minutes away and hold the domain's rate-limit slot while the rest starve.
+        if len(overdue_downloads) > 1 and download in overdue_downloads and not download.is_complete:
             overdue_index = overdue_downloads.index(download)
 
             # Most overdue runs immediately

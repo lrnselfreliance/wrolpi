@@ -502,6 +502,33 @@ async def test_overdue_recurring_download_not_requeued_after_completion(test_ses
 
 
 @pytest.mark.asyncio
+async def test_completed_download_waits_its_frequency_while_others_overdue(test_session, test_download_manager,
+                                                                           fake_now):
+    """A recurring download that just completed is no longer overdue, so it must wait for its next iteration even
+    while many same-frequency downloads are still overdue.  Spreading it "from now" among the overdue downloads
+    gives it a slot minutes away, so the lowest-id downloads re-run every few minutes and hold the domain's
+    rate-limit slot while the rest of the domain's queue starves."""
+    downloads = []
+    for i in range(20):
+        d = Download(url=f'https://example.com/feed{i}', frequency=DownloadFrequency.hourly)
+        d.last_successful_download = datetime(2000, 1, 9, tzinfo=pytz.UTC) + timedelta(minutes=i)
+        d.next_download = datetime(2000, 1, 9, 1, tzinfo=pytz.UTC) + timedelta(minutes=i)
+        downloads.append(d)
+    test_session.add_all(downloads)
+    test_session.commit()
+
+    # It's now Jan 10 - all are overdue.  The first download runs and completes.
+    now_ = fake_now(datetime(2000, 1, 10, tzinfo=pytz.UTC))
+    completed = downloads[0]
+    completed.complete()
+    test_session.commit()
+
+    next_download = test_download_manager.calculate_next_download(test_session, completed)
+    assert next_download >= now_ + timedelta(hours=1), \
+        f'Completed download was rescheduled {next_download - now_} from now, expected at least an hour'
+
+
+@pytest.mark.asyncio
 async def test_calculate_next_download_single_overdue(test_session, test_download_manager, fake_now):
     """A single overdue download should use normal scheduling (not spread logic)."""
     d1 = Download(url='https://example.com/overdue', frequency=DownloadFrequency.weekly)

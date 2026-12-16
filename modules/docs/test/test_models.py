@@ -54,3 +54,24 @@ def test_doc_can_model(test_session, test_directory):
     fg2 = FileGroup.from_paths(test_session, video_path)
     test_session.flush()
     assert not Doc.can_model(fg2)
+
+
+def test_doc_json_does_not_change_file_group_data(test_session, test_directory, doc_factory):
+    """Serializing a Doc resolves the filenames in `data` for the response only; the FileGroup keeps its filenames."""
+    doc = doc_factory()
+    data = dict(doc_path='test_doc_1.pdf', cover_path='test_doc_1.jpeg', ebook_path='test_doc_1.epub', title='Title')
+    doc.file_group.data = dict(data)
+    test_session.commit()
+    doc = test_session.query(Doc).options(*Doc.json_options()).one()
+
+    # Twice: the second response must be the same as the first.
+    for _ in range(2):
+        result = doc.__json__()
+        assert result['data'] == dict(
+            doc_path=test_directory / 'test_doc_1.pdf',
+            cover_path=test_directory / 'test_doc_1.jpeg',
+            ebook_path=test_directory / 'test_doc_1.epub',
+            title='Title',
+        )
+        assert doc.file_group.data == data
+        assert result['data'] is not doc.file_group.data

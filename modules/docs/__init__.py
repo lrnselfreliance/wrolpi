@@ -118,8 +118,8 @@ def _model_doc(file_group: FileGroup, session: Session) -> Doc:
     # Handle cover.
     _handle_doc_cover(session, doc, file_group, metadata)
 
-    # Store data dict.
-    data = file_group.data or {}
+    # Store data dict.  `FileGroup.data` only saves a dict that replaces it; a change within the dict is not seen.
+    data = dict(file_group.data or {})
     if metadata.title:
         data['title'] = metadata.title
     if metadata.author:
@@ -161,7 +161,9 @@ def _replace_doc_sections(session: Session, doc: Doc, sections):
 
 
 def _handle_doc_cover(session: Session, doc: Doc, file_group: FileGroup, metadata):
-    """Handle cover extraction and storage for a doc."""
+    """Handle cover extraction and storage for a doc.
+
+    `FileGroup.data` is replaced, never changed in place; a change within the dict is not saved."""
 
     # Check for Calibre cover first (epub only) — must happen before poster check
     # since Calibre cover has a different stem ("cover.jpg" not matching epub stem).
@@ -169,15 +171,13 @@ def _handle_doc_cover(session: Session, doc: Doc, file_group: FileGroup, metadat
         if calibre_cover := discover_calibre_cover(file_group.primary_path):
             doc._hide_calibre_files(session, file_group)
             file_group.append_files(calibre_cover)
-            file_group.data = file_group.data or {}
-            file_group.data['cover_path'] = calibre_cover.name
+            file_group.data = {**(file_group.data or {}), 'cover_path': calibre_cover.name}
             return
 
     # Use existing poster files if present.
     poster_files = file_group.my_poster_files()
     if poster_files:
-        file_group.data = file_group.data or {}
-        file_group.data['cover_path'] = poster_files[0]['path'].name
+        file_group.data = {**(file_group.data or {}), 'cover_path': poster_files[0]['path'].name}
         return
 
     # Use cover from metadata extraction (epub internal cover, PDF first page, etc.)
@@ -186,8 +186,7 @@ def _handle_doc_cover(session: Session, doc: Doc, file_group: FileGroup, metadat
         cover_path = file_group.primary_path.with_suffix('.jpeg')
         cover_path.write_bytes(cover_bytes)
         file_group.append_files(cover_path)
-        file_group.data = file_group.data or {}
-        file_group.data['cover_path'] = cover_path.name
+        file_group.data = {**(file_group.data or {}), 'cover_path': cover_path.name}
 
 
 def _auto_create_collections(session: Session, file_group: FileGroup, metadata):

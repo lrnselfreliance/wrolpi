@@ -464,3 +464,73 @@ async def test_doc_modeler_models_comic_by_suffix(async_client, test_session, te
 
     await doc_modeler()
     assert test_session.query(Doc).one().file_group_id == file_group.id
+
+
+def _make_data_stale(test_session, **stale) -> FileGroup:
+    """Give the only FileGroup wrong filenames in `data`, and flag it to be modeled again."""
+    file_group: FileGroup = test_session.query(FileGroup).one()
+    file_group.data = {**file_group.data, **stale}
+    file_group.indexed = False
+    test_session.commit()
+    return file_group
+
+
+@pytest.mark.asyncio
+async def test_doc_modeler_remodel_saves_data_paths(async_client, test_session, test_directory, example_pdf,
+                                                    refresh_files):
+    """Modeling a Doc again saves the new `doc_path` and `cover_path` (of an existing poster) in `FileGroup.data`."""
+    await refresh_files()
+    file_group = _make_data_stale(test_session, doc_path='old name.pdf', cover_path='old name.jpeg')
+    title = file_group.data.get('title')
+
+    await doc_modeler()
+    test_session.expire_all()
+
+    file_group = test_session.query(FileGroup).one()
+    assert file_group.indexed is True
+    assert file_group.data['doc_path'] == 'pdf example.pdf'
+    assert file_group.data['cover_path'] == 'pdf example.jpeg'
+    assert file_group.data.get('title') == title
+    assert (test_directory / file_group.data['cover_path']).is_file()
+
+
+@pytest.mark.asyncio
+async def test_doc_modeler_remodel_saves_extracted_cover(async_client, test_session, test_directory, example_epub,
+                                                         refresh_files):
+    """Modeling a Doc again saves the `cover_path` of a cover that had to be extracted again."""
+    await refresh_files()
+    file_group: FileGroup = test_session.query(FileGroup).one()
+    cover = test_directory / 'ebook example.jpeg'
+    assert file_group.data['cover_path'] == cover.name
+    # The cover is lost.
+    cover.unlink()
+    file_group.files = [i for i in file_group.files if i['path'] != cover.name]
+    _make_data_stale(test_session, cover_path='old name.jpeg')
+
+    await doc_modeler()
+    test_session.expire_all()
+
+    file_group = test_session.query(FileGroup).one()
+    assert file_group.data['cover_path'] == cover.name
+    assert cover.is_file()
+
+
+@pytest.mark.asyncio
+async def test_doc_modeler_remodel_saves_calibre_cover(async_client, test_session, test_directory, example_epub,
+                                                       image_bytes_factory, refresh_files):
+    """Modeling a Doc again saves the `cover_path` of a Calibre cover that appeared after it was first modeled."""
+    await refresh_files()
+    file_group: FileGroup = test_session.query(FileGroup).one()
+    assert file_group.data['cover_path'] == 'ebook example.jpeg'
+
+    # The directory becomes a Calibre book directory.
+    (test_directory / 'metadata.opf').touch()
+    (test_directory / 'cover.jpg').write_bytes(image_bytes_factory('.jpg'))
+    file_group.indexed = False
+    test_session.commit()
+
+    await doc_modeler()
+    test_session.expire_all()
+
+    file_group = test_session.query(FileGroup).one()
+    assert file_group.data['cover_path'] == 'cover.jpg'

@@ -413,12 +413,15 @@ describe('renderMarkdown extended (GitBook tags)', () => {
         ['many unclosed tags', 'a ' + '{% hint '.repeat(25000)],
         ['a long attribute name', '{% hint ' + 'a'.repeat(200000) + ' %}'],
         ['an unclosed quote', '{% hint style="' + 'x'.repeat(200000)],
+        // `column` renders nothing, so these time the tag splitting, not the nesting a `hint` would build.
+        ['many closed tags ending a line', 'a' + ' {% column %}'.repeat(25000)],
+        ['many closed tags starting a line', '{% column %} '.repeat(25000) + 'a'],
     ])('a hostile file (%s) takes linear time, not quadratic', (label, text) => {
         // Quadratic matching took 6.7 s at 40 KB; these are five times that.
         const start = Date.now();
         hasGitBookTags(text);
         extended(text);
-        expect(Date.now() - start).toBeLessThan(3000);
+        expect(Date.now() - start).toBeLessThan(1000);
     });
 
     test('layout tags are dropped and their content kept', () => {

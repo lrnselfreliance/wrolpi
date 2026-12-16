@@ -196,11 +196,13 @@ function splitParagraphTags(state) {
             before.push(tagToken(scanned.meta));
             content = content.slice(scanned.next);
         }
-        // A trailing tag is on the last line; only the last `{%` there can end the paragraph.
+        // A trailing tag is on the last line; only the last `{%` there can end the paragraph.  Splitting a tag
+        // off the end never moves the start of that line, so it is found once.
+        const lastLineStart = content.lastIndexOf('\n') + 1;
         for (; ;) {
             content = content.trimEnd();
             const opener = content.lastIndexOf('{%');
-            const scanned = opener > content.lastIndexOf('\n') ? scanTag(content, opener) : null;
+            const scanned = opener >= lastLineStart ? scanTag(content, opener) : null;
             if (!isGitBookTag(scanned) || scanned.next !== content.length) {
                 break;
             }

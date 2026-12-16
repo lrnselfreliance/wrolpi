@@ -392,12 +392,33 @@ function restrictToLocal(root, fileURL) {
     }
 }
 
+/*
+ * The browser's HTML parser takes time in the square of the elements left open: in Chrome 20,000 unclosed
+ * <div> parse in about half a second, 100,000 in about ten.  Only a start tag opens an element, so the count of
+ * `<` followed by a letter bounds how many can be open at once, whatever the file does to keep them open
+ * (raw HTML, unclosed GitBook tags).  Large real documents stay under it: a 788 KB changelog has 19,759.
+ */
+export const MAX_ELEMENTS = 20000;
+
+function tooManyElements(html) {
+    const startTag = /<[A-Za-z]/g;
+    for (let count = 0; startTag.exec(html);) {
+        if (++count > MAX_ELEMENTS) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /**
  * Render markdown to sanitized HTML.  Relative URLs resolve against `fileURL`, the file's /media/ URL.
- * `extended` also renders GitBook's block tags.
+ * `extended` also renders GitBook's block tags.  Null when the file has more than MAX_ELEMENTS elements.
  */
 export function renderMarkdown(text, fileURL, {extended = false} = {}) {
     const html = (extended ? extendedMarkdown : markdown).render(text, {fileURL});
+    if (tooManyElements(html)) {
+        return null;
+    }
     const body = purify.sanitize(html, {
         ALLOWED_TAGS, ALLOWED_ATTR, ALLOWED_URI_REGEXP, ALLOW_DATA_ATTR: false, RETURN_DOM: true,
     });
@@ -533,11 +554,16 @@ export function MarkdownPreview({url}) {
         body = <Message kind='error' title='Could not load file'>{error}</Message>;
     } else if (text === null) {
         body = <Loading/>;
-    } else if (mode !== 'raw') {
+    } else if (html !== null) {
         body = <iframe title='Markdown preview' className='markdown-frame' data-testid='markdown-frame'
                        sandbox={PREVIEW_SANDBOX} referrerPolicy='no-referrer' srcDoc={srcDoc}/>;
     } else {
-        body = <pre className='markdown-raw' data-testid='markdown-raw'>{text}</pre>;
+        body = <>
+            {mode !== 'raw' && <Message kind='warning' title='Too many elements to format'>
+                This file has more than {MAX_ELEMENTS.toLocaleString()} HTML elements, so it is shown as text.
+            </Message>}
+            <pre className='markdown-raw' data-testid='markdown-raw'>{text}</pre>
+        </>;
     }
 
     return <>

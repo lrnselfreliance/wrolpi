@@ -4,6 +4,7 @@ import {
     hasGitBookTags,
     isMarkdownFile,
     MarkdownPreview,
+    MAX_ELEMENTS,
     PREVIEW_SANDBOX,
     previewCSP,
     previewDocument,
@@ -456,6 +457,23 @@ describe('renderMarkdown extended (GitBook tags)', () => {
     });
 });
 
+describe('renderMarkdown element limit', () => {
+    test.each([
+        ['unclosed raw HTML', '<div>'.repeat(MAX_ELEMENTS + 1), {}],
+        ['unclosed GitBook hints', '{% hint style="info" %}\n\n'.repeat(MAX_ELEMENTS + 1), {extended: true}],
+    ])('a file of more elements than the limit (%s) is not formatted, and is refused quickly', (label, text, options) => {
+        const start = performance.now();
+        expect(renderMarkdown(text, FILE_URL, options)).toBeNull();
+        expect(performance.now() - start).toBeLessThan(1000);
+    });
+
+    test('a file at the limit is formatted', () => {
+        // Each paragraph is one <p>.
+        const html = renderMarkdown('Rotate.\n\n'.repeat(MAX_ELEMENTS), FILE_URL);
+        expect(html.match(/<p>/g)).toHaveLength(MAX_ELEMENTS);
+    });
+});
+
 describe('hasGitBookTags', () => {
     test.each([
         ['{% hint style="info" %}\nx\n{% endhint %}', true],
@@ -545,6 +563,18 @@ describe('MarkdownPreview', () => {
 
         fireEvent.click(screen.getByRole('button', {name: 'Formatted'}));
         expect(frameDocument().querySelector('h1').textContent).toBe('Water storage');
+    });
+
+    test('a file of too many elements is shown raw, with the reason', async () => {
+        const HUGE = '<div>'.repeat(MAX_ELEMENTS + 1);
+        global.fetch = jest.fn(() => Promise.resolve({ok: true, text: () => Promise.resolve(HUGE)}));
+        renderUI(<MarkdownPreview url={FILE_URL}/>);
+
+        await waitFor(() => expect(screen.getByTestId('markdown-raw').textContent).toBe(HUGE));
+        expect(screen.queryByTestId('markdown-frame')).toBeNull();
+        expect(screen.getByText('Too many elements to format')).toBeTruthy();
+        // Formatted is still the chosen view; the next file opens formatted.
+        expect(window.localStorage.getItem('markdownPreviewMode')).not.toContain('raw');
     });
 
     test('Extended is offered only for a file with GitBook tags, Formatted stays the default', async () => {

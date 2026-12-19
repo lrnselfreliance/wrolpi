@@ -1954,6 +1954,37 @@ async def test_metadata_refresh_keeps_wrolpi_section(test_session, test_director
 
 
 @pytest.mark.asyncio
+async def test_metadata_refresh_reapplies_trims(test_session, test_directory, video_factory):
+    """A trimmed Video's metadata refresh downloads the untrimmed duration and chapters; the recorded trims are
+    applied to them again, so the Video keeps the length of the file on disk."""
+    source_id = 'video-source-id'
+    url = 'https://example.com/the-video'
+    video = video_factory(with_info_json={'id': source_id, 'title': 'Episode', 'duration': 70,
+                                          'wrolpi': {'trims': [{'start': 30.0}]}},
+                          source_id=source_id)
+    video.file_group.url = url
+    test_session.commit()
+
+    download = Download(url=url, info_json={'id': source_id}, settings={})
+    with mock.patch('modules.videos.downloader.download_video_info_json') as mock_download:
+        mock_download.return_value = {
+            'id': source_id, 'title': 'Episode', 'duration': 100,
+            'chapters': [{'start_time': 0, 'end_time': 30, 'title': 'Music'},
+                         {'start_time': 30, 'end_time': 100, 'title': 'Talking'}]}
+        result = await VideoDownloader.download_info_json(download, video.video_path)
+    assert result.success is True, result
+
+    test_session.expire_all()
+    video = Video.find_by_file_group_id(test_session, video.file_group_id)
+    info_json = video.get_info_json()
+    assert info_json['duration'] == 70
+    assert [(i['title'], i['start_time'], i['end_time']) for i in info_json['chapters']] == [('Talking', 0, 70)]
+    assert info_json['wrolpi'] == {'trims': [{'start': 30.0}]}, 'The trim is recorded once'
+    video.validate(test_session)
+    assert video.file_group.length == 70
+
+
+@pytest.mark.asyncio
 async def test_redownload_keeps_wrolpi_section(test_session, test_directory, mock_video_extract_info, simple_channel,
                                                await_switches, video_download_manager, mock_video_process_runner,
                                                image_file):

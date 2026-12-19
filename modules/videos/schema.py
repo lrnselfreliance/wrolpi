@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import List, Optional, Union
 
 from modules.videos.video.lib import DEFAULT_VIDEO_ORDER, VIDEO_QUERY_LIMIT
 from wrolpi.errors import ValidationError
@@ -180,6 +180,23 @@ class VideoTranscodeRequest:
 @dataclass
 class VideoTranscodeResponse:
     job_id: str
+
+
+@dataclass
+class VideoTrimRequest:
+    # Union: a whole number of seconds arrives as a JSON integer, which a float field refuses.
+    start: Optional[Union[int, float]] = None  # Remove everything before this keyframe (seconds).
+    end: Optional[Union[int, float]] = None  # Remove everything after this position (seconds).
+
+
+@dataclass
+class VideoTrimResponse:
+    job_id: str
+
+
+@dataclass
+class VideoKeyframeResponse:
+    seconds: float  # The keyframe at or before the requested position.
 
 
 @dataclass

@@ -31,6 +31,12 @@ import {IconPlayerPause, IconPlayerPlay} from "@tabler/icons-react";
 
 const MEDIA_PATH = '/media';
 
+/** The URL of a media file, changed whenever the file is (`modified` is its modification time). */
+export function versionedMediaUrl(path, modified) {
+    const url = `${MEDIA_PATH}/${encodeMediaPath(path)}`;
+    return modified ? `${url}?v=${encodeURIComponent(modified)}` : url;
+}
+
 
 
 // YouTube auto-generated captions (downloaded via yt-dlp) stamp every cue with `align:start position:0%`,
@@ -235,7 +241,17 @@ function VideoPage({videoFile, prevFile, nextFile, fetchVideo, ...props}) {
     const [startTimeQuery] = useOneQuery('t');
     const startSeconds = startTimeQuery && Number.isFinite(parseFloat(startTimeQuery))
         ? parseFloat(startTimeQuery) : null;
-    const progressHandlers = useMediaProgress(videoFile?.primary_path, videoFile, {startSeconds});
+    // Changes when the file is replaced at the same path (a trim).
+    const mediaVersion = videoFile?.files?.find(i => i.path === video?.video_path)?.modification_datetime ?? null;
+    const progressHandlers = useMediaProgress(videoFile?.primary_path, videoFile, {startSeconds, version: mediaVersion});
+    // The version this page opened; a later one of the same file was replaced (trimmed) while the user watched, and
+    // is not played until they ask.
+    const openedRef = React.useRef({path: null, version: null});
+    if (videoFile?.primary_path && openedRef.current.path !== videoFile.primary_path) {
+        openedRef.current = {path: videoFile.primary_path, version: mediaVersion};
+    }
+    const autoPlay = openedRef.current.version === mediaVersion
+        && (props.autoplay !== undefined ? props.autoplay : true);
 
     // Seeks to the `seconds` on video player.
     const setVideoTime = (seconds) => {
@@ -348,13 +364,16 @@ function VideoPage({videoFile, prevFile, nextFile, fetchVideo, ...props}) {
         await downloadVideoMetadata(videoFile.url);
     };
 
-    let videoUrl = `${MEDIA_PATH}/${encodeMediaPath(video.video_path)}`;
+    // A trim or transcode replaces a file at the same path; the version makes the browser fetch the new one
+    // instead of mixing it with the byte ranges it cached of the old one.
+    const videoPathFile = videoFile.files.find(i => i.path === video['video_path']);
+    let videoUrl = versionedMediaUrl(video.video_path, videoPathFile?.modification_datetime);
     let downloadUrl = `/download/${encodeMediaPath(video.video_path)}`;
 
     let posterUrl = video.poster_path ? `${MEDIA_PATH}/${encodeMediaPath(video.poster_path)}` : null;
     const {caption_files} = video;
     const captionUrls = caption_files && caption_files.length > 0 ?
-        caption_files.filter(i => i['mimetype'] === 'text/vtt').map(i => `${MEDIA_PATH}/${encodeMediaPath(i['path'])}`)
+        caption_files.filter(i => i['mimetype'] === 'text/vtt').map(i => versionedMediaUrl(i['path'], i['modification_datetime']))
         : [];
 
     const getFile = (suffix) => videoFile.files.find(i => i.path.toLowerCase().endsWith(suffix));
@@ -363,7 +382,6 @@ function VideoPage({videoFile, prevFile, nextFile, fetchVideo, ...props}) {
         : null;
 
     const {poster_file, info_json_file} = video;
-    const videoPathFile = videoFile.files.find(i => i.path === video['video_path']);
     const ffprobeJsonFile = getFile('.ffprobe.json');
     const tableStyle = {width: '100%', borderCollapse: 'separate', borderSpacing: '0 0.7em'};
     const labelStyle = {whiteSpace: 'nowrap', paddingRight: '1.5em', verticalAlign: 'top'};
@@ -458,8 +476,10 @@ function VideoPage({videoFile, prevFile, nextFile, fetchVideo, ...props}) {
                           label={audioPlayPauseLabel}/>
                 </div>
             </div>}
+            {/* Keyed by the URL: a <source> whose URL changes is not loaded again; a new element is. */}
             <audio controls
-                   autoPlay={props.autoplay !== undefined ? props.autoplay : true}
+                   key={videoUrl}
+                   autoPlay={autoPlay}
                    id="player"
                    style={{width: '100%', marginTop: posterUrl ? '0.5em' : 0}}
                    ref={videoRef}
@@ -468,8 +488,9 @@ function VideoPage({videoFile, prevFile, nextFile, fetchVideo, ...props}) {
                 {videoSource}
             </audio>
         </> : <video controls
+               key={videoUrl}
                className='video-player'
-               autoPlay={props.autoplay !== undefined ? props.autoplay : true}
+               autoPlay={autoPlay}
                poster={posterUrl}
                id="player"
                playsInline={true}
@@ -504,6 +525,7 @@ function VideoPage({videoFile, prevFile, nextFile, fetchVideo, ...props}) {
                         video={video}
                         onRefresh={handleRefresh}
                         onTranscodeComplete={fetchVideo}
+                        playerRef={videoRef}
                         onDelete={async () => await handleDeleteVideo(videoFile.id)}
                         description={videoDescription}
                         onSaved={async () => {

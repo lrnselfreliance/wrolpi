@@ -191,6 +191,42 @@ describe('useMediaProgress', () => {
         ]);
     });
 
+    test('a file replaced at the same path (trimmed) resumes from the server\'s moved position, not its old one', () => {
+        // The user paused at 5:00 to trim; the browser saved that, newer than anything the server had.
+        const before = {progress: 0.5, position: {kind: 'time', seconds: 300}, version: 'v1'};
+        const {result, rerender, unmount} = renderHook(
+            ({fileGroup, version}) => useMediaProgress(PATH, fileGroup, {startSeconds: 42, version}),
+            {initialProps: {fileGroup: before, version: 'v1'}});
+        act(() => result.current.onLoadedMetadata(media()));
+        act(() => result.current.onTimeUpdate(media({currentTime: 300})));
+        act(() => result.current.onPause());
+        expect(JSON.parse(window.sessionStorage.getItem(CACHE_KEY)).position.seconds).toBe(300);
+        const savesBefore = sent().length;
+
+        // The first 4:00 were removed: the server moved the position to 1:00.
+        const after = {progress: 0.2, position: {kind: 'time', seconds: 60}};
+        rerender({fileGroup: after, version: 'v2'});
+        const event = media({duration: 300});
+        act(() => result.current.onLoadedMetadata(event));
+        expect(event.currentTarget.currentTime).toBe(60);
+        expect(window.sessionStorage.getItem(CACHE_KEY)).toBeNull();
+
+        // Leaving the page (its final save) does not send the old 5:00 back.
+        unmount();
+        expect(sent().length).toBe(savesBefore);
+    });
+
+    test('a replaced file the server marked finished starts at the beginning', () => {
+        const {result, rerender} = renderHook(
+            ({fileGroup, version}) => useMediaProgress(PATH, fileGroup, {version}),
+            {initialProps: {fileGroup: {progress: 0.5, position: {kind: 'time', seconds: 300}}, version: 'v1'}});
+        act(() => result.current.onLoadedMetadata(media()));
+        rerender({fileGroup: {progress: 1, position: null}, version: 'v2'});
+        const event = media({duration: 300});
+        act(() => result.current.onLoadedMetadata(event));
+        expect(event.currentTarget.currentTime).toBe(0);
+    });
+
     test('nothing is saved before the duration is known', () => {
         const {result} = renderHook(() => useMediaProgress(PATH, null));
         act(() => result.current.onTimeUpdate(media({duration: NaN, currentTime: 3})));

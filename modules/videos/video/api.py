@@ -8,11 +8,13 @@ from sanic_ext.extensions.openapi import openapi
 
 from wrolpi.api_utils import json_response
 from wrolpi.common import logger, wrol_mode_check
-from wrolpi.errors import InvalidOrderBy, InvalidJob
+from wrolpi.errors import InvalidOrderBy, InvalidJob, ValidationError
 from wrolpi.schema import JSONErrorResponse
 from . import lib
 from .. import schema
+from ..errors import UnknownVideo
 from ..transcode import transcode_video_job, validate_transcode_request, REMOVE_VIDEO, REMOVE_AUDIO
+from ..trim import find_keyframe, trim_video_job, validate_trim_request
 
 video_bp = Blueprint('Video', '/api/videos')
 
@@ -108,6 +110,52 @@ async def video_transcode(request: Request, file_group_id: int, body: schema.Vid
         audio_codec=body.audio_codec,
         container=body.container,
         fragmented=body.fragmented,
+    )
+    return json_response({'job_id': job_id})
+
+
+@video_bp.get('/<file_group_id:int>/keyframe')
+@openapi.description('The keyframe at or before a position: where a trim which removes the start will begin.')
+@openapi.parameter('seconds', float, required=True)
+@openapi.response(HTTPStatus.OK, schema.VideoKeyframeResponse)
+@openapi.response(HTTPStatus.BAD_REQUEST, JSONErrorResponse)
+@openapi.response(HTTPStatus.NOT_FOUND, JSONErrorResponse)
+async def video_keyframe(request: Request, file_group_id: int):
+    try:
+        seconds = float(request.args.get('seconds'))
+    except (TypeError, ValueError):
+        raise ValidationError('seconds must be a number')
+    if not (seconds >= 0):
+        raise ValidationError('seconds must not be negative')
+    video = lib.get_video(request.ctx.session, file_group_id)
+    video_path = video.video_path
+    if not video_path or not video_path.is_file():
+        raise UnknownVideo(f'Video file does not exist: {video_path}')
+    return json_response({'seconds': await find_keyframe(video_path, seconds)})
+
+
+@video_bp.post('/<file_group_id:int>/trim')
+@openapi.description('Queue a Job which removes the start (from a keyframe) or the end of the Video, '
+                     'without re-encoding it.')
+@openapi.body({'application/json': schema.VideoTrimRequest})
+@openapi.response(HTTPStatus.OK, schema.VideoTrimResponse)
+@openapi.response(HTTPStatus.BAD_REQUEST, JSONErrorResponse)
+@openapi.response(HTTPStatus.NOT_FOUND, JSONErrorResponse)
+@validate(schema.VideoTrimRequest)
+@wrol_mode_check
+async def video_trim(request: Request, file_group_id: int, body: schema.VideoTrimRequest):
+    try:
+        validate_trim_request(body.start, body.end)
+    except ValueError as e:
+        raise InvalidJob(str(e))
+    # Raises UnknownVideo (404) before anything is queued.
+    video = lib.get_video(request.ctx.session, file_group_id)
+    part = 'start' if body.start is not None else 'end'
+    job_id = trim_video_job.enqueue(
+        description=f'Trim the {part} of {video.video_path.name}',
+        file_group_id=file_group_id,
+        start=body.start,
+        end=body.end,
     )
     return json_response({'job_id': job_id})
 

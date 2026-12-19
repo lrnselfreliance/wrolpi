@@ -14,16 +14,18 @@ import os
 import pathlib
 import re
 import shutil
+import time
 from typing import List, Optional
 
 from modules.videos.common import ffprobe_json
 from modules.videos.transcode import (
-    DURATION_TOLERANCE_RATIO, DURATION_TOLERANCE_SECONDS, FASTSTART_CONTAINERS, MINIMUM_FREE_SPACE_RATIO,
+    FASTSTART_CONTAINERS, MINIMUM_FREE_SPACE_RATIO,
     TRANSCODE_TIMEOUT, _acquire_transcode_lock, _duration, _verify_tail_decodes, get_stream_codec_names,
     make_ffmpeg_progress_parser, probe_for_verify, refresh_recorded_sha256, retarget_file_group,
 )
 from wrolpi.cmd import FFMPEG_BIN, FFPROBE_BIN, run_command
 from wrolpi.common import logger, get_relative_to_media_directory, wrol_mode_enabled
+from wrolpi.dates import now
 from wrolpi.db import get_db_session
 from wrolpi.files.progress import normalize_progress, save_recently_viewed_config
 from wrolpi.jobs import register_job, get_current_job
@@ -35,8 +37,13 @@ logger = logger.getChild(__name__)
 # are usually seconds apart; a static "loading" screen can stretch that to tens of seconds.
 KEYFRAME_SEARCH_WINDOWS = (30.0, 300.0)
 KEYFRAME_PROBE_TIMEOUT = 60
-# Less than this removed is not worth rewriting the file for (the UI says the same).
-MINIMUM_TRIM_SECONDS = 0.05
+# Less than this removed is not worth rewriting the file for.  The UI refuses the same (MINIMUM_TRIM_SECONDS in
+# app/src/components/VideoEditMenu.js).
+MINIMUM_TRIM_SECONDS = 1.0
+# How far the trimmed file's duration may be from the cut that was asked for: a frame or two at the cut and the
+# audio encoder's priming, never a percent of a long video.  The captions, chapters and resume position are moved
+# by the cut that was asked for, so a file further off than this would not match them.
+TRIM_DURATION_TOLERANCE_SECONDS = 2.0
 
 CAPTION_SUFFIXES = ('.vtt', '.srt')
 # A caption timestamp: [HH:]MM:SS.mmm (WebVTT) or HH:MM:SS,mmm (SRT).
@@ -177,15 +184,21 @@ def shift_captions(text: str, start: Optional[float], stop: Optional[float], srt
 
 
 def shift_caption_file(path: pathlib.Path, start: Optional[float], stop: Optional[float]):
+    """Shift a caption file in place.  Written beside it, then renamed over it: a failure leaves the original."""
     srt = path.suffix.lower() == '.srt'
     text = path.read_text(encoding='utf-8', errors='replace')
-    path.write_text(shift_captions(text, start, stop, srt), encoding='utf-8')
+    tmp_path = path.with_name(f'.{path.name}.trim')
+    try:
+        tmp_path.write_text(shift_captions(text, start, stop, srt), encoding='utf-8')
+        os.replace(tmp_path, path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
-def shift_info_json(info_json: dict, start: Optional[float], stop: Optional[float], duration: Optional[float]) \
-        -> dict:
-    """The info json of a trimmed file: its duration and chapters follow the file, and the trim is recorded
-    in the `wrolpi` section (which survives a metadata re-download)."""
+def shift_info_json(info_json: dict, start: Optional[float], stop: Optional[float], duration: Optional[float],
+                    record: bool = True) -> dict:
+    """The info json of a trimmed file: its duration and chapters follow the file, and (when `record`) the trim
+    is recorded in the `wrolpi` section, which survives a metadata re-download (see `reapply_trims`)."""
     if duration is not None:
         info_json['duration'] = round(duration, 3)
     chapters = []
@@ -198,14 +211,33 @@ def shift_info_json(info_json: dict, start: Optional[float], stop: Optional[floa
             chapters.append({**chapter, 'start_time': round(span[0], 3), 'end_time': round(span[1], 3)})
     if info_json.get('chapters'):
         info_json['chapters'] = chapters
+    if not record:
+        return info_json
     wrolpi = info_json.setdefault('wrolpi', {})
     trim = {'start': start} if start else {'end': stop}
     wrolpi['trims'] = [*(wrolpi.get('trims') or []), trim]
     return info_json
 
 
+def reapply_trims(info_json: dict, trims: List[dict]) -> dict:
+    """A freshly downloaded info json describes the untrimmed video; move its duration and chapters by the trims
+    recorded for the file (oldest first), as each trim did."""
+    for trim in trims or []:
+        start, stop = _float(trim.get('start')), _float(trim.get('end'))
+        if not start and stop is None:
+            continue
+        duration = _float(info_json.get('duration'))
+        if duration is not None:
+            duration = max(0.0, duration - start) if start else min(duration, stop)
+        shift_info_json(info_json, start, stop, duration, record=False)
+    return info_json
+
+
 def shift_resume_position(file_group, start: Optional[float], stop: Optional[float], duration: Optional[float]):
-    """Keep the user's place in a trimmed file: a resume position moves with the content."""
+    """Keep the user's place in a trimmed file: a resume position moves with the content.
+
+    The change is stamped now: a browser compares the server's position with the one it saved itself (when the
+    user paused to trim) and keeps the newer, which must be this one."""
     position = file_group.position
     if not position or position.get('kind') != 'time' or not duration:
         return
@@ -218,8 +250,10 @@ def shift_resume_position(file_group, start: Optional[float], stop: Optional[flo
     else:
         seconds = max(0.0, seconds - (start or 0))
         progress = min(1.0, seconds / duration)
-        new_position = {**position, 'seconds': round(seconds, 3)}
+        new_position = {**position, 'seconds': round(seconds, 3), 'updated_at': int(time.time() * 1000)}
     file_group.progress, file_group.position = normalize_progress(progress, new_position)
+    # Without a position, the browser dates the server's progress by when the file was viewed.
+    file_group.viewed = now()
     save_recently_viewed_config.activate_switch()
 
 
@@ -299,7 +333,7 @@ async def _trim_video_file(video_path: pathlib.Path, start: Optional[float], end
 
         # The original is only replaced by a complete copy of the part kept.
         output_probe = await probe_for_verify(tmp_path)
-        verify_trim_output(source_probe, output_probe, expected)
+        verify_trim_output(source_probe, output_probe, expected, source_duration)
         await _verify_tail_decodes(tmp_path, runner)
     except BaseException:
         # Also a cancelled Job: never leave the partial output behind.
@@ -325,9 +359,9 @@ async def _trim_video_file(video_path: pathlib.Path, start: Optional[float], end
     return _duration(output_probe) or expected
 
 
-def verify_trim_output(source: dict, output: dict, expected_duration: float):
-    """The trimmed file must have every kind of stream the source has, with the same codecs, and about the
-    expected duration (a start cut on a keyframe keeps a little more).
+def verify_trim_output(source: dict, output: dict, expected_duration: float, source_duration: float):
+    """The trimmed file must have every kind of stream the source has, with the same codecs, be shorter than the
+    source, and last the expected duration (within TRIM_DURATION_TOLERANCE_SECONDS).
 
     @raise RuntimeError: describing the first failed check."""
     if not output or output.get('streams') is None:
@@ -341,16 +375,22 @@ def verify_trim_output(source: dict, output: dict, expected_duration: float):
     output_duration = _duration(output)
     if output_duration is None:
         raise RuntimeError('Trim output has no duration')
-    tolerance = max(DURATION_TOLERANCE_SECONDS, DURATION_TOLERANCE_RATIO * expected_duration)
-    if abs(output_duration - expected_duration) > tolerance:
+    if abs(output_duration - expected_duration) > TRIM_DURATION_TOLERANCE_SECONDS:
         raise RuntimeError(f'Trim output duration is {output_duration:.1f}s, expected {expected_duration:.1f}s')
+    # At least half of the smallest trim must be gone: an output as long as its source removed nothing.
+    if output_duration > source_duration - MINIMUM_TRIM_SECONDS / 2:
+        raise RuntimeError(f'Trim output ({output_duration:.1f}s) is not shorter than the video '
+                           f'({source_duration:.1f}s)')
 
 
 def apply_trim_to_sidecars(file_group_id: int, start: Optional[float], end: Optional[float],
-                           duration: Optional[float]):
-    """Make the Video's captions, info json and resume position match its trimmed file.  Committed."""
+                           duration: Optional[float]) -> List[str]:
+    """Make the Video's captions, info json, search text and resume position match its trimmed file.  Committed.
+
+    The file is already trimmed, so a step which fails does not stop the others; it is returned as a warning."""
     from modules.videos.models import Video
 
+    warnings = []
     with get_db_session(commit=True) as session:
         video = Video.find_by_file_group_id(session, file_group_id)
         for path in video.file_group.my_paths():
@@ -358,20 +398,58 @@ def apply_trim_to_sidecars(file_group_id: int, start: Optional[float], end: Opti
                 try:
                     shift_caption_file(path, start, end)
                 except Exception as e:
-                    # Captions are worth keeping even when they cannot be moved.
                     logger.error(f'Failed to shift the captions {path}', exc_info=e)
-        if info_json := video.get_info_json():
-            video.replace_info_json(shift_info_json(info_json, start, end, duration), clean=False)
+                    warnings.append(f'The captions {path.name} could not be moved to match: {e}')
+        try:
+            if info_json := video.get_info_json():
+                video.replace_info_json(shift_info_json(info_json, start, end, duration), clean=False)
+        except Exception as e:
+            logger.error(f'Failed to update the info json of {video}', exc_info=e)
+            warnings.append(f'The info json could not be updated: {e}')
+        # The searchable caption text is read again from the shifted captions when the Video is modeled.
+        video.file_group.d_text = None
         shift_resume_position(video.file_group, start, end, duration)
+    return warnings
+
+
+async def finish_trim(file_group_id: int, video_path: pathlib.Path, start: Optional[float], end: Optional[float],
+                      duration: Optional[float]) -> List[str]:
+    """Everything after the trimmed file replaced the original: the sidecars, a re-index, the recorded sums.
+
+    None of it can undo the trim, so a failure is a warning, not a failed Job."""
+    from wrolpi.files.worker import file_worker
+
+    warnings = []
+    try:
+        warnings.extend(await asyncio.to_thread(apply_trim_to_sidecars, file_group_id, start, end, duration))
+    except Exception as e:
+        logger.error(f'Failed to update the files of the trimmed {video_path}', exc_info=e)
+        warnings.append(f'The captions, info json or resume position could not be updated: {e}')
+    try:
+        # The streams changed: the FileGroup is re-modeled (length, ffprobe, captions) by the refresh.
+        retarget_file_group(file_group_id, video_path, video_path)
+        job_id = file_worker.queue_refresh([video_path], send_events=False)
+        await file_worker.wait_for_job(job_id)
+    except Exception as e:
+        logger.error(f'Failed to refresh the trimmed {video_path}', exc_info=e)
+        warnings.append(f'The video could not be refreshed; refresh it to show its new length: {e}')
+    try:
+        await refresh_recorded_sha256(file_group_id)
+    except Exception as e:
+        logger.error(f'Failed to hash the trimmed {video_path}', exc_info=e)
+        warnings.append(f'The recorded sha256 could not be updated: {e}')
+    for warning in warnings:
+        logger.warning(warning)
+    return warnings
 
 
 @register_job('trim_video')
 async def trim_video_job(file_group_id: int, start: Optional[float] = None, end: Optional[float] = None) -> dict:
     """Remove everything before `start` (from its keyframe) or after `end` of a Video's file, then re-index it.
 
-    Run as a Job (`trim_video_job.enqueue(...)`) so the user can watch and cancel it."""
+    Run as a Job (`trim_video_job.enqueue(...)`) so the user can watch and cancel it.  Cancelling stops the trim
+    only until the trimmed file replaces the original; after that, its files are always brought in line with it."""
     from modules.videos.models import Video
-    from wrolpi.files.worker import file_worker
 
     if wrol_mode_enabled():
         raise RuntimeError('Cannot trim while WROL Mode is enabled')
@@ -388,17 +466,19 @@ async def trim_video_job(file_group_id: int, start: Optional[float] = None, end:
         # The UI sends the keyframe it showed; finding it again also covers a request made without one.
         start = await find_keyframe(video_path, start)
         if start < MINIMUM_TRIM_SECONDS:
-            raise RuntimeError('There is no keyframe after the start of the video before this point; '
-                               'nothing would be removed')
+            raise RuntimeError(f'The keyframe before this point is less than {MINIMUM_TRIM_SECONDS:g} second from '
+                               f'the start of the video; there is nothing worth removing')
 
     new_duration = await trim_video_file(video_path, start=start, end=end, duration=duration)
 
-    await asyncio.to_thread(apply_trim_to_sidecars, file_group_id, start, end, new_duration)
-    # The streams changed: the FileGroup is re-modeled (length, ffprobe) by the refresh.
-    retarget_file_group(file_group_id, video_path, video_path)
-    job_id = file_worker.queue_refresh([video_path], send_events=False)
-    await file_worker.wait_for_job(job_id)
-    await refresh_recorded_sha256(file_group_id)
+    # Shielded: a cancel arriving now must not leave the trimmed file with captions on the old timeline.
+    finishing = asyncio.ensure_future(finish_trim(file_group_id, video_path, start, end, new_duration))
+    try:
+        warnings = await asyncio.shield(finishing)
+    except asyncio.CancelledError:
+        logger.warning(f'The trim of {video_path} was already applied; finishing it before cancelling')
+        await finishing
+        raise
 
     return {'path': str(get_relative_to_media_directory(video_path)), 'start': start, 'end': end,
-            'duration': new_duration}
+            'duration': new_duration, 'warnings': warnings}

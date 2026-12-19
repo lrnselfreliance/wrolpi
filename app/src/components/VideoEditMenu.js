@@ -417,6 +417,9 @@ export function TranscodeModal({
 
 export const TRIM_START = 'start';
 export const TRIM_END = 'end';
+// Less than this removed is not worth rewriting the file for; the API refuses it too (MINIMUM_TRIM_SECONDS in
+// modules/videos/trim.py).
+export const MINIMUM_TRIM_SECONDS = 1;
 // Capturing a frame gives up after this long (a slow drive, a file the browser cannot decode).
 const FRAME_CAPTURE_TIMEOUT_MS = 15000;
 // The widest frame drawn for the preview; the modal is never wider.
@@ -451,10 +454,15 @@ export function describeTrim({mode, position, keyframe, duration}) {
         if (!(cutAt > 0)) {
             return {cutAt, removed: 0, remaining: duration, error: 'There is nothing before this point to remove.'};
         }
+        if (cutAt < MINIMUM_TRIM_SECONDS) {
+            return {cutAt, removed: cutAt, remaining: duration, error: 'Less than a second would be removed.'};
+        }
         return {cutAt, removed: cutAt, remaining: duration ? duration - cutAt : null, error: null};
     }
-    // Less than a second off the end is not worth rewriting the file for.
-    if (!duration || position >= duration - 1) {
+    if (!(position > 0)) {
+        return {cutAt: position, removed: duration, remaining: 0, error: 'Removing everything after the start would leave nothing.'};
+    }
+    if (!duration || position > duration - MINIMUM_TRIM_SECONDS) {
         return {cutAt: position, removed: 0, remaining: position, error: 'There is nothing after this point to remove.'};
     }
     return {cutAt: position, removed: duration - position, remaining: position, error: null};
@@ -797,7 +805,15 @@ export function VideoEditMenu({
     const jobModalOpen = transcodeOpen || !!trimAt;
 
     const handleJobFinished = (finished) => {
-        if (finished.status === 'complete') {
+        const warnings = finished.result?.warnings || [];
+        if (finished.status === 'complete' && warnings.length) {
+            // The work is done (a trimmed file has replaced the original), but something after it was not.
+            toast({
+                type: 'warning', title: `${jobLabel} complete, with problems`, time: 15000,
+                description: `${finished.description}: ${warnings.join('  ')}`,
+            });
+            if (onTranscodeComplete) onTranscodeComplete(finished);
+        } else if (finished.status === 'complete') {
             toast({type: 'success', title: `${jobLabel} complete`, description: finished.description, time: 5000});
             if (onTranscodeComplete) onTranscodeComplete(finished);
         } else if (finished.status === 'failed') {
@@ -806,7 +822,12 @@ export function VideoEditMenu({
                 description: `${finished.description}: ${finished.error || 'unknown error'}.  The original file was kept.`,
             });
         } else if (finished.status === 'cancelled') {
-            toast({type: 'info', title: `${jobLabel} cancelled`, description: finished.description, time: 5000});
+            const kept = jobKind === 'trim'
+                ? '  If the trimmed file had already replaced the original, the trim was kept and finished.' : '';
+            toast({type: 'info', title: `${jobLabel} cancelled`, description: kept ? `${finished.description}.${kept}`
+                    : finished.description, time: kept ? 10000 : 5000});
+            // A trim cancelled after it replaced the file still changed it.
+            if (kept && onTranscodeComplete) onTranscodeComplete(finished);
         }
         if (!jobModalOpen) {
             // Nobody is looking at the result; make room for the next Job.

@@ -38,6 +38,14 @@ function readCache(path) {
     }
 }
 
+function forgetCache(path) {
+    try {
+        window.sessionStorage.removeItem(CACHE_PREFIX + path);
+    } catch (e) {
+        // Storage is unavailable; there is nothing to forget.
+    }
+}
+
 function writeCache(path, entry) {
     try {
         window.sessionStorage.setItem(CACHE_PREFIX + path, JSON.stringify(entry));
@@ -133,6 +141,15 @@ export function useFileProgress(path, {enabled = true} = {}) {
         sendProgress(path, snapshot.progress, position, final);
     }, [path, enabled]);
 
+    /** Forget what was reported: it described a file which has since been replaced. */
+    const reset = React.useCallback(() => {
+        snapshotRef.current = null;
+        sentRef.current = null;
+        if (path) {
+            forgetCache(path);
+        }
+    }, [path]);
+
     React.useEffect(() => {
         if (!path || !enabled) {
             return;
@@ -158,7 +175,7 @@ export function useFileProgress(path, {enabled = true} = {}) {
         };
     }, [path, enabled, save]);
 
-    return {report, save};
+    return {report, save, reset};
 }
 
 /**
@@ -167,20 +184,32 @@ export function useFileProgress(path, {enabled = true} = {}) {
  * @param path The FileGroup's primary path, relative to the media directory.
  * @param fileGroup The FileGroup JSON, which holds the server's position.
  * @param startSeconds An explicit start (e.g. `?t=`), which wins over any saved position.
+ * @param version Changes when the file is replaced at the same path (its modification time); a new version
+ *  resumes from the server's position.
  */
-export function useMediaProgress(path, fileGroup, {startSeconds = null, enabled = true} = {}) {
-    const {report, save} = useFileProgress(path, {enabled});
-    // The path whose position was restored; the element fires `loadedmetadata` again on some seeks.
-    const restoredRef = React.useRef(null);
+export function useMediaProgress(path, fileGroup, {startSeconds = null, enabled = true, version = null} = {}) {
+    const {report, save, reset} = useFileProgress(path, {enabled});
+    // The file (path and version) whose position was restored; the element fires `loadedmetadata` again on some
+    // seeks.
+    const restoredRef = React.useRef({path: null, version: null});
 
     const onLoadedMetadata = (e) => {
-        if (!enabled || !path || restoredRef.current === path) {
+        const restored = restoredRef.current;
+        if (!enabled || !path || (restored.path === path && restored.version === version)) {
             return;
         }
-        restoredRef.current = path;
+        // The same file in a new version was replaced on the server (trimmed): its position moved with it there.
+        // What this page reported, the browser's own saved position, and a `?t=` start all describe the old file.
+        const replaced = restored.path === path;
+        restoredRef.current = {path, version};
         const media = e.currentTarget;
-        let seconds = startSeconds;
-        if (seconds === null || seconds === undefined) {
+        let seconds = replaced ? null : startSeconds;
+        if (replaced) {
+            reset();
+            const position = fileGroup && isResumable(fileGroup.progress, fileGroup.position)
+                ? fileGroup.position : null;
+            seconds = position && position.kind === 'time' ? position.seconds : null;
+        } else if (seconds === null || seconds === undefined) {
             const position = getResumePosition(path, fileGroup);
             seconds = position && position.kind === 'time' ? position.seconds : null;
         }

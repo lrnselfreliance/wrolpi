@@ -241,7 +241,17 @@ function VideoPage({videoFile, prevFile, nextFile, fetchVideo, ...props}) {
     const [startTimeQuery] = useOneQuery('t');
     const startSeconds = startTimeQuery && Number.isFinite(parseFloat(startTimeQuery))
         ? parseFloat(startTimeQuery) : null;
-    const progressHandlers = useMediaProgress(videoFile?.primary_path, videoFile, {startSeconds});
+    // Changes when the file is replaced at the same path (a trim).
+    const mediaVersion = videoFile?.files?.find(i => i.path === video?.video_path)?.modification_datetime ?? null;
+    const progressHandlers = useMediaProgress(videoFile?.primary_path, videoFile, {startSeconds, version: mediaVersion});
+    // The version this page opened; a later one of the same file was replaced (trimmed) while the user watched, and
+    // is not played until they ask.
+    const openedRef = React.useRef({path: null, version: null});
+    if (videoFile?.primary_path && openedRef.current.path !== videoFile.primary_path) {
+        openedRef.current = {path: videoFile.primary_path, version: mediaVersion};
+    }
+    const autoPlay = openedRef.current.version === mediaVersion
+        && (props.autoplay !== undefined ? props.autoplay : true);
 
     // Seeks to the `seconds` on video player.
     const setVideoTime = (seconds) => {
@@ -469,7 +479,7 @@ function VideoPage({videoFile, prevFile, nextFile, fetchVideo, ...props}) {
             {/* Keyed by the URL: a <source> whose URL changes is not loaded again; a new element is. */}
             <audio controls
                    key={videoUrl}
-                   autoPlay={props.autoplay !== undefined ? props.autoplay : true}
+                   autoPlay={autoPlay}
                    id="player"
                    style={{width: '100%', marginTop: posterUrl ? '0.5em' : 0}}
                    ref={videoRef}
@@ -480,7 +490,7 @@ function VideoPage({videoFile, prevFile, nextFile, fetchVideo, ...props}) {
         </> : <video controls
                key={videoUrl}
                className='video-player'
-               autoPlay={props.autoplay !== undefined ? props.autoplay : true}
+               autoPlay={autoPlay}
                poster={posterUrl}
                id="player"
                playsInline={true}

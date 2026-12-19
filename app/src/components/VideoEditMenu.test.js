@@ -3,7 +3,7 @@ import {act, fireEvent, screen, waitFor, within} from '@testing-library/react';
 import {renderWithProviders} from '../test-utils';
 import {
     audioCodecOptionsFor, chooseCodecs, containerFor, currentCodecs, currentContainer, defaultTrimMode, describeTrim,
-    EditVideoModal, formatPlayTime, JobProgress, preferredTarget, TranscodeModal, TRIM_END, TRIM_START, TrimModal,
+    EditVideoModal, formatPlayTime, JobProgress, MINIMUM_TRIM_SECONDS, preferredTarget, TranscodeModal, TRIM_END, TRIM_START, TrimModal,
     useJob, VideoEditMenu, videoCodecOptionsFor,
 } from './VideoEditMenu';
 import {
@@ -694,11 +694,19 @@ describe('trim helpers', () => {
             .toEqual({cutAt: 500, removed: 100, remaining: 500, error: null});
     });
 
-    test('describeTrim refuses a trim which removes nothing', () => {
+    test('describeTrim refuses a trim which removes nothing, or less than the API accepts', () => {
         // The only keyframe before the position is the first frame.
         expect(describeTrim({mode: TRIM_START, position: 1.5, keyframe: 0, duration: 600}).error).toBeTruthy();
+        expect(describeTrim({mode: TRIM_START, position: 1.5, keyframe: 0.5, duration: 600}).error)
+            .toBe('Less than a second would be removed.');
+        expect(describeTrim({mode: TRIM_START, position: 1.5, keyframe: MINIMUM_TRIM_SECONDS, duration: 600}).error)
+            .toBeNull();
         expect(describeTrim({mode: TRIM_END, position: 599.5, keyframe: null, duration: 600}).error).toBeTruthy();
+        expect(describeTrim({mode: TRIM_END, position: 599, keyframe: null, duration: 600}).error).toBeNull();
         expect(describeTrim({mode: TRIM_END, position: 10, keyframe: null, duration: null}).error).toBeTruthy();
+        // Paused at the very start: removing everything after it would leave nothing.
+        expect(describeTrim({mode: TRIM_END, position: 0, keyframe: null, duration: 600}).error)
+            .toBe('Removing everything after the start would leave nothing.');
     });
 });
 
@@ -866,6 +874,36 @@ describe('VideoEditMenu Trim', () => {
         expect(await screen.findByText('0:12.5')).toBeInTheDocument();
         expect(remounted.pause).toHaveBeenCalled();
         expect(stale.pause).not.toHaveBeenCalled();
+    });
+
+    test('a trim which completes with warnings says so, and the page still reloads the video', async () => {
+        getJob.mockResolvedValue({
+            ...completeJob, id: 'trim_video-abc', description: 'Trim the end of movie.webm',
+            result: {warnings: ['The captions movie.en.vtt could not be moved to match: disk full']},
+        });
+        const onTranscodeComplete = jest.fn();
+        renderWithProviders(
+            <VideoEditMenu videoFile={videoFile} video={video} onRefresh={jest.fn()} playerRef={player()}
+                           initialJobId='trim_video-abc' initialJobKind='trim' onTranscodeComplete={onTranscodeComplete}/>,
+        );
+        await waitFor(() => expect(onTranscodeComplete).toHaveBeenCalled());
+        expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'warning', title: 'Trim complete, with problems',
+            description: expect.stringContaining('could not be moved to match: disk full'),
+        }));
+    });
+
+    test('a cancelled trim says it may have been kept, and the page reloads the video', async () => {
+        getJob.mockResolvedValue({...pendingJob, id: 'trim_video-abc', status: 'cancelled', description: 'Trim x'});
+        const onTranscodeComplete = jest.fn();
+        renderWithProviders(
+            <VideoEditMenu videoFile={videoFile} video={video} onRefresh={jest.fn()} playerRef={player()}
+                           initialJobId='trim_video-abc' initialJobKind='trim' onTranscodeComplete={onTranscodeComplete}/>,
+        );
+        await waitFor(() => expect(onTranscodeComplete).toHaveBeenCalled());
+        expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+            title: 'Trim cancelled', description: expect.stringContaining('the trim was kept and finished'),
+        }));
     });
 
     test('WROL Mode disables Trim', async () => {

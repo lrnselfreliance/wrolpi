@@ -47,6 +47,7 @@ from .lib import get_videos_downloader_config, get_effective_video_settings, CHA
 from .models import Video, Channel
 from .normalize_video_url import normalize_video_url
 from .schema import ChannelPostRequest
+from .trim import reapply_trims
 from .transcode import codecs_match, get_transcode_target, transcode_video_file, \
     transcode_can_satisfy_codecs, TRANSCODE_VIDEO_TARGETS, TRANSCODE_AUDIO_TARGETS
 from .video.lib import download_video_info_json
@@ -1416,6 +1417,9 @@ class VideoDownloader(Downloader, ABC):
             # Find the existing video, replace its info json; keep the user's edits (wrolpi section).
             video = Video.get_by_url(session, url)
             wrolpi = video.file_group.get_wrolpi_json()
+            if trims := (wrolpi or {}).get('trims'):
+                # The new info json describes the untrimmed video; the file on disk is trimmed.
+                info_json = reapply_trims(info_json, trims)
             video.replace_info_json(info_json)
             if wrolpi:
                 video.file_group.update_wrolpi_json(wrolpi)

@@ -1,4 +1,5 @@
 """Tests for trimming the start or the end of a Video without re-encoding it."""
+import asyncio
 import json
 import pathlib
 import shutil
@@ -10,8 +11,8 @@ import pytest
 
 from modules.videos.models import Video
 from modules.videos.trim import (
-    find_keyframe, shift_captions, shift_info_json, shift_resume_position, shift_time_range, trim_tmp_path,
-    trim_video_job,
+    find_keyframe, reapply_trims, shift_captions, shift_info_json, shift_resume_position, shift_time_range,
+    trim_tmp_path, trim_video_job,
     validate_trim_request, verify_trim_output,
 )
 from wrolpi import jobs
@@ -197,39 +198,67 @@ def test_shift_info_json():
 @mock.patch('modules.videos.trim.save_recently_viewed_config')
 def test_shift_resume_position(mock_save):
     """A resume position moves with the content; one in a removed end means the user has seen it all."""
-    file_group = SimpleNamespace(position={'kind': 'time', 'seconds': 1800.0}, progress=0.5)
+    saved_by_browser = {'kind': 'time', 'seconds': 1800.0, 'updated_at': 1_000}
+    file_group = SimpleNamespace(position=saved_by_browser, progress=0.5, viewed=None)
     shift_resume_position(file_group, 600.0, None, 3000.0)
-    assert file_group.position == {'kind': 'time', 'seconds': 1200.0}
+    assert file_group.position['seconds'] == 1200.0
     assert file_group.progress == pytest.approx(0.4)
+    # Newer than the position the browser saved when the user paused to trim, so the browser takes this one.
+    assert file_group.position['updated_at'] > saved_by_browser['updated_at']
+    assert file_group.viewed is not None
 
-    file_group = SimpleNamespace(position={'kind': 'time', 'seconds': 1800.0}, progress=0.5)
+    file_group = SimpleNamespace(position=dict(saved_by_browser), progress=0.5, viewed=None)
     shift_resume_position(file_group, None, 1700.0, 1700.0)
     assert (file_group.progress, file_group.position) == (1.0, None)
+    assert file_group.viewed is not None, 'A finished file is dated by when it was viewed'
 
     # A position in a removed start: back to the beginning.
-    file_group = SimpleNamespace(position={'kind': 'time', 'seconds': 300.0}, progress=0.1)
+    file_group = SimpleNamespace(position={'kind': 'time', 'seconds': 300.0}, progress=0.1, viewed=None)
     shift_resume_position(file_group, 600.0, None, 3000.0)
     assert (file_group.progress, file_group.position) == (0.0, None)
 
     assert mock_save.activate_switch.call_count == 3, 'The recently viewed config is saved'
 
     # Nothing to move.
-    file_group = SimpleNamespace(position=None, progress=None)
+    file_group = SimpleNamespace(position=None, progress=None, viewed=None)
     shift_resume_position(file_group, 600.0, None, 3000.0)
     assert (file_group.progress, file_group.position) == (None, None)
     assert mock_save.activate_switch.call_count == 3
 
 
+def test_reapply_trims():
+    """A re-downloaded info json describes the untrimmed video; the recorded trims move it to the trimmed file."""
+    fresh = {'duration': 100, 'chapters': [{'start_time': 0, 'end_time': 30, 'title': 'Intro music'},
+                                           {'start_time': 30, 'end_time': 70, 'title': 'Episode'},
+                                           {'start_time': 70, 'end_time': 100, 'title': 'Outro'}]}
+    reapplied = reapply_trims(fresh, [{'start': 30.0}, {'end': 40.0}])
+    assert reapplied['duration'] == 40.0
+    assert [(i['title'], i['start_time'], i['end_time']) for i in reapplied['chapters']] == [('Episode', 0, 40)]
+    assert 'wrolpi' not in reapplied, 'The trims are already recorded; they are not recorded again'
+
+
 def test_verify_trim_output():
     source = {'streams': [{'codec_type': 'video', 'codec_name': 'h264'}, {'codec_type': 'audio', 'codec_name': 'aac'}],
               'format': {'duration': '10.0'}}
-    verify_trim_output(source, {**source, 'format': {'duration': '6.2'}}, 6.0)
+    verify_trim_output(source, {**source, 'format': {'duration': '6.2'}}, 6.0, 10.0)
     with pytest.raises(RuntimeError, match='duration'):
-        verify_trim_output(source, {**source, 'format': {'duration': '9.9'}}, 6.0)
+        verify_trim_output(source, {**source, 'format': {'duration': '9.9'}}, 6.0, 10.0)
     with pytest.raises(RuntimeError, match='audio'):
-        verify_trim_output(source, {'streams': source['streams'][:1], 'format': {'duration': '6'}}, 6.0)
+        verify_trim_output(source, {'streams': source['streams'][:1], 'format': {'duration': '6'}}, 6.0, 10.0)
     with pytest.raises(RuntimeError, match='no streams'):
-        verify_trim_output(source, {}, 6.0)
+        verify_trim_output(source, {}, 6.0, 10.0)
+
+
+def test_verify_trim_output_long_video():
+    """The slack is a few seconds however long the video: a two-hour file cut 30 s off is refused, and so is an
+    output as long as its source."""
+    streams = [{'codec_type': 'video', 'codec_name': 'h264'}, {'codec_type': 'audio', 'codec_name': 'aac'}]
+    source = {'streams': streams, 'format': {'duration': '7200.0'}}
+    verify_trim_output(source, {'streams': streams, 'format': {'duration': '7141.2'}}, 7140.0, 7200.0)
+    with pytest.raises(RuntimeError, match='duration'):
+        verify_trim_output(source, {'streams': streams, 'format': {'duration': '7170.0'}}, 7140.0, 7200.0)
+    with pytest.raises(RuntimeError, match='not shorter'):
+        verify_trim_output(source, {'streams': streams, 'format': {'duration': '7200.0'}}, 7198.5, 7200.0)
 
 
 def _make_trim_video(test_session, test_directory, video_factory, keyframe_clip) -> Video:
@@ -261,6 +290,7 @@ async def test_trim_video_job_start(test_session, test_directory, async_client, 
     record = await jobs.wait_for_job(job_id)
 
     assert record['status'] == jobs.COMPLETE, record
+    assert record['result']['warnings'] == []
     assert record['result']['start'] == pytest.approx(4.0, abs=0.002), 'Cut at the keyframe before 5 s'
     assert record['result']['duration'] == pytest.approx(6.0, abs=0.5)
     assert video_path.is_file()
@@ -275,6 +305,8 @@ async def test_trim_video_job_start(test_session, test_directory, async_client, 
     captions = video_path.with_suffix('.en.vtt').read_text()
     assert 'music' not in captions
     assert '00:00:02.000 --> 00:00:03.000\nhello' in captions
+    assert 'hello' in video.file_group.d_text and 'music' not in video.file_group.d_text, \
+        'Search reads the shifted captions'
 
     info_json = video.get_info_json()
     assert [(i['title'], i['start_time'], i['end_time']) for i in info_json['chapters']] == [
@@ -319,7 +351,7 @@ async def test_trim_video_job_nothing_before_first_keyframe(test_session, test_d
     record = await jobs.wait_for_job(trim_video_job.enqueue(file_group_id=video.file_group_id, start=1.5))
 
     assert record['status'] == jobs.FAILED
-    assert 'nothing would be removed' in record['error']
+    assert 'nothing worth removing' in record['error']
     assert video.video_path.read_bytes() == before
 
 
@@ -346,6 +378,59 @@ async def test_trim_video_job_failure_keeps_original(test_session, test_director
     assert not trim_tmp_path(video_path).exists()
     assert video_path.with_suffix('.en.vtt').read_text() == captions
     assert 'trims' not in (video.get_info_json().get('wrolpi') or {})
+
+
+@pytest.mark.asyncio
+async def test_trim_video_job_after_replacing_is_not_a_failure(test_session, test_directory, async_client,
+                                                              video_factory, keyframe_clip):
+    """Once the trimmed file has replaced the original, a later step failing does not fail the Job (that would
+    claim the original was kept, and invite a second trim): the trim completes and the failure is a warning."""
+    video = _make_trim_video(test_session, test_directory, video_factory, keyframe_clip)
+
+    with mock.patch('modules.videos.trim.retarget_file_group', side_effect=RuntimeError('database is locked')):
+        record = await jobs.wait_for_job(trim_video_job.enqueue(file_group_id=video.file_group_id, end=5.5))
+
+    assert record['status'] == jobs.COMPLETE, record
+    assert any('database is locked' in i for i in record['result']['warnings'])
+    # The other steps still ran.
+    assert 'hello' not in video.video_path.with_suffix('.en.vtt').read_text()
+    assert video.get_info_json()['wrolpi']['trims'] == [{'end': 5.5}]
+
+
+@pytest.mark.asyncio
+async def test_trim_video_job_cancel_after_replacing_finishes(test_session, test_directory, async_client,
+                                                              video_factory, keyframe_clip):
+    """A cancel which arrives after the trimmed file replaced the original cannot undo it; the captions and info
+    json are still moved to match it."""
+    video = _make_trim_video(test_session, test_directory, video_factory, keyframe_clip)
+    from modules.videos import trim as trim_module
+    real_finish = trim_module.finish_trim
+
+    replaced = asyncio.Event()
+
+    async def slow_finish(*args, **kwargs):
+        replaced.set()
+        await asyncio.sleep(jobs.JOB_CANCEL_POLL_SECONDS * 4)  # The runner cancels the Job meanwhile.
+        return await real_finish(*args, **kwargs)
+
+    with mock.patch('modules.videos.trim.finish_trim', side_effect=slow_finish):
+        job_id = trim_video_job.enqueue(file_group_id=video.file_group_id, end=5.5)
+        # In tests a Job runs while it is waited for.
+        waiting = asyncio.create_task(jobs.wait_for_job(job_id))
+        await asyncio.wait_for(replaced.wait(), timeout=30)
+        assert video.video_path.stat().st_size < keyframe_clip.stat().st_size, 'The file was already trimmed'
+        # Cancel as the UI does: from outside the Job.
+        jobs.cancel_job(job_id)
+        record = await waiting
+        # The shielded finish outlives the cancelled Job; wait for it.
+        for _ in range(100):
+            if 'trims' in (video.get_info_json().get('wrolpi') or {}):
+                break
+            await asyncio.sleep(0.1)
+
+    assert record['status'] == jobs.CANCELLED
+    assert 'hello' not in video.video_path.with_suffix('.en.vtt').read_text()
+    assert video.get_info_json()['wrolpi']['trims'] == [{'end': 5.5}]
 
 
 @pytest.mark.asyncio

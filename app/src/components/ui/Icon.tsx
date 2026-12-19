@@ -61,6 +61,7 @@ const iconNameAliases: Record<string, keyof typeof Tabler> = {
     'comments': 'IconMessages',
     'copy': 'IconCopy',
     'cube': 'IconCube',
+    'cut': 'IconCut',
     'current location': 'IconCurrentLocation',
     'directory': 'IconFolder',
     'disk': 'IconDatabase',

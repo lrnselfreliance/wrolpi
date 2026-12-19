@@ -103,6 +103,7 @@ EXCLUDED = {
     '/api/inventory/<slug:str>/backups': 'needs an inventory slug',
     '/api/zim/<zim_id:[0-9]+>/entry/<zim_path:[ -~/]*>': 'proxies a Zim article',
     '/api/map/quad': 'needs a bounding box',
+    '/api/videos/<file_group_id:int>/keyframe': 'needs a position, user-initiated (ffprobe)',
     '/api/map/species/here': 'needs coordinates',
     '/api/map/species/<taxon_id:int>': 'needs a taxon id',
     '/api/map/species/<taxon_id:int>/range': 'needs a taxon id',

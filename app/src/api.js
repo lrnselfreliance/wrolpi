@@ -268,6 +268,28 @@ export async function transcodeVideo(fileGroupId, {
     return data['job_id'];
 }
 
+export async function fetchTrimKeyframe(fileGroupId, seconds) {
+    // The keyframe at or before `seconds`: where a trim which removes the start will really begin.
+    const response = await apiGet(`${VIDEOS_API}/${fileGroupId}/keyframe?seconds=${encodeURIComponent(seconds)}`);
+    if (!response.ok) {
+        throw new Error(await getErrorMessage(response, 'Unable to find the keyframe'));
+    }
+    const data = await response.json();
+    return data['seconds'];
+}
+
+export async function trimVideo(fileGroupId, {start = null, end = null}) {
+    // Queues a trim Job which removes everything before `start`, or after `end`; returns the job id.
+    const response = await apiPost(`${VIDEOS_API}/${fileGroupId}/trim`, {start, end});
+    if (!response.ok) {
+        const message = await getErrorMessage(response, 'Unable to queue the trim.  See server logs.');
+        toast({type: 'error', title: 'Failed to trim', description: message, time: 5000});
+        throw new Error(message);
+    }
+    const data = await response.json();
+    return data['job_id'];
+}
+
 export async function getJobs() {
     const response = await apiGet(`${API_URI}/jobs`);
     if (!response.ok) {

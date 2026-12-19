@@ -1,4 +1,4 @@
-import {centerAutoCaptions} from './VideoPlayer';
+import {centerAutoCaptions, versionedMediaUrl} from './VideoPlayer';
 
 // Build a fake TextTrack whose cues mimic what the browser parses from a .vtt file.
 const makeTrack = (cues) => ({cues});
@@ -67,5 +67,18 @@ describe('centerAutoCaptions', () => {
         expect(changed).toBe(1);
         expect(track.cues[0].align).toBe('center');
         expect(track.cues[1].align).toBe('end');
+    });
+});
+
+describe('versionedMediaUrl', () => {
+    test('a file replaced in place gets a new URL', () => {
+        const before = versionedMediaUrl('videos/a b/x.mp4', '2026-12-19T20:56:00+00:00');
+        const after = versionedMediaUrl('videos/a b/x.mp4', '2026-12-19T20:58:45+00:00');
+        expect(before).toBe('/media/videos/a%20b/x.mp4?v=2026-12-19T20%3A56%3A00%2B00%3A00');
+        expect(after).not.toBe(before);
+    });
+
+    test('without a modification time it is the plain URL', () => {
+        expect(versionedMediaUrl('videos/x.mp4', null)).toBe('/media/videos/x.mp4');
     });
 });

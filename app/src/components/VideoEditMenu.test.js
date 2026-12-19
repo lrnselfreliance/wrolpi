@@ -1,9 +1,10 @@
 import React from 'react';
-import {act, fireEvent, screen, waitFor} from '@testing-library/react';
+import {act, fireEvent, screen, waitFor, within} from '@testing-library/react';
 import {renderWithProviders} from '../test-utils';
 import {
-    audioCodecOptionsFor, chooseCodecs, containerFor, currentCodecs, currentContainer, EditVideoModal, JobProgress, preferredTarget,
-    TranscodeModal, useJob, VideoEditMenu, videoCodecOptionsFor,
+    audioCodecOptionsFor, chooseCodecs, containerFor, currentCodecs, currentContainer, defaultTrimMode, describeTrim,
+    EditVideoModal, formatPlayTime, JobProgress, preferredTarget, TranscodeModal, TRIM_END, TRIM_START, TrimModal,
+    useJob, VideoEditMenu, videoCodecOptionsFor,
 } from './VideoEditMenu';
 import {
     audioContainerForCodec, TRANSCODE_COPY, TRANSCODE_REMOVE_AUDIO, TRANSCODE_REMOVE_VIDEO, transcodeAudioCodecOptions,
@@ -12,13 +13,17 @@ import {
 
 jest.mock('../api', () => ({
     cancelJob: jest.fn(),
+    fetchTrimKeyframe: jest.fn(),
     fetchVideoDownloadDefaults: jest.fn(),
     getJob: jest.fn(),
     transcodeVideo: jest.fn(),
+    trimVideo: jest.fn(),
     updateVideo: jest.fn(),
 }));
 
-import {cancelJob, fetchVideoDownloadDefaults, getJob, transcodeVideo, updateVideo} from '../api';
+import {
+    cancelJob, fetchTrimKeyframe, fetchVideoDownloadDefaults, getJob, transcodeVideo, trimVideo, updateVideo,
+} from '../api';
 
 // The ui index re-exports `toast` from here; a spy lets tests see what the page tells the user.
 jest.mock('./ui/toast', () => ({...jest.requireActual('./ui/toast'), toast: jest.fn()}));
@@ -661,5 +666,234 @@ describe('VideoEditMenu', () => {
         expect(screen.getByRole('menuitem', {name: /Delete/})).toBeEnabled();
         fireEvent.click(screen.getByRole('menuitem', {name: 'Transcode...'}));
         await waitFor(() => expect(selectInput('Video codec')).toBeInTheDocument());
+    });
+});
+
+describe('trim helpers', () => {
+    test('formatPlayTime shows tenths, and hours only when needed', () => {
+        expect(formatPlayTime(0)).toBe('0:00.0');
+        expect(formatPlayTime(47.34)).toBe('0:47.3');
+        expect(formatPlayTime(59.96)).toBe('1:00.0');
+        expect(formatPlayTime(3723.45)).toBe('1:02:03.5');
+        expect(formatPlayTime(null)).toBe('-');
+        expect(formatPlayTime(NaN)).toBe('-');
+    });
+
+    test('defaultTrimMode removes the start before halfway, the end after', () => {
+        expect(defaultTrimMode(100, 1000)).toBe(TRIM_START);
+        expect(defaultTrimMode(900, 1000)).toBe(TRIM_END);
+        expect(defaultTrimMode(900, null)).toBe(TRIM_START);
+    });
+
+    test('describeTrim cuts a start at the keyframe and an end at the position', () => {
+        expect(describeTrim({mode: TRIM_START, position: 47.3, keyframe: 45, duration: 600}))
+            .toEqual({cutAt: 45, removed: 45, remaining: 555, error: null});
+        // An unknown keyframe: the paused position stands in for it.
+        expect(describeTrim({mode: TRIM_START, position: 47.3, keyframe: null, duration: 600}).cutAt).toBe(47.3);
+        expect(describeTrim({mode: TRIM_END, position: 500, keyframe: null, duration: 600}))
+            .toEqual({cutAt: 500, removed: 100, remaining: 500, error: null});
+    });
+
+    test('describeTrim refuses a trim which removes nothing', () => {
+        // The only keyframe before the position is the first frame.
+        expect(describeTrim({mode: TRIM_START, position: 1.5, keyframe: 0, duration: 600}).error).toBeTruthy();
+        expect(describeTrim({mode: TRIM_END, position: 599.5, keyframe: null, duration: 600}).error).toBeTruthy();
+        expect(describeTrim({mode: TRIM_END, position: 10, keyframe: null, duration: null}).error).toBeTruthy();
+    });
+});
+
+describe('TrimModal', () => {
+    beforeEach(() => {
+        jest.clearAllMocks();
+        fetchTrimKeyframe.mockResolvedValue(45);
+        trimVideo.mockResolvedValue('trim_video-abc');
+    });
+
+    // Trim asks first; the confirmation's own Trim button queues the Job.
+    const clickTrimAndConfirm = async () => {
+        fireEvent.click(screen.getByRole('button', {name: 'Trim'}));
+        const dialog = await screen.findByRole('dialog', {name: /Trim (video|audio)\?/});
+        fireEvent.click(within(dialog).getByRole('button', {name: 'Trim'}));
+    };
+
+    const renderTrim = (props = {}, options) => renderWithProviders(
+        <TrimModal open fileGroupId={7} position={47.3} duration={600} src={null} onClose={jest.fn()}
+                   onQueued={jest.fn()} onCancelJob={jest.fn()} {...props}/>,
+        options,
+    );
+
+    test('before halfway it removes the start, from the keyframe before the paused position', async () => {
+        const onQueued = jest.fn();
+        renderTrim({onQueued});
+
+        expect(screen.getByLabelText('Remove before this')).toBeChecked();
+        expect(await screen.findByText(/keyframe 0:02.3 before where you paused/)).toBeInTheDocument();
+        expect(fetchTrimKeyframe).toHaveBeenCalledWith(7, 47.3);
+        expect(screen.getByText(/Removes the first 0:45.0; 9:15.0 remains/)).toBeInTheDocument();
+
+        await clickTrimAndConfirm();
+        await waitFor(() => expect(trimVideo).toHaveBeenCalledWith(7, {start: 45}));
+        await waitFor(() => expect(onQueued).toHaveBeenCalledWith('trim_video-abc'));
+    });
+
+    test('after halfway it removes the end, exactly at the paused position', async () => {
+        renderTrim({position: 500});
+
+        expect(screen.getByLabelText('Remove after this')).toBeChecked();
+        expect(screen.getByText(/Removes the last 1:40.0; 8:20.0 remains/)).toBeInTheDocument();
+        expect(fetchTrimKeyframe).not.toHaveBeenCalled();
+
+        await clickTrimAndConfirm();
+        await waitFor(() => expect(trimVideo).toHaveBeenCalledWith(7, {end: 500}));
+    });
+
+    test('switching to Remove after this cuts at the paused position', async () => {
+        renderTrim();
+        await screen.findByText(/keyframe 0:02.3 before/);
+
+        fireEvent.click(screen.getByLabelText('Remove after this'));
+        expect(await screen.findByText(/Removes the last 9:12.7; 0:47.3 remains/)).toBeInTheDocument();
+        await clickTrimAndConfirm();
+        await waitFor(() => expect(trimVideo).toHaveBeenCalledWith(7, {end: 47.3}));
+    });
+
+    test('Trim asks for confirmation, and backing out queues nothing', async () => {
+        renderTrim();
+        await screen.findByText(/keyframe 0:02.3 before/);
+
+        fireEvent.click(screen.getByRole('button', {name: 'Trim'}));
+        expect(await screen.findByText(/Remove the first 0:45.0 of this video\?/)).toBeInTheDocument();
+        expect(trimVideo).not.toHaveBeenCalled();
+
+        const dialog = await screen.findByRole('dialog', {name: /Trim video\?/});
+        fireEvent.click(within(dialog).getByRole('button', {name: 'Cancel'}));
+        await waitFor(() => expect(screen.queryByText(/Remove the first/)).not.toBeInTheDocument());
+        expect(trimVideo).not.toHaveBeenCalled();
+    });
+
+    test('a keyframe which cannot be found falls back to the paused position', async () => {
+        fetchTrimKeyframe.mockRejectedValue(new Error('nope'));
+        renderTrim();
+
+        expect(await screen.findByText(/the exact keyframe will be found when trimming/)).toBeInTheDocument();
+        await clickTrimAndConfirm();
+        await waitFor(() => expect(trimVideo).toHaveBeenCalledWith(7, {start: 47.3}));
+    });
+
+    test('Trim waits for the keyframe', async () => {
+        let resolve;
+        fetchTrimKeyframe.mockReturnValue(new Promise(r => resolve = r));
+        renderTrim();
+
+        expect(screen.getByText('Finding the keyframe...')).toBeInTheDocument();
+        expect(screen.getByRole('button', {name: 'Trim'})).toBeDisabled();
+        await act(async () => resolve(45));
+        expect(screen.getByRole('button', {name: 'Trim'})).toBeEnabled();
+    });
+
+    test('a start whose keyframe is the first frame removes nothing, so cannot be trimmed', async () => {
+        fetchTrimKeyframe.mockResolvedValue(0);
+        renderTrim({position: 1.5});
+
+        expect(await screen.findByText('There is nothing before this point to remove.')).toBeInTheDocument();
+        expect(screen.getByRole('button', {name: 'Trim'})).toBeDisabled();
+    });
+
+    test('an audio file shows no frame', async () => {
+        renderTrim({audioOnly: true});
+        expect(await screen.findByText(/The audio will start at/)).toBeInTheDocument();
+        expect(screen.queryByText('Loading the frame...')).not.toBeInTheDocument();
+        expect(screen.queryByText('The frame could not be shown.')).not.toBeInTheDocument();
+    });
+
+    test('WROL Mode disables trimming', async () => {
+        renderTrim({}, wrolMode);
+        await screen.findByText(/keyframe 0:02.3 before/);
+        expect(screen.getByText(/cannot be trimmed while WROL Mode/)).toBeInTheDocument();
+        expect(screen.getByRole('button', {name: 'Trim'})).toBeDisabled();
+    });
+
+    test('shows the Job instead of the form once one is queued', () => {
+        renderTrim({jobId: 'trim_video-abc', job: {...runningJob, description: 'Trim movie.webm'}});
+        expect(screen.getByText('running')).toBeInTheDocument();
+        expect(screen.queryByLabelText('Remove before this')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: 'Trim'})).not.toBeInTheDocument();
+    });
+});
+
+describe('VideoEditMenu Trim', () => {
+    beforeEach(() => {
+        jest.clearAllMocks();
+        fetchTrimKeyframe.mockResolvedValue(45);
+        trimVideo.mockResolvedValue('trim_video-abc');
+    });
+
+    const player = () => ({current: {currentTime: 47.3, duration: 600, currentSrc: '', pause: jest.fn()}});
+
+    test('Trim is unavailable without a player', async () => {
+        renderWithProviders(<VideoEditMenu videoFile={videoFile} video={video} onRefresh={jest.fn()}/>);
+        fireEvent.click(screen.getByRole('button', {name: /Edit/}));
+        expect(await screen.findByRole('menuitem', {name: /Trim/})).toBeDisabled();
+    });
+
+    test('Trim pauses the player and opens at its position', async () => {
+        const playerRef = player();
+        renderWithProviders(
+            <VideoEditMenu videoFile={videoFile} video={video} onRefresh={jest.fn()} playerRef={playerRef}/>,
+        );
+        fireEvent.click(screen.getByRole('button', {name: /Edit/}));
+        fireEvent.click(await screen.findByRole('menuitem', {name: /Trim/}));
+
+        expect(await screen.findByText('Trim Video')).toBeInTheDocument();
+        expect(playerRef.current.pause).toHaveBeenCalled();
+        expect(screen.getByText('0:47.3')).toBeInTheDocument();
+        expect(fetchTrimKeyframe).toHaveBeenCalledWith(7, 47.3);
+    });
+
+    test('Trim pauses the player on the page now, not the one from an earlier render', async () => {
+        const playerRef = player();
+        renderWithProviders(
+            <VideoEditMenu videoFile={videoFile} video={video} onRefresh={jest.fn()} playerRef={playerRef}/>,
+        );
+        // The player is remounted (a trim replaced its file) without the menu rendering again.
+        const remounted = {currentTime: 12.5, duration: 600, currentSrc: '', pause: jest.fn()};
+        const stale = playerRef.current;
+        playerRef.current = remounted;
+
+        fireEvent.click(screen.getByRole('button', {name: /Edit/}));
+        fireEvent.click(await screen.findByRole('menuitem', {name: /Trim/}));
+
+        expect(await screen.findByText('0:12.5')).toBeInTheDocument();
+        expect(remounted.pause).toHaveBeenCalled();
+        expect(stale.pause).not.toHaveBeenCalled();
+    });
+
+    test('WROL Mode disables Trim', async () => {
+        renderWithProviders(
+            <VideoEditMenu videoFile={videoFile} video={video} onRefresh={jest.fn()} playerRef={player()}/>,
+            wrolMode,
+        );
+        fireEvent.click(screen.getByRole('button', {name: /Edit/}));
+        expect(await screen.findByRole('menuitem', {name: /Trim/})).toBeDisabled();
+    });
+
+    test('while a trim runs, Transcode and Delete wait, and the toast names the trim', async () => {
+        getJob.mockResolvedValueOnce({...runningJob, id: 'trim_video-abc'})
+            .mockResolvedValue({...completeJob, id: 'trim_video-abc', description: 'Trim movie.webm'});
+        const onTranscodeComplete = jest.fn();
+        renderWithProviders(
+            <VideoEditMenu videoFile={videoFile} video={video} onRefresh={jest.fn()} onDelete={jest.fn()}
+                           playerRef={player()} initialJobId='trim_video-abc' initialJobKind='trim'
+                           onTranscodeComplete={onTranscodeComplete}/>,
+        );
+        await waitFor(() => expect(getJob).toHaveBeenCalled());
+
+        fireEvent.click(screen.getByRole('button', {name: /Edit/}));
+        expect(await screen.findByRole('menuitem', {name: 'Trimming...'})).toBeEnabled();
+        expect(screen.getByRole('menuitem', {name: /Transcode/})).toBeDisabled();
+        expect(screen.getByRole('menuitem', {name: /Delete/})).toBeDisabled();
+
+        await waitFor(() => expect(onTranscodeComplete).toHaveBeenCalled(), {timeout: 5000});
+        expect(toast).toHaveBeenCalledWith(expect.objectContaining({title: 'Trim complete'}));
     });
 });

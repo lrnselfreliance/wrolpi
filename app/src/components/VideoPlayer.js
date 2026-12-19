@@ -31,6 +31,12 @@ import {IconPlayerPause, IconPlayerPlay} from "@tabler/icons-react";
 
 const MEDIA_PATH = '/media';
 
+/** The URL of a media file, changed whenever the file is (`modified` is its modification time). */
+export function versionedMediaUrl(path, modified) {
+    const url = `${MEDIA_PATH}/${encodeMediaPath(path)}`;
+    return modified ? `${url}?v=${encodeURIComponent(modified)}` : url;
+}
+
 
 
 // YouTube auto-generated captions (downloaded via yt-dlp) stamp every cue with `align:start position:0%`,
@@ -348,13 +354,16 @@ function VideoPage({videoFile, prevFile, nextFile, fetchVideo, ...props}) {
         await downloadVideoMetadata(videoFile.url);
     };
 
-    let videoUrl = `${MEDIA_PATH}/${encodeMediaPath(video.video_path)}`;
+    // A trim or transcode replaces a file at the same path; the version makes the browser fetch the new one
+    // instead of mixing it with the byte ranges it cached of the old one.
+    const videoPathFile = videoFile.files.find(i => i.path === video['video_path']);
+    let videoUrl = versionedMediaUrl(video.video_path, videoPathFile?.modification_datetime);
     let downloadUrl = `/download/${encodeMediaPath(video.video_path)}`;
 
     let posterUrl = video.poster_path ? `${MEDIA_PATH}/${encodeMediaPath(video.poster_path)}` : null;
     const {caption_files} = video;
     const captionUrls = caption_files && caption_files.length > 0 ?
-        caption_files.filter(i => i['mimetype'] === 'text/vtt').map(i => `${MEDIA_PATH}/${encodeMediaPath(i['path'])}`)
+        caption_files.filter(i => i['mimetype'] === 'text/vtt').map(i => versionedMediaUrl(i['path'], i['modification_datetime']))
         : [];
 
     const getFile = (suffix) => videoFile.files.find(i => i.path.toLowerCase().endsWith(suffix));
@@ -363,7 +372,6 @@ function VideoPage({videoFile, prevFile, nextFile, fetchVideo, ...props}) {
         : null;
 
     const {poster_file, info_json_file} = video;
-    const videoPathFile = videoFile.files.find(i => i.path === video['video_path']);
     const ffprobeJsonFile = getFile('.ffprobe.json');
     const tableStyle = {width: '100%', borderCollapse: 'separate', borderSpacing: '0 0.7em'};
     const labelStyle = {whiteSpace: 'nowrap', paddingRight: '1.5em', verticalAlign: 'top'};
@@ -458,7 +466,9 @@ function VideoPage({videoFile, prevFile, nextFile, fetchVideo, ...props}) {
                           label={audioPlayPauseLabel}/>
                 </div>
             </div>}
+            {/* Keyed by the URL: a <source> whose URL changes is not loaded again; a new element is. */}
             <audio controls
+                   key={videoUrl}
                    autoPlay={props.autoplay !== undefined ? props.autoplay : true}
                    id="player"
                    style={{width: '100%', marginTop: posterUrl ? '0.5em' : 0}}
@@ -468,6 +478,7 @@ function VideoPage({videoFile, prevFile, nextFile, fetchVideo, ...props}) {
                 {videoSource}
             </audio>
         </> : <video controls
+               key={videoUrl}
                className='video-player'
                autoPlay={props.autoplay !== undefined ? props.autoplay : true}
                poster={posterUrl}
@@ -504,6 +515,7 @@ function VideoPage({videoFile, prevFile, nextFile, fetchVideo, ...props}) {
                         video={video}
                         onRefresh={handleRefresh}
                         onTranscodeComplete={fetchVideo}
+                        playerRef={videoRef}
                         onDelete={async () => await handleDeleteVideo(videoFile.id)}
                         description={videoDescription}
                         onSaved={async () => {

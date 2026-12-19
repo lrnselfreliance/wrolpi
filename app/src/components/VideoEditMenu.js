@@ -1,9 +1,11 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {cancelJob, fetchVideoDownloadDefaults, getJob, transcodeVideo, updateVideo} from '../api';
+import {
+    cancelJob, fetchTrimKeyframe, fetchVideoDownloadDefaults, getJob, transcodeVideo, trimVideo, updateVideo,
+} from '../api';
 import {useWROLMode} from '../hooks/customHooks';
 import {
-    Button, Confirm, Group, Icon, Menu, Modal, Progress, Select, Stack, Status, Text, Textarea, TextInput, Toggle,
-    toast,
+    Button, Confirm, Group, Icon, Menu, Modal, Progress, Radio, Select, Stack, Status, Text, Textarea, TextInput,
+    Toggle, toast,
 } from './ui';
 import {
     audioContainerForCodec,
@@ -413,6 +415,262 @@ export function TranscodeModal({
     </Modal>
 }
 
+export const TRIM_START = 'start';
+export const TRIM_END = 'end';
+// Capturing a frame gives up after this long (a slow drive, a file the browser cannot decode).
+const FRAME_CAPTURE_TIMEOUT_MS = 15000;
+// The widest frame drawn for the preview; the modal is never wider.
+const FRAME_CAPTURE_MAX_WIDTH = 640;
+
+/** A play position like 1:02:03.4 (hours only when needed, always tenths). */
+export function formatPlayTime(seconds) {
+    if (seconds == null || !isFinite(seconds) || seconds < 0) {
+        return '-';
+    }
+    const tenths = Math.round(seconds * 10);
+    const hours = Math.floor(tenths / 36000);
+    const minutes = Math.floor((tenths % 36000) / 600);
+    const secs = Math.floor((tenths % 600) / 10);
+    const fraction = tenths % 10;
+    const mm = hours ? String(minutes).padStart(2, '0') : String(minutes);
+    return `${hours ? `${hours}:` : ''}${mm}:${String(secs).padStart(2, '0')}.${fraction}`;
+}
+
+/** Remove the start before the halfway point, the end after it. */
+export const defaultTrimMode = (position, duration) =>
+    duration && position > duration / 2 ? TRIM_END : TRIM_START;
+
+/**
+ * What a trim would do: where the file will be cut, what is removed and what remains, or why it
+ * cannot be trimmed there.  `keyframe` is where a start trim really begins (null while unknown:
+ * the paused position stands in for it).
+ */
+export function describeTrim({mode, position, keyframe, duration}) {
+    if (mode === TRIM_START) {
+        const cutAt = keyframe ?? position;
+        if (!(cutAt > 0)) {
+            return {cutAt, removed: 0, remaining: duration, error: 'There is nothing before this point to remove.'};
+        }
+        return {cutAt, removed: cutAt, remaining: duration ? duration - cutAt : null, error: null};
+    }
+    // Less than a second off the end is not worth rewriting the file for.
+    if (!duration || position >= duration - 1) {
+        return {cutAt: position, removed: 0, remaining: position, error: 'There is nothing after this point to remove.'};
+    }
+    return {cutAt: position, removed: duration - position, remaining: position, error: null};
+}
+
+/**
+ * Draw the frame of `src` at `seconds` as a JPEG data URL, using a hidden <video> so the player
+ * itself does not move.  Resolves null when the frame cannot be drawn.
+ */
+export function captureFrame(src, seconds, {timeout = FRAME_CAPTURE_TIMEOUT_MS} = {}) {
+    return new Promise((resolve) => {
+        const video = document.createElement('video');
+        let timer = null;
+        const finish = (result) => {
+            clearTimeout(timer);
+            video.removeAttribute('src');
+            video.load();
+            resolve(result);
+        };
+        timer = setTimeout(() => finish(null), timeout);
+        video.muted = true;
+        video.preload = 'auto';
+        video.onerror = () => finish(null);
+        video.onloadedmetadata = () => {
+            // A hair past the keyframe, so rounding never lands on the frame before it.
+            video.currentTime = Math.min(seconds + 0.001, video.duration || seconds);
+        };
+        video.onseeked = () => {
+            try {
+                const scale = Math.min(1, FRAME_CAPTURE_MAX_WIDTH / (video.videoWidth || FRAME_CAPTURE_MAX_WIDTH));
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.round(video.videoWidth * scale);
+                canvas.height = Math.round(video.videoHeight * scale);
+                if (!canvas.width || !canvas.height) {
+                    finish(null);
+                    return;
+                }
+                canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+                finish(canvas.toDataURL('image/jpeg', 0.85));
+            } catch (e) {
+                console.error(e);
+                finish(null);
+            }
+        };
+        video.src = src;
+    });
+}
+
+/**
+ * Remove the start or the end of a Video at the position the player was paused at.  The streams
+ * are copied, not re-encoded, so a trimmed start must begin on a keyframe: the one at or before the
+ * paused position, which keeps a moment more rather than cutting into what the user chose to keep.
+ */
+export function TrimModal({
+                              open, onClose, fileGroupId, position, duration, src, audioOnly = false, job, jobId,
+                              onQueued, onCancelJob,
+                          }) {
+    const wrolModeEnabled = useWROLMode();
+    // The user's choice; until they make one, the default for where the player was paused.
+    const [chosenMode, setMode] = useState(null);
+    const mode = chosenMode || defaultTrimMode(position, duration);
+    // undefined: still looking; null: the keyframe could not be found.
+    const [keyframe, setKeyframe] = useState(undefined);
+    const [frame, setFrame] = useState(undefined);
+    const [submitting, setSubmitting] = useState(false);
+    const [confirming, setConfirming] = useState(false);
+
+    useEffect(() => {
+        if (!open) {
+            setMode(null);
+            setConfirming(false);
+        }
+    }, [open]);
+
+    useEffect(() => {
+        if (!open || mode !== TRIM_START || jobId) {
+            return;
+        }
+        let stale = false;
+        setKeyframe(undefined);
+        fetchTrimKeyframe(fileGroupId, position)
+            .then(seconds => !stale && setKeyframe(seconds))
+            .catch(e => {
+                console.error(e);
+                if (!stale) setKeyframe(null);
+            });
+        return () => {
+            stale = true;
+        };
+    }, [open, mode, position, fileGroupId]);
+
+    const finding = mode === TRIM_START && keyframe === undefined;
+    const trim = describeTrim({mode, position, keyframe: mode === TRIM_START ? keyframe : null, duration});
+
+    useEffect(() => {
+        if (!open || audioOnly || finding || jobId) {
+            return;
+        }
+        if (!src) {
+            setFrame(null);
+            return;
+        }
+        let stale = false;
+        setFrame(undefined);
+        captureFrame(src, trim.cutAt).then(image => !stale && setFrame(image));
+        return () => {
+            stale = true;
+        };
+    }, [open, src, audioOnly, finding, trim.cutAt]);
+
+    const handleTrim = async () => {
+        setSubmitting(true);
+        try {
+            const id = await trimVideo(fileGroupId, mode === TRIM_START ? {start: trim.cutAt} : {end: trim.cutAt});
+            onQueued(id);
+        } catch (e) {
+            // trimVideo already toasted.
+            console.error(e);
+        } finally {
+            setSubmitting(false);
+            setConfirming(false);
+        }
+    };
+
+    const showJob = !!jobId;
+    const noun = audioOnly ? 'audio' : 'video';
+
+    let summary;
+    if (finding) {
+        summary = 'Finding the keyframe...';
+    } else if (trim.error) {
+        summary = trim.error;
+    } else if (mode === TRIM_START) {
+        const before = position - trim.cutAt;
+        summary = <>
+            The {noun} will start at <b>{formatPlayTime(trim.cutAt)}</b>
+            {keyframe === null
+                ? ' (the exact keyframe will be found when trimming).'
+                : before >= 0.05 ? `, the keyframe ${formatPlayTime(before)} before where you paused.` : '.'}
+            {' '}Removes the first {formatPlayTime(trim.removed)}; {formatPlayTime(trim.remaining)} remains.
+        </>;
+    } else {
+        summary = <>
+            The {noun} will end at <b>{formatPlayTime(trim.cutAt)}</b>.
+            {' '}Removes the last {formatPlayTime(trim.removed)}; {formatPlayTime(trim.remaining)} remains.
+        </>;
+    }
+
+    let preview = null;
+    if (!audioOnly) {
+        if (frame) {
+            preview = <img src={frame} alt={`Frame at ${formatPlayTime(trim.cutAt)}`}
+                           style={{width: '100%', borderRadius: 'var(--radius)', display: 'block'}}/>;
+        } else if (frame === undefined || finding) {
+            preview = <Progress indeterminate showPercent={false} label='Loading the frame...'/>;
+        } else {
+            preview = <Text size='sm' c='var(--muted)'>The frame could not be shown.</Text>;
+        }
+    }
+
+    return <Modal open={open} onClose={onClose} size='small'>
+        <Modal.Header>{audioOnly ? 'Trim Audio' : 'Trim Video'}</Modal.Header>
+        <Modal.Content>
+            <Stack gap='md'>
+                {!showJob && <>
+                    <Text size='sm'>Paused at <b>{formatPlayTime(position)}</b> of {formatPlayTime(duration)}.</Text>
+                    <Radio.Group value={mode} onChange={setMode}>
+                        <Group gap='lg'>
+                            <Radio value={TRIM_START} label='Remove before this'/>
+                            <Radio value={TRIM_END} label='Remove after this'/>
+                        </Group>
+                    </Radio.Group>
+                    {preview}
+                    <Text size='sm' c={trim.error ? 'var(--danger)' : undefined}>{summary}</Text>
+                    <Text size='sm' c='var(--muted)'>
+                        The streams are copied, not re-encoded.  The original file is replaced; this cannot
+                        be undone.
+                    </Text>
+                    {wrolModeEnabled && <Text size='sm' c='var(--danger)'>
+                        Videos cannot be trimmed while WROL Mode is enabled.
+                    </Text>}
+                </>}
+                {showJob && <JobProgress job={job} onCancel={onCancelJob}/>}
+            </Stack>
+        </Modal.Content>
+        <Modal.Actions>
+            <Button role='cancel' style={{marginRight: 'auto'}} onClick={onClose}>
+                {showJob ? 'Close' : 'Cancel'}
+            </Button>
+            {!showJob && <Button
+                role='primary'
+                icon='cut'
+                onClick={() => setConfirming(true)}
+                loading={submitting}
+                disabled={submitting || finding || !!trim.error || !!wrolModeEnabled}
+            >
+                Trim
+            </Button>}
+        </Modal.Actions>
+        <Confirm
+            open={confirming}
+            title={audioOnly ? 'Trim audio?' : 'Trim video?'}
+            confirmLabel='Trim'
+            destructive
+            loading={submitting}
+            onConfirm={handleTrim}
+            onCancel={() => setConfirming(false)}
+        >
+            {mode === TRIM_START
+                ? `Remove the first ${formatPlayTime(trim.removed)} of this ${noun}?`
+                : `Remove the last ${formatPlayTime(trim.removed)} of this ${noun}?`}
+            {'  '}The original file is replaced; this cannot be undone.
+        </Confirm>
+    </Modal>
+}
+
 /**
  * Edit a Video's details.  The change is written to the Video's info json, so it survives a
  * refresh; a re-download of the Video's metadata will overwrite it.
@@ -512,47 +770,57 @@ export function EditVideoModal({open, onClose, fileGroupId, videoFile, descripti
     </Modal>
 }
 
+const JOB_LABELS = {transcode: 'Transcode', trim: 'Trim'};
+
 /**
- * The "Edit" dropdown on the Video page: Edit, Refresh, Transcode, Delete.  Holds this video's
- * active transcode Job; `onTranscodeComplete` fires whether or not the modal is open.
+ * The "Edit" dropdown on the Video page: Edit, Refresh, Transcode, Trim, Delete.  Holds this
+ * video's one active Job (a transcode or a trim, never both); `onTranscodeComplete` fires when
+ * either finishes, whether or not its modal is open.  `playerRef` is the page's <video>/<audio>,
+ * whose paused position is where a trim cuts.
  */
 export function VideoEditMenu({
                                   videoFile, video, description, onRefresh, onTranscodeComplete, onDelete, onSaved,
-                                  initialJobId = null,
+                                  playerRef = null, initialJobId = null, initialJobKind = 'transcode',
                               }) {
     const wrolModeEnabled = useWROLMode();
     const [editOpen, setEditOpen] = useState(false);
     const [transcodeOpen, setTranscodeOpen] = useState(false);
+    // The player's position, length and source when Trim was chosen; null while closed.
+    const [trimAt, setTrimAt] = useState(null);
     const [refreshing, setRefreshing] = useState(false);
     const [deleteOpen, setDeleteOpen] = useState(false);
     const [deleting, setDeleting] = useState(false);
     // `initialJobId`: resume watching a Job already queued for this video (tests use it too).
     const [jobId, setJobId] = useState(initialJobId);
+    const [jobKind, setJobKind] = useState(initialJobKind);
+    const jobLabel = JOB_LABELS[jobKind];
+    const jobModalOpen = transcodeOpen || !!trimAt;
 
     const handleJobFinished = (finished) => {
         if (finished.status === 'complete') {
-            toast({type: 'success', title: 'Transcode complete', description: finished.description, time: 5000});
+            toast({type: 'success', title: `${jobLabel} complete`, description: finished.description, time: 5000});
             if (onTranscodeComplete) onTranscodeComplete(finished);
         } else if (finished.status === 'failed') {
             toast({
-                type: 'error', title: 'Transcode failed', time: 10000,
+                type: 'error', title: `${jobLabel} failed`, time: 10000,
                 description: `${finished.description}: ${finished.error || 'unknown error'}.  The original file was kept.`,
             });
         } else if (finished.status === 'cancelled') {
-            toast({type: 'info', title: 'Transcode cancelled', description: finished.description, time: 5000});
+            toast({type: 'info', title: `${jobLabel} cancelled`, description: finished.description, time: 5000});
         }
-        if (!transcodeOpen) {
-            // Nobody is looking at the result; make room for the next transcode.
+        if (!jobModalOpen) {
+            // Nobody is looking at the result; make room for the next Job.
             setJobId(null);
         }
     };
     const handleJobLost = (error) => {
         toast({
-            type: 'warning', title: 'Lost track of the transcode', time: 10000,
+            type: 'warning', title: `Lost track of the ${jobLabel.toLowerCase()}`, time: 10000,
             description: 'The job is no longer known (the API may have restarted).  Check the file before trying again.',
         });
         setJobId(null);
         setTranscodeOpen(false);
+        setTrimAt(null);
     };
     const {job, cancel} = useJob(jobId, handleJobFinished, handleJobLost);
 
@@ -565,11 +833,31 @@ export function VideoEditMenu({
         }
     }, [videoFile?.id]);
 
-    const handleTranscodeClose = () => {
+    const handleJobModalClose = () => {
         setTranscodeOpen(false);
+        setTrimAt(null);
         if (isJobFinished(job)) {
             setJobId(null);
         }
+    };
+
+    const queueJob = (kind) => (id) => {
+        setJobKind(kind);
+        setJobId(id);
+    };
+
+    const handleTrimOpen = () => {
+        // Read at the click, not while rendering: a trim remounts the player (see VideoPlayer's `key`), so an
+        // element read earlier may be one that is no longer on the page.
+        const player = playerRef?.current;
+        if (!player) return;
+        // Stop where the user is, so the frame they chose is the one the modal describes.
+        player.pause();
+        setTrimAt({
+            position: player.currentTime,
+            duration: player.duration || video?.file_group?.length || videoFile?.length || null,
+            src: player.currentSrc,
+        });
     };
 
     const handleDelete = async () => {
@@ -593,7 +881,9 @@ export function VideoEditMenu({
 
     const isVideo = !!videoFile?.mimetype?.startsWith('video/');
     const isAudio = !!videoFile?.mimetype?.startsWith('audio/');
-    const transcoding = !!jobId && !isJobFinished(job);
+    const working = !!jobId && !isJobFinished(job);
+    const transcoding = working && jobKind === 'transcode';
+    const trimming = working && jobKind === 'trim';
 
     return <>
         <Menu position='bottom-start' withinPortal>
@@ -618,16 +908,24 @@ export function VideoEditMenu({
                 <Menu.Item
                     leftSection={<Icon name='film'/>}
                     onClick={() => setTranscodeOpen(true)}
-                    disabled={!(isVideo || isAudio) || (!!wrolModeEnabled && !transcoding)}
+                    disabled={!(isVideo || isAudio) || trimming || (!!wrolModeEnabled && !transcoding)}
                 >
                     {transcoding ? 'Transcoding...' : 'Transcode...'}
+                </Menu.Item>
+                <Menu.Item
+                    leftSection={<Icon name='cut'/>}
+                    onClick={trimming ? () => setTrimAt(trimAt || {}) : handleTrimOpen}
+                    disabled={!(isVideo || isAudio) || !playerRef || transcoding
+                        || (!!wrolModeEnabled && !trimming)}
+                >
+                    {trimming ? 'Trimming...' : 'Trim...'}
                 </Menu.Item>
                 <Menu.Divider/>
                 <Menu.Item
                     color='var(--danger)'
                     leftSection={<Icon name='trash'/>}
                     onClick={() => setDeleteOpen(true)}
-                    disabled={!onDelete || !!wrolModeEnabled || transcoding}
+                    disabled={!onDelete || !!wrolModeEnabled || working}
                 >
                     Delete...
                 </Menu.Item>
@@ -635,13 +933,26 @@ export function VideoEditMenu({
         </Menu>
         <TranscodeModal
             open={transcodeOpen}
-            onClose={handleTranscodeClose}
+            onClose={handleJobModalClose}
             fileGroupId={videoFile?.id}
             video={video}
             audioOnly={isAudio}
-            job={job}
-            jobId={jobId}
-            onQueued={setJobId}
+            job={jobKind === 'transcode' ? job : null}
+            jobId={jobKind === 'transcode' ? jobId : null}
+            onQueued={queueJob('transcode')}
+            onCancelJob={cancel}
+        />
+        <TrimModal
+            open={!!trimAt}
+            onClose={handleJobModalClose}
+            fileGroupId={videoFile?.id}
+            position={trimAt?.position}
+            duration={trimAt?.duration}
+            src={trimAt?.src}
+            audioOnly={isAudio}
+            job={jobKind === 'trim' ? job : null}
+            jobId={jobKind === 'trim' ? jobId : null}
+            onQueued={queueJob('trim')}
             onCancelJob={cancel}
         />
         <EditVideoModal

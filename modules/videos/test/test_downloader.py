@@ -14,6 +14,7 @@ from unittest import mock
 
 import pytest
 from yt_dlp import YoutubeDL
+from yt_dlp.utils import OnDemandPagedList
 
 from modules.videos.downloader import VideoDownloader, \
     get_or_create_channel, channel_downloader, video_downloader, preview_filename, \
@@ -2151,11 +2152,8 @@ def local_video_url(test_directory):
     """The URL of a video which yt-dlp can extract without the Internet."""
     (test_directory / 'video.mp4').write_bytes(b'\0' * 2000)
 
-    class QuietHandler(SimpleHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-    server = ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(QuietHandler, directory=str(test_directory)))
+    handler = functools.partial(SimpleHTTPRequestHandler, directory=str(test_directory))
+    server = ThreadingHTTPServer(('127.0.0.1', 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         yield f'http://127.0.0.1:{server.server_port}/video.mp4'
@@ -2232,8 +2230,11 @@ def test_get_channel_source_id_releases_ydl(test_directory, local_video_url, tra
     assert _living(tracked_ydls) == 0
 
 
-def test_extract_info_resolves_entries_before_closing(test_directory):
-    """Lazy "entries" fetch their pages through the YoutubeDL, they must be resolved before it is closed."""
+@pytest.mark.parametrize('kind', ['generator', 'paged list'])
+def test_extract_info_resolves_entries_before_closing(test_directory, kind):
+    """Lazy "entries" fetch their pages through the YoutubeDL, they must be resolved before it is closed.
+
+    yt-dlp returns a generator for some sites (YouTube), and a paged list for others."""
     events = []
 
     class LazyYoutubeDL(YoutubeDL):
@@ -2242,7 +2243,11 @@ def test_extract_info_resolves_entries_before_closing(test_directory):
                 events.append('entries resolved')
                 yield dict(id='video 1')
 
-            return dict(id='channel', entries=entries())
+            def fetch_page(page_number: int):
+                return entries() if page_number == 0 else iter(())
+
+            lazy_entries = entries() if kind == 'generator' else OnDemandPagedList(fetch_page, 1)
+            return dict(id='channel', entries=lazy_entries)
 
         def close(self):
             events.append('closed')

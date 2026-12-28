@@ -348,6 +348,10 @@ def _extract_info_and_close(url: str, ydl_opts: dict, process: bool) -> dict:
         info = ydl.extract_info(url, download=False, process=process)
         if not process:
             # Unprocessed "entries" are lazy, and fetch their pages through this YoutubeDL.
+            if isinstance(info, dict) and info.get('entries') is not None \
+                    and not isinstance(info['entries'], (list, tuple)):
+                # yt-dlp's paged lists are not Iterable (so `resolve_generators` skips them), but `list` reads them.
+                info['entries'] = list(info['entries'])
             info = resolve_generators(info)
         return info
 

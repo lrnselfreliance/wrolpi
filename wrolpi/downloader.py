@@ -1929,7 +1929,7 @@ async def signal_download_download(download_id: int, download_url: str):
                         if asyncio.iscoroutine(result):
                             result = await result
             except BotBlockedDownloadError as e:
-                # Bot detection or invalid cookies - stop all pending downloads from this domain.
+                # Bot detection - stop all pending downloads from this domain.
                 worker_logger.warning(f'BotBlockedDownloadError for {url}', exc_info=e)
                 result = DownloadResult(success=False, error=str(traceback.format_exc()))
                 try_again = False

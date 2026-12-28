@@ -23,7 +23,7 @@ from yt_dlp import YoutubeDL, DownloadError
 from yt_dlp.extractor import YoutubeTabIE  # noqa
 
 from wrolpi.captions import strip_youtube_caption_positioning
-from wrolpi.cmd import YT_DLP_BIN
+from wrolpi.cmd import YT_DLP_BIN, CommandResult
 from wrolpi.common import logger, get_media_directory, escape_file_name, resolve_generators, background_task, \
     trim_file_name, cached_multiprocessing_result, get_absolute_media_path, aiohttp_post, normalize_domain
 from wrolpi.dates import now
@@ -1122,7 +1122,7 @@ class VideoDownloader(Downloader, ABC):
             if effective['continue_dl']:
                 cmd = (*cmd, '--continue')
             if effective['writesubtitles']:
-                cmd = (*cmd, '--write-subs', '--write-auto-subs')
+                cmd = (*cmd, *SUBTITLES_ARGS)
             if effective['writethumbnail']:
                 cmd = (*cmd, '--write-thumbnail')
             if effective['writeinfojson']:
@@ -1138,23 +1138,30 @@ class VideoDownloader(Downloader, ABC):
 
             on_stdout = make_progress_callback(ctx.report_progress, parse_ytdlp_progress)
 
-            try:
-                if cookies_unlocked():
-                    logger.info(f'Using encrypted cookies for video download: {url}')
-                    with cookies_for_download() as cookies_path:
-                        cmd = (*cmd, '--cookies', str(cookies_path))
-                        if effective['user_agent']:
-                            cmd = (*cmd, '--add-headers', f'User-Agent:{effective["user_agent"]}')
-                        cmd = (*cmd, '-o', video_path, url)
-                        result = await self.process_runner(download_for_log, cmd, out_dir, debug=True,
-                                                           stdout_callback=on_stdout, ctx=ctx)
-                else:
+            async def run_yt_dlp(cmd_: tuple) -> CommandResult:
+                try:
+                    if cookies_unlocked():
+                        logger.info(f'Using encrypted cookies for video download: {url}')
+                        with cookies_for_download() as cookies_path:
+                            cmd_ = (*cmd_, '--cookies', str(cookies_path))
+                            if effective['user_agent']:
+                                cmd_ = (*cmd_, '--add-headers', f'User-Agent:{effective["user_agent"]}')
+                            cmd_ = (*cmd_, '-o', video_path, url)
+                            return await self.process_runner(download_for_log, cmd_, out_dir, debug=True,
+                                                             stdout_callback=on_stdout, ctx=ctx)
                     logger.info(f'No cookies available for video download: {url}')
-                    cmd = (*cmd, '-o', video_path, url)
-                    result = await self.process_runner(download_for_log, cmd, out_dir, debug=True,
-                                                       stdout_callback=on_stdout, ctx=ctx)
-            finally:
-                ctx.clear_progress()
+                    cmd_ = (*cmd_, '-o', video_path, url)
+                    return await self.process_runner(download_for_log, cmd_, out_dir, debug=True,
+                                                     stdout_callback=on_stdout, ctx=ctx)
+                finally:
+                    ctx.clear_progress()
+
+            result = await run_yt_dlp(cmd)
+            if result.return_code != 0 and SUBTITLES_FAILED_ERROR in result.stderr.decode():
+                # yt-dlp gives up the whole video when its subtitles cannot be downloaded (rate limiting, usually),
+                # and it does so before the video is downloaded.  The video matters more than its subtitles.
+                logger.warning(f'Subtitles could not be downloaded, downloading without subtitles: {url}')
+                result = await run_yt_dlp(tuple(i for i in cmd if i not in SUBTITLES_ARGS))
 
             stdout = result.stdout.decode()
             stderr = result.stderr.decode()
@@ -1162,7 +1169,7 @@ class VideoDownloader(Downloader, ABC):
             if result.return_code != 0:
                 error = f'{stdout}\n\n\n{stderr}\n\nvideo downloader process exited with {result.return_code}'
                 if _bot_blocked(error):
-                    raise BotBlockedDownloadError(f'Bot detection or invalid cookies: {error}')
+                    raise BotBlockedDownloadError(f'Bot detection: {error}')
                 if strict_codecs and 'Requested format is not available' in error:
                     # The source will not grow new formats; do not retry.
                     raise UnrecoverableDownloadError(
@@ -1616,12 +1623,17 @@ UNRECOVERABLE_ERRORS = {
     "You've asked yt-dlp to download the URL",
 }
 
-# Errors that indicate bot detection or invalid cookies.  All pending downloads should be stopped.
+# Errors that indicate bot detection.  All pending downloads should be stopped.
+# yt-dlp's "cookies are no longer valid" is not one: it is a warning printed by every run which has stale cookies,
+# whatever the reason that run failed, and yt-dlp continues without the account.
 BOT_BLOCKED_ERRORS = {
     "Sign in to confirm you're not a bot",
     'Sign in to confirm you\u2019re not a bot',
-    'cookies are no longer valid',
 }
+
+# The arguments which have yt-dlp download subtitles, and what it reports when it cannot.
+SUBTITLES_ARGS = ('--write-subs', '--write-auto-subs')
+SUBTITLES_FAILED_ERROR = 'Unable to download video subtitles'
 
 
 def _bot_blocked(error):

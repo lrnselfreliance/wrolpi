@@ -1,19 +1,26 @@
 import asyncio
+import contextlib
+import functools
+import gc
 import hashlib
 import json
 import shutil
+import threading
+import weakref
 from copy import copy
 from http import HTTPStatus
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 import pytest
+from yt_dlp import YoutubeDL
 
 from modules.videos.downloader import VideoDownloader, \
     get_or_create_channel, channel_downloader, video_downloader, preview_filename, \
     prepare_filename, convert_wrolpi_filename_format, _bot_blocked, _skip_download, \
     parse_ytdlp_progress, is_youtube_rss_feed_url, is_youtube_url, format_selector, VIDEO_RESOLUTION_MAP, \
-    ExecutedVideo
-from modules.videos.lib import get_videos_downloader_config
+    ExecutedVideo, extract_info, extract_info_cache
+from modules.videos.lib import get_videos_downloader_config, get_channel_source_id
 from modules.videos.models import Channel, Video
 from wrolpi.conftest import test_directory, await_switches
 from wrolpi.downloader import Download, DownloadResult, get_download_manager_config
@@ -2137,3 +2144,119 @@ async def test_download_without_info_json_skips_sha256(test_session, test_direct
     video: Video = test_session.query(Video).one()
     assert video.info_json_path is None
     mock_sha256_files.assert_not_called()
+
+
+@pytest.fixture
+def local_video_url(test_directory):
+    """The URL of a video which yt-dlp can extract without the Internet."""
+    (test_directory / 'video.mp4').write_bytes(b'\0' * 2000)
+
+    class QuietHandler(SimpleHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(QuietHandler, directory=str(test_directory)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f'http://127.0.0.1:{server.server_port}/video.mp4'
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.fixture
+def tracked_ydls():
+    """Weak references to every YoutubeDL created in-process by the videos module."""
+    references = []
+
+    class TrackedYoutubeDL(YoutubeDL):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            references.append(weakref.ref(self))
+
+    with mock.patch('modules.videos.downloader.YoutubeDL', TrackedYoutubeDL), \
+            mock.patch('modules.videos.lib.YoutubeDL', TrackedYoutubeDL), \
+            mock.patch('modules.videos.downloader.PYTEST', False):
+        extract_info_cache.clear()
+        yield references
+        extract_info_cache.clear()
+
+
+@contextlib.contextmanager
+def _maybe_unlocked_cookies(unlocked: bool, test_directory):
+    """Pretend that cookies are unlocked (or not) for both in-process yt-dlp callers."""
+    cookies_path = test_directory / 'cookies.txt'
+    cookies_path.write_text('# Netscape HTTP Cookie File\n')
+
+    @contextlib.contextmanager
+    def cookies_for_download():
+        yield cookies_path
+
+    with contextlib.ExitStack() as stack:
+        for module in ('modules.videos.downloader', 'modules.videos.lib'):
+            stack.enter_context(mock.patch(f'{module}.cookies_unlocked', lambda: unlocked))
+            stack.enter_context(mock.patch(f'{module}.cookies_for_download', cookies_for_download))
+        yield
+
+
+def _living(references) -> int:
+    gc.collect()
+    return sum(1 for reference in references if reference() is not None)
+
+
+@pytest.mark.parametrize('unlocked', [True, False])
+def test_extract_info_releases_ydl(test_directory, local_video_url, tracked_ydls, unlocked):
+    """A YoutubeDL which has made a request holds its connections until it is closed, it is never garbage collected.
+    `extract_info` must not leave one behind, or the process eventually runs out of file descriptors."""
+    with _maybe_unlocked_cookies(unlocked, test_directory):
+        for _ in range(3):
+            extract_info_cache.clear()
+            info = extract_info(local_video_url, process=False)
+            assert info['webpage_url'] == local_video_url
+
+    assert len(tracked_ydls) == 3
+    assert _living(tracked_ydls) == 0
+
+
+@pytest.mark.parametrize('unlocked', [True, False])
+def test_get_channel_source_id_releases_ydl(test_directory, local_video_url, tracked_ydls, unlocked):
+    """`get_channel_source_id` must not leave its YoutubeDL behind, even when it fails."""
+    with _maybe_unlocked_cookies(unlocked, test_directory):
+        try:
+            get_channel_source_id(local_video_url)
+        except KeyError:
+            # A plain video file has no channel.
+            pass
+
+    assert len(tracked_ydls) == 1
+    assert _living(tracked_ydls) == 0
+
+
+def test_extract_info_resolves_entries_before_closing(test_directory):
+    """Lazy "entries" fetch their pages through the YoutubeDL, they must be resolved before it is closed."""
+    events = []
+
+    class LazyYoutubeDL(YoutubeDL):
+        def extract_info(self, url, download=True, process=True, **kwargs):
+            def entries():
+                events.append('entries resolved')
+                yield dict(id='video 1')
+
+            return dict(id='channel', entries=entries())
+
+        def close(self):
+            events.append('closed')
+            super().close()
+
+    with mock.patch('modules.videos.downloader.YoutubeDL', LazyYoutubeDL), \
+            mock.patch('modules.videos.lib.YoutubeDL', LazyYoutubeDL), \
+            mock.patch('modules.videos.downloader.PYTEST', False), \
+            _maybe_unlocked_cookies(False, test_directory):
+        extract_info_cache.clear()
+        try:
+            info = extract_info('https://example.com/channel', process=False)
+        finally:
+            extract_info_cache.clear()
+
+    assert info == dict(id='channel', entries=[dict(id='video 1')])
+    assert events == ['entries resolved', 'closed']

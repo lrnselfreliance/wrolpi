@@ -15,6 +15,7 @@ from modules.videos.downloader import VideoDownloader, \
     ExecutedVideo
 from modules.videos.lib import get_videos_downloader_config
 from modules.videos.models import Channel, Video
+from wrolpi.cmd import CommandResult
 from wrolpi.conftest import test_directory, await_switches
 from wrolpi.downloader import Download, DownloadResult, get_download_manager_config
 from wrolpi.errors import InvalidDownload, UnrecoverableDownloadError
@@ -1374,10 +1375,11 @@ def test_bot_blocked_detection():
     """Bot detection errors should be identified by _bot_blocked."""
     assert _bot_blocked("Sign in to confirm you're not a bot") is True
     assert _bot_blocked("Sign in to confirm you\u2019re not a bot") is True
-    assert _bot_blocked("cookies are no longer valid") is True
     assert _bot_blocked("ERROR: Sign in to confirm you're not a bot. Use --cookies") is True
 
     # These should NOT be detected as bot-blocked.
+    # yt-dlp warns about stale cookies on every run that has them, whatever the reason the run failed.
+    assert _bot_blocked('WARNING: [youtube] The provided YouTube account cookies are no longer valid.') is False
     assert _bot_blocked("404: Not Found") is False
     assert _bot_blocked("requires payment") is False
     assert _bot_blocked("some random error") is False
@@ -1387,7 +1389,6 @@ def test_skip_download_excludes_bot_blocked():
     """Bot-blocked errors should NOT cause a video to be skipped (added to skip list)."""
     # Bot-blocked errors should not be skipped (they should stop all downloads instead).
     assert _skip_download("Sign in to confirm you're not a bot") is False
-    assert _skip_download("cookies are no longer valid") is False
 
     # Regular "Sign in" errors that are NOT bot-related should still be skipped.
     assert _skip_download("Sign in to view this video") is True
@@ -2137,3 +2138,77 @@ async def test_download_without_info_json_skips_sha256(test_session, test_direct
     video: Video = test_session.query(Video).one()
     assert video.info_json_path is None
     mock_sha256_files.assert_not_called()
+
+
+STALE_COOKIES_WARNING = b'WARNING: [youtube] The provided YouTube account cookies are no longer valid. They have' \
+                        b' likely been rotated in the browser as a security measure.\n'
+
+
+def _failed_command(stderr: bytes, return_code: int = 1) -> CommandResult:
+    return CommandResult(return_code=return_code, cancelled=False, stdout=b'', stderr=stderr, elapsed=0)
+
+
+@pytest.mark.asyncio
+async def test_video_download_without_subtitles_when_they_fail(test_session, test_directory, mock_video_extract_info,
+                                                               simple_channel, await_switches, video_download_manager,
+                                                               mock_video_process_runner):
+    """A video is downloaded without subtitles when only its subtitles cannot be downloaded."""
+    simple_channel.source_id = example_video_json['channel_id']
+    simple_channel.directory = test_directory / 'videos/channel name'
+    simple_channel.directory.mkdir(parents=True)
+    video_path = simple_channel.directory / 'a video.mp4'
+    shutil.copy(PROJECT_DIR / 'test/big_buck_bunny_720p_1mb.mp4', video_path)
+
+    subtitles_failed = STALE_COOKIES_WARNING \
+        + b"ERROR: Unable to download video subtitles for 'en': HTTP Error 429: Too Many Requests\n"
+    success = CommandResult(return_code=0, cancelled=False, stdout=b'', stderr=b'', elapsed=0)
+    mock_video_process_runner.side_effect = [_failed_command(subtitles_failed), success]
+
+    url = 'https://www.youtube.com/watch?v=31jPEBiAC3c'
+    with mock.patch('modules.videos.downloader.prepare_video_filename') as mock_prepare_filename:
+        mock_video_extract_info.return_value = example_video_json
+        mock_prepare_filename.return_value = (video_path, {'id': 'foo'})
+
+        video_download_manager.create_download(test_session, url, video_downloader.name)
+        await video_download_manager.wait_for_all_downloads()
+
+    assert mock_video_process_runner.call_count == 2
+    first_cmd, second_cmd = [i[0][1] for i in mock_video_process_runner.call_args_list]
+    assert '--write-subs' in first_cmd and '--write-auto-subs' in first_cmd
+    assert '--write-subs' not in second_cmd and '--write-auto-subs' not in second_cmd
+    # Only the subtitles were given up.
+    assert [i for i in first_cmd if i not in ('--write-subs', '--write-auto-subs')] == list(second_cmd)
+
+    download: Download = test_session.query(Download).one()
+    assert download.is_complete, download.error
+    video: Video = test_session.query(Video).one()
+    assert video.video_path == video_path
+
+
+@pytest.mark.asyncio
+async def test_video_download_stale_cookies_warning_is_not_bot_block(test_session, test_directory,
+                                                                     mock_video_extract_info, simple_channel,
+                                                                     await_switches, video_download_manager,
+                                                                     mock_video_process_runner):
+    """A failed download whose output has the stale cookies warning is an ordinary failure, the other pending
+    downloads of the domain are left alone."""
+    simple_channel.source_id = example_video_json['channel_id']
+    simple_channel.directory = test_directory / 'videos/channel name'
+    simple_channel.directory.mkdir(parents=True)
+    video_path = simple_channel.directory / 'a video.mp4'
+
+    # The process was killed.
+    mock_video_process_runner.return_value = _failed_command(STALE_COOKIES_WARNING, return_code=-9)
+
+    with mock.patch('modules.videos.downloader.prepare_video_filename') as mock_prepare_filename:
+        mock_video_extract_info.return_value = example_video_json
+        mock_prepare_filename.return_value = (video_path, {'id': 'foo'})
+
+        video_download_manager.create_download(test_session, 'https://www.youtube.com/watch?v=31jPEBiAC3c',
+                                               video_downloader.name)
+        await video_download_manager.wait_for_all_downloads()
+
+    mock_video_process_runner.assert_called_once()
+    download: Download = test_session.query(Download).one()
+    assert download.is_deferred, f'{download.status=} {download.error=}'
+    assert 'Bot detection' not in download.error

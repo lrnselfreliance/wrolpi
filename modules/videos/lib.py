@@ -1124,6 +1124,18 @@ ydl_logger = YDL.params['logger'] = logger.getChild('youtube-dl')
 YDL.add_default_info_extractors()
 
 
+@contextlib.contextmanager
+def new_ydl(ydl_opts: dict):
+    """Yield a YoutubeDL for in-process extraction, it is closed on exit.
+
+    A YoutubeDL which has made a request holds its connections until it is closed, it is never garbage collected.
+    Anything lazy in what it returned (like "entries") must be resolved before leaving this context."""
+    with YoutubeDL(ydl_opts) as ydl:
+        ydl.params['logger'] = ydl_logger
+        ydl.add_default_info_extractors()
+        yield ydl
+
+
 def get_channel_source_id(url: str) -> str:
     """Get the source ID for a channel URL."""
     if cookies_unlocked():
@@ -1137,23 +1149,19 @@ def get_channel_source_id(url: str) -> str:
             http_headers = get_yt_dlp_http_headers()
             if http_headers:
                 ydl_opts['http_headers'] = http_headers
-            ydl = YoutubeDL(ydl_opts)
-            ydl.params['logger'] = logger.getChild('youtube-dl')
-            ydl.add_default_info_extractors()
-            channel_info = ydl.extract_info(url, download=False, process=False)
-            return channel_info.get('channel_id') or channel_info['uploader_id']
+            # Closed before the cookies file is deleted: closing a YoutubeDL saves its cookies to that file.
+            with new_ydl(ydl_opts) as ydl:
+                channel_info = ydl.extract_info(url, download=False, process=False)
+                return channel_info.get('channel_id') or channel_info['uploader_id']
 
     logger.info(f'No cookies available for channel source id: {url}')
     ydl_opts = dict(
         cachedir=YTDLP_CACHE_DIR,
         **get_yt_dlp_sleep_opts(),
     )
-    ydl = YoutubeDL(ydl_opts)
-    ydl.params['logger'] = logger.getChild('youtube-dl')
-    ydl.add_default_info_extractors()
-
-    channel_info = ydl.extract_info(url, download=False, process=False)
-    return channel_info.get('channel_id') or channel_info['uploader_id']
+    with new_ydl(ydl_opts) as ydl:
+        channel_info = ydl.extract_info(url, download=False, process=False)
+        return channel_info.get('channel_id') or channel_info['uploader_id']
 
 
 async def get_statistics(session: Session):

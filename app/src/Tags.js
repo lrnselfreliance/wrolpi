@@ -506,9 +506,15 @@ export function AddTagsButton({
     const addTag = (name) => {
         setLoading(true);
         try {
-            const newTags = [...(localTags || []), name];
+            let newTags = [...(localTags || []), name];
             if (limit !== null && newTags.length > limit) {
-                return;
+                if (limit !== 1) {
+                    return;
+                }
+                // A single-tag selection takes the chosen tag in place of the applied one.  This is
+                // reported as one change (`onAdd`/`onChange`, never `onRemove`), so a caller sees
+                // the new tag without an intermediate "no tag" state.
+                newTags = [name];
             }
             setLocalTags(newTags);
             setFilterText('');

@@ -43,7 +43,7 @@ from .errors import UnknownChannel, ChannelDirectoryConflict, ChannelNameConflic
     ChannelSourceIdConflict
 from .cookies import cookies_unlocked, cookies_for_download
 from .lib import get_videos_downloader_config, get_effective_video_settings, CHANNEL_INHERITABLE_SETTINGS, YDL, \
-    ydl_logger, format_videos_destination, get_yt_dlp_http_headers, get_yt_dlp_sleep_opts
+    ydl_logger, format_videos_destination, get_yt_dlp_http_headers, get_yt_dlp_sleep_opts, new_ydl
 from .models import Video, Channel
 from .normalize_video_url import normalize_video_url
 from .schema import ChannelPostRequest
@@ -343,6 +343,19 @@ async def get_youtube_duration(video_url: str) -> Optional[int]:
     return None
 
 
+def _extract_info_and_close(url: str, ydl_opts: dict, process: bool) -> dict:
+    with new_ydl(ydl_opts) as ydl:
+        info = ydl.extract_info(url, download=False, process=process)
+        if not process:
+            # Unprocessed "entries" are lazy, and fetch their pages through this YoutubeDL.
+            if isinstance(info, dict) and info.get('entries') is not None \
+                    and not isinstance(info['entries'], (list, tuple)):
+                # yt-dlp's paged lists are not Iterable (so `resolve_generators` skips them), but `list` reads them.
+                info['entries'] = list(info['entries'])
+            info = resolve_generators(info)
+        return info
+
+
 def extract_info_key(url: str, ydl: YoutubeDL = YDL, process: bool = False):
     return hashkey(url, process=process)
 
@@ -373,10 +386,8 @@ def extract_info(url: str, ydl: YoutubeDL = YDL, process: bool = False) -> dict:
                 for key in ['outtmpl', 'format', 'merge_output_format']:
                     if key in ydl.params:
                         ydl_opts[key] = ydl.params[key]
-            ydl_with_cookies = YoutubeDL(ydl_opts)
-            ydl_with_cookies.params['logger'] = logger.getChild('youtube-dl')
-            ydl_with_cookies.add_default_info_extractors()
-            return ydl_with_cookies.extract_info(url, download=False, process=process)
+            # Closed before the cookies file is deleted: closing a YoutubeDL saves its cookies to that file.
+            return _extract_info_and_close(url, ydl_opts, process)
 
     logger.info(f'No cookies available for extract_info: {url}')
     # Create a new YDL instance with sleep options
@@ -388,11 +399,7 @@ def extract_info(url: str, ydl: YoutubeDL = YDL, process: bool = False) -> dict:
         for key in ['outtmpl', 'format', 'merge_output_format']:
             if key in ydl.params:
                 ydl_opts[key] = ydl.params[key]
-    ydl = YoutubeDL(ydl_opts)
-    ydl.params['logger'] = logger.getChild('youtube-dl')
-    ydl.add_default_info_extractors()
-
-    return ydl.extract_info(url, download=False, process=process)
+    return _extract_info_and_close(url, ydl_opts, process)
 
 
 def prepare_video_filename(url: str, out_dir: pathlib.Path, video_resolutions: str, video_format: str,

@@ -2392,3 +2392,32 @@ async def test_finalize_download_location_is_the_kept_duplicate(test_session, te
     assert video.video_path == video_path, 'the kept video took the place of the download'
     assert video.location == old_location
     assert result.location == old_location
+
+
+@pytest.mark.asyncio
+async def test_finalize_download_size_is_of_the_final_files(test_session, test_directory):
+    """Finalizing a download rewrites its files (the info json is cleaned and takes the sha256 sums).  The size of the
+    FileGroup is the total of the files as they are left."""
+    directory = test_directory / 'videos/channel name'
+    directory.mkdir(parents=True)
+    video_path = directory / 'a video.mp4'
+    shutil.copy(PROJECT_DIR / 'test/big_buck_bunny_720p_1mb.mp4', video_path)
+    info_json_path = video_path.with_suffix('.info.json')
+    url = 'https://example.com/the-video'
+    info_json_path.write_text(json.dumps({'id': 'the-id', 'title': 'Title', 'webpage_url': url,
+                                          'formats': [{'format_id': str(i)} for i in range(1000)]}))
+    downloaded_size = info_json_path.stat().st_size
+    executed = ExecutedVideo(url=url, video_path=video_path, video_paths=[video_path, info_json_path],
+                             info_json=dict(), entry={'id': 'the-id'}, channel_id=None, audio_only=False,
+                             tag_names=[], settings=dict(), location=None)
+
+    result = await video_downloader.finalize_download(test_session, Download(url=url, downloader='video'), executed)
+    test_session.commit()
+
+    assert result.success is True, result
+    assert info_json_path.stat().st_size < downloaded_size, 'the info json was cleaned'
+    file_group = test_session.query(Video).one().file_group
+    paths = [i for i in directory.iterdir() if i.is_file()]
+    assert set(file_group.my_paths()) == set(paths)
+    assert file_group.size == sum(i.stat().st_size for i in paths)
+    assert {i['path']: i['size'] for i in file_group.files} == {i.name: i.stat().st_size for i in paths}

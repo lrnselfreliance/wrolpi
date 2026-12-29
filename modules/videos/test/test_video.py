@@ -227,9 +227,11 @@ async def test_delete_duplicate_video_kept_in_another_container(async_client, te
     url = 'https://example.com/video'
     old_path = test_directory / 'videos/old/The video title.mkv'
     new_path = test_directory / 'videos/new/2000/The video title.mp4'
-    for path in (old_path, new_path):  # The oldest is kept when the sizes are equal.
+    for path in (old_path, new_path):
         path.parent.mkdir(parents=True)
-        video = video_factory(source_id='ABC123456', with_video_file=path, with_info_json=True)
+        # The largest is kept: the poster makes the old video larger.
+        video = video_factory(source_id='ABC123456', with_video_file=path, with_info_json=True,
+                              with_poster_ext='jpg' if path == old_path else None)
         video.file_group.url = url
     test_session.commit()
 
@@ -256,7 +258,7 @@ async def test_delete_duplicate_video_under_another_url_deletes_its_download(asy
 
     new = video_factory(channel_id=channel.id, title=f'{channel.name}_20000101_ABC123456_The video title',
                         upload_date=datetime(2000, 1, 1, tzinfo=timezone.utc), source_id='ABC123456',
-                        with_video_file=True, with_info_json=True)
+                        with_video_file=True, with_info_json=True, with_poster_ext='jpg')  # The largest is kept.
     new.file_group.url = url
     old = video_factory(channel_id=channel.id, title=f'{channel.name}_20000101_ABC123456_The video title (old)',
                         upload_date=datetime(2000, 1, 1, tzinfo=timezone.utc), source_id='ABC123456',

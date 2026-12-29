@@ -298,19 +298,25 @@ class FileGroup(ModelHelper, Base):
         self.set_tags(session, tags)
 
     def append_files(self, *paths: pathlib.Path):
-        """Add all `paths` to this FileGroup.files.
+        """Add all `paths` to this FileGroup.files.  A path that is already one of the files is read again, so a
+        file which was rewritten has its new size.
 
         Paths are stored as filenames only (relative to directory).
-        Also updates modification_datetime to include the new files.
+        Also updates modification_datetime to include the new files, and `size` to the total of the files.
         """
         from wrolpi.dates import from_timestamp
         from wrolpi.files.lib import get_mimetype
-        new_files = list(self.files) if self.files else list()
+        new_files = {i['path']: i for i in self.files or list()}
         for path in paths:
             # Store just the filename, not the full path
             size = path.stat().st_size if path.exists() else None
-            new_files.append(dict(path=path.name, mimetype=get_mimetype(path), size=size))
-        self.files = unique_by_predicate(new_files, lambda i: i['path'])
+            new_files[path.name] = {**new_files.get(path.name, dict()), 'path': path.name,
+                                    'mimetype': get_mimetype(path), 'size': size}
+        self.files = list(new_files.values())
+        sizes = [i.get('size') for i in self.files]
+        if None not in sizes:
+            # A file of unknown size (recorded without one, or missing) leaves the total to the next refresh.
+            self.size = sum(sizes)
         # Update modification_datetime to include the new files' mtimes
         if paths:
             all_mtimes = [p.stat().st_mtime for p in paths if p.exists()]
@@ -468,10 +474,8 @@ class FileGroup(ModelHelper, Base):
             # By name: importing wrolpi.collections.sync here would be circular.
             activate_switch('sync_playlists_directory')
 
-        # Register the file if not already tracked.
-        tracked_paths = {f['path'] for f in self.files} if self.files else set()
-        if json_path.name not in tracked_paths:
-            self.append_files(json_path)
+        # Register the file, or its new size.
+        self.append_files(json_path)
 
     def get_wrolpi_json(self) -> dict:
         """The `wrolpi` section of this FileGroup's metadata JSON: WROLPi-owned keys (a user's

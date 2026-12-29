@@ -2359,3 +2359,36 @@ async def test_video_download_stale_cookies_warning_is_not_bot_block(test_sessio
     download: Download = test_session.query(Download).one()
     assert download.is_deferred, f'{download.status=} {download.error=}'
     assert 'Bot detection' not in download.error
+
+
+@pytest.mark.asyncio
+async def test_finalize_download_location_is_the_kept_duplicate(test_session, test_directory, video_factory):
+    """A download which duplicates a video that is kept in its place reports the kept video as its location; the
+    downloaded video's record is deleted."""
+    url = 'https://example.com/the-video'
+    old_path = test_directory / 'videos/old/a video.mp4'
+    old_path.parent.mkdir(parents=True)
+    # The largest is kept: the poster and captions make this one larger than the download.
+    old = video_factory(source_id='the-id', with_video_file=old_path, with_info_json=True, with_poster_ext='jpg',
+                        with_caption_file=True)
+    old.file_group.url = url
+    test_session.commit()
+    old_location = old.location
+
+    video_path = test_directory / 'videos/new/a video.mp4'
+    video_path.parent.mkdir(parents=True)
+    shutil.copy(old_path, video_path)
+    info_json_path = video_path.with_suffix('.info.json')
+    info_json_path.write_text(json.dumps({'id': 'the-id', 'title': 'Title', 'webpage_url': url}))
+    executed = ExecutedVideo(url=url, video_path=video_path, video_paths=[video_path, info_json_path],
+                             info_json=dict(), entry={'id': 'the-id'}, channel_id=None, audio_only=False,
+                             tag_names=[], settings=dict(), location=None)
+
+    result = await video_downloader.finalize_download(test_session, Download(url=url, downloader='video'), executed)
+    test_session.commit()
+
+    assert result.success is True, result
+    video = test_session.query(Video).one()
+    assert video.video_path == video_path, 'the kept video took the place of the download'
+    assert video.location == old_location
+    assert result.location == old_location

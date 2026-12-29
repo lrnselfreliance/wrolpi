@@ -18,6 +18,7 @@ from urllib.parse import urlparse, parse_qs
 import cachetools
 import yt_dlp.utils
 from cachetools.keys import hashkey
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from yt_dlp import YoutubeDL, DownloadError
 from yt_dlp.extractor import YoutubeTabIE  # noqa
@@ -1343,8 +1344,15 @@ class VideoDownloader(Downloader, ABC):
 
         # Delete duplicate Videos that share the URL or source_id.  Runs against the same
         # session as the new Video record so deletion is atomic with creation.
-        await Video.delete_duplicate_videos(session, download.url, executed.entry['id'],
-                                            executed.video_path)
+        if await Video.delete_duplicate_videos(session, download.url, executed.entry['id'], executed.video_path):
+            # One video is left of those which share the URL or source_id.  It is the download's video, even when
+            # the downloaded record is the one that was deleted.
+            kept = session.query(Video) \
+                .join(FileGroup, FileGroup.id == Video.file_group_id) \
+                .filter(or_(FileGroup.url == download.url, Video.source_id == executed.entry['id'])) \
+                .first()
+            if kept:
+                location = kept.location
 
         return DownloadResult(success=True, location=location)
 

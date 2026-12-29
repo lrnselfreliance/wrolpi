@@ -570,6 +570,11 @@ class Video(ModelHelper, Base):
                     duplicate_videos.pop(idx)
 
         # Rename the video, add any missing tag names.
+        # The kept video keeps its own container; only its name and directory become the downloaded video's.
+        # Named for another container, its `primary_path` would be a file which does not exist.
+        new_name, _ = split_path_stem_and_suffix(video_path, full=True)
+        _, kept_suffix = split_path_stem_and_suffix(kept_video.video_path)
+        video_path = pathlib.Path(f'{new_name}{kept_suffix}')
         if kept_video.video_path != video_path:
             # Every deletion above unlinked its files immediately, but only queued its DELETE on the session.  The
             # rename claims `video_path` as its `primary_path`, and SQLAlchemy emits UPDATEs before DELETEs within a

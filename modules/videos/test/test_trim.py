@@ -37,6 +37,15 @@ def keyframe_clip(tmp_path_factory) -> pathlib.Path:
 
 
 @pytest.fixture(scope='session')
+def keyframe_clip_mkv(tmp_path_factory, keyframe_clip) -> pathlib.Path:
+    """The keyframe clip in Matroska.  Its streams are the same (x264 uses B-frames by default), but Matroska is
+    seeked by presentation time where mp4 is seeked by decode time."""
+    path = tmp_path_factory.mktemp('trim') / 'clip.mkv'
+    subprocess.run([FFMPEG_BIN, '-v', 'error', '-y', '-i', str(keyframe_clip), '-c', 'copy', str(path)], check=True)
+    return path
+
+
+@pytest.fixture(scope='session')
 def audio_clip(tmp_path_factory) -> pathlib.Path:
     path = tmp_path_factory.mktemp('trim') / 'clip.m4a'
     subprocess.run([FFMPEG_BIN, '-v', 'error', '-y', '-f', 'lavfi', '-i', f'sine=duration={CLIP_SECONDS}',
@@ -263,7 +272,7 @@ def test_verify_trim_output_long_video():
 
 def _make_trim_video(test_session, test_directory, video_factory, keyframe_clip) -> Video:
     """A Video of the keyframe clip, with captions, an info json with chapters, and a resume position."""
-    video_path = test_directory / 'videos/NO CHANNEL/episode.mp4'
+    video_path = test_directory / f'videos/NO CHANNEL/episode{keyframe_clip.suffix}'
     video_path.parent.mkdir(parents=True, exist_ok=True)
     info_json = {'duration': 10, 'chapters': [{'start_time': 0, 'end_time': 5, 'title': 'Music'},
                                               {'start_time': 5, 'end_time': 10, 'title': 'Talking'}]}
@@ -315,6 +324,27 @@ async def test_trim_video_job_start(test_session, test_directory, async_client, 
     # 3 s into a 6 s clip is "barely started" (see `normalize_progress`); `test_shift_resume_position` covers
     # a position which survives.
     assert video.file_group.position is None
+
+
+@pytest.mark.asyncio
+async def test_trim_video_job_start_matroska(test_session, test_directory, async_client, video_factory,
+                                             keyframe_clip_mkv):
+    """The trimmed file starts at the keyframe the captions are moved by, not at the keyframe before it.
+
+    ffmpeg seeks a little before the position it is given when the video has B-frames.  mp4 is seeked by decode
+    time, which that allows for; Matroska is seeked by presentation time, where it reaches the previous keyframe."""
+    video = _make_trim_video(test_session, test_directory, video_factory, keyframe_clip_mkv)
+    file_group_id, video_path = video.file_group_id, video.video_path
+
+    job_id = trim_video_job.enqueue(description='Trim the start of episode.mkv', file_group_id=file_group_id,
+                                    start=5.0)
+    record = await jobs.wait_for_job(job_id)
+
+    assert record['status'] == jobs.COMPLETE, record
+    assert record['result']['start'] == pytest.approx(4.0, abs=0.002)
+    # The keyframes are 2 s apart: a cut at the previous one leaves 8 s.
+    assert record['result']['duration'] == pytest.approx(6.0, abs=0.5), 'Cut at the keyframe before 5 s, not at 2 s'
+    assert '00:00:02.000 --> 00:00:03.000\nhello' in video_path.with_suffix('.en.vtt').read_text()
 
 
 @pytest.mark.asyncio

@@ -596,8 +596,10 @@ class FileGroup(ModelHelper, Base):
 
         file_group.directory = primary_path.parent
         file_group.primary_path = primary_path
-        file_group.modification_datetime = from_timestamp(max(i.stat().st_mtime for i in paths))
-        file_group.size = sum(i.stat().st_size for i in paths)
+        # The size is of every file of the group: `paths` may be only some of the files of an existing FileGroup.
+        all_paths = {*paths, *(i for i in file_group.my_paths() if i.is_file())}
+        file_group.modification_datetime = from_timestamp(max(i.stat().st_mtime for i in all_paths))
+        file_group.size = sum(i.stat().st_size for i in all_paths)
         file_group.mimetype = get_mimetype(file_group.primary_path)
         # Store the lowercased suffix so searches can filter by file type using the indexed column.
         stem, suffix = split_path_stem_and_suffix(primary_path)

@@ -866,3 +866,34 @@ def test_move_thread_that_rolls_back_is_reverted_after_it_finishes(monkeypatch):
     mover._execute_move_plan = fail_slowly
     seen = _cancel_like_shutdown(mover, {'new.txt': 'old.txt'}, thread_finished)
     assert seen == dict(thread_finished=True, revert_plan={'new.txt': 'old.txt'})
+
+
+@pytest.mark.parametrize('move_directory', [False, True])
+@pytest.mark.asyncio
+async def test_file_worker_move_keeps_file_group_size(async_client, test_session, test_directory, move_directory):
+    """A FileGroup's size is the total of all its files after a move, whether its files or its directory are moved."""
+    source = test_directory / 'source'
+    source.mkdir()
+    text_path = source / 'notes.txt'
+    text_path.write_text('a large file ' * 100)
+    srt_path = source / 'notes.en.srt'
+    srt_path.write_text('a small file')
+    size = text_path.stat().st_size + srt_path.stat().st_size
+
+    fg = FileGroup.from_paths(test_session, text_path, srt_path)
+    test_session.commit()
+    assert fg.size == size
+    primary_name = fg.primary_path.name
+
+    dest = test_directory / 'destination'
+    dest.mkdir()
+
+    sources = [source] if move_directory else [text_path, srt_path]
+    file_worker.private_queue.put_nowait(FileTask(FileTaskType.move, sources, destination=dest))
+    await file_worker.process_queue()
+
+    test_session.expire_all()
+    fg = test_session.query(FileGroup).one()
+    assert fg.primary_path == (dest / 'source' / primary_name if move_directory else dest / primary_name)
+    assert {i['path'] for i in fg.files} == {'notes.txt', 'notes.en.srt'}
+    assert fg.size == size

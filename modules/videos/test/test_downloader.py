@@ -1853,6 +1853,25 @@ async def test_codecs_unavailable_defers_without_strict(test_session, test_direc
 
 
 @pytest.mark.asyncio
+async def test_enforce_codecs_returns_ffprobe_sidecar(test_directory, video_file):
+    """The ffprobe sidecar which checking the codecs writes is one of the video's files.  Left out, the FileGroup
+    never tracks it, and it stays on disk when the video is deleted as a duplicate."""
+    from modules.videos.downloader import enforce_codecs
+
+    sidecar = video_file.with_suffix('.ffprobe.json')
+    assert not sidecar.exists()
+
+    result = await enforce_codecs(video_file, [video_file], {'video_codecs': ['h264']})
+
+    assert sidecar.is_file()
+    assert result == (video_file, [video_file, sidecar])
+
+    # Already there, and already one of the files: it is not listed twice.
+    result = await enforce_codecs(video_file, [video_file, sidecar], {'video_codecs': ['h264']})
+    assert result == (video_file, [video_file, sidecar])
+
+
+@pytest.mark.asyncio
 async def test_enforce_codecs():
     """enforce_codecs transcodes, fails, or keeps the file depending on the effective settings."""
     import pathlib

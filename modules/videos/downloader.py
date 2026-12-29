@@ -236,7 +236,11 @@ async def enforce_codecs(video_path: pathlib.Path, video_paths: List[pathlib.Pat
     transcode = effective.get('transcode', False)
     strict_codecs = effective.get('strict_codecs', False)
 
-    data, _ = await get_or_create_ffprobe_json(video_path)
+    data, written = await get_or_create_ffprobe_json(video_path)
+    if written and written not in video_paths:
+        # The sidecar was written after the files were globbed.  It belongs to the video: a file the FileGroup
+        # does not know of is left behind when the video is moved or deleted.
+        video_paths = [*video_paths, written]
     video_match, audio_match = codecs_match(data, video_codecs, audio_codecs)
     if video_match and audio_match:
         return video_path, video_paths

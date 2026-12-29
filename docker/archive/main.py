@@ -66,7 +66,8 @@ if not DENO_PATH.is_file():
     raise FileNotFoundError("Can't find deno executable!")
 
 # single-file pipes the browser's stderr but never reads it; under Deno >= 2.3 that kills the
-# browser during startup.  The wrapper discards the browser's stderr.
+# browser during startup.  The wrapper discards the browser's stderr.  It also starts the browser
+# without --single-process, which single-file always adds and Chromium does not support.
 BROWSER_WRAPPER = pathlib.Path('/app/singlefile_browser_wrapper.sh')
 if not BROWSER_WRAPPER.is_file():
     raise FileNotFoundError("Can't find singlefile_browser_wrapper.sh!")
@@ -160,7 +161,10 @@ async def run_single_file(input_url: str, output_path: pathlib.Path, compress: b
     """Run single-file, return (return_code, output_bytes, stderr).
 
     single-file writes the result to a file; Deno >= 2.3 truncates large --dump-content output
-    at exit, which corrupted compressed (ZIP) singlefiles."""
+    at exit, which corrupted compressed (ZIP) singlefiles.
+
+    TMPDIR keeps the temporary files of single-file and the browser (the browser profile) in the
+    directory that is deleted after the capture; single-file does not always delete them."""
     cmd = (str(DENO_PATH), 'run', '--node-modules-dir=manual',
            '--allow-read', '--allow-write', '--allow-net', '--allow-env', '--allow-run',
            str(SINGLEFILE_PATH),
@@ -169,7 +173,7 @@ async def run_single_file(input_url: str, output_path: pathlib.Path, compress: b
            input_url,
            str(output_path),
            )
-    env = {**os.environ, 'WROLPI_BROWSER': str(BROWSER_EXEC)}
+    env = {**os.environ, 'TMPDIR': str(output_path.parent), 'WROLPI_BROWSER': str(BROWSER_EXEC)}
     logger.debug(f'archive cmd: {cmd}')
     stdout, stderr, return_code = await check_output(cmd, always_log_stderr=True, timeout=3 * 60, env=env)
     output = output_path.read_bytes() if output_path.is_file() else b''
@@ -189,7 +193,9 @@ async def call_single_file(url, compress: bool = False) -> (bytes, bytes):
     See https://github.com/gildas-lormeau/SingleFile
     """
     logger.info(f'archiving {url}')
-    with tempfile.TemporaryDirectory(prefix='singlefile-') as tmp_dir:
+    # The browser may still be exiting when the directory is deleted; a file it leaves behind must
+    # not fail the archive.
+    with tempfile.TemporaryDirectory(prefix='singlefile-', ignore_cleanup_errors=True) as tmp_dir:
         page_path = pathlib.Path(tmp_dir) / 'page.html'
         return_code, page_html, stderr = await run_single_file(url, page_path, compress=False)
         if return_code != 0 or not page_html:

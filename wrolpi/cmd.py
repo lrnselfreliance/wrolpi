@@ -168,6 +168,7 @@ class CommandResult:
     stderr: bytes
     elapsed: int
     pid: int = None
+    timed_out: bool = False  # The command was killed because it ran longer than its timeout.
 
 
 TESTING_RUN_COMMAND_RESULT = None
@@ -271,12 +272,14 @@ async def run_command(cmd: tuple[str | pathlib.Path, ...], cwd: pathlib.Path | s
                 reader_task = asyncio.create_task(_read_stdout())
 
             cancelled = False
+            timed_out = False
             start = time()
             try:
                 while True:
                     elapsed = int(time() - start)
                     if timeout and elapsed >= timeout:
                         logger.warning(f'run_command: timeout exceeded, killing... {cmd=}')
+                        timed_out = True
                         proc.kill()
                         await proc.wait()
                         break
@@ -319,6 +322,7 @@ async def run_command(cmd: tuple[str | pathlib.Path, ...], cwd: pathlib.Path | s
                 stderr=stderr,
                 elapsed=elapsed,
                 pid=pid,
+                timed_out=timed_out,
             )
         finally:
             if start_new_session and pid:

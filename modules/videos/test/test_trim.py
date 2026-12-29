@@ -504,10 +504,36 @@ async def test_video_keyframe_api(async_client, test_session, test_directory, vi
 
 
 @pytest.mark.asyncio
-async def test_video_trim_api(async_client, test_session, video_factory, wrol_mode_fixture):
+async def test_video_trim_api_rejects_impossible_trims(async_client, test_session, test_directory, video_factory,
+                                                      keyframe_clip):
+    """A trim which could only fail as a Job is refused: nothing is queued."""
+    video = _make_trim_video(test_session, test_directory, video_factory, keyframe_clip)
+    url = f'/api/videos/{video.file_group_id}/trim'
+
+    for body, reason in (
+            ({'start': 0.5}, 'before the second keyframe'),
+            ({'start': 1.9}, 'before the second keyframe'),
+            ({'start': 9.5}, 'less than a second from the end'),
+            ({'start': 500}, 'past the end'),
+            ({'end': 9.5}, 'less than a second from the end'),
+            ({'end': 500}, 'past the end'),
+    ):
+        request, response = await async_client.post(url, content=json.dumps(body))
+        assert response.status == 400, (body, reason)
+    assert jobs.get_jobs() == [], 'Nothing was queued'
+
+    # The first and the last trims which are possible.
+    for body in ({'start': 2.0}, {'end': 8.9}):
+        request, response = await async_client.post(url, content=json.dumps(body))
+        assert response.status == 200, (body, response.json)
+        jobs.cancel_job(response.json['job_id'])
+
+
+@pytest.mark.asyncio
+async def test_video_trim_api(async_client, test_session, test_directory, video_factory, keyframe_clip,
+                              wrol_mode_fixture):
     """The trim endpoint validates the request, then queues a Job."""
-    video = video_factory()
-    test_session.commit()
+    video = _make_trim_video(test_session, test_directory, video_factory, keyframe_clip)
     url = f'/api/videos/{video.file_group_id}/trim'
 
     for body in ({}, {'start': 4, 'end': 8}, {'start': 0}, {'end': -3}):

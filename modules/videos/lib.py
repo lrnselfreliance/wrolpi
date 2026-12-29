@@ -1,6 +1,7 @@
 import contextlib
 import dataclasses
 import html
+import json
 import pathlib
 import re
 from dataclasses import dataclass, field
@@ -9,6 +10,7 @@ from typing import Dict, Type, List, Set
 from typing import Tuple, Optional
 
 import pytz
+from sqlalchemy import text
 from sqlalchemy.orm import Session, joinedload
 from yt_dlp import YoutubeDL
 
@@ -1443,3 +1445,45 @@ def format_video_filename(
         # Fallback to a simple format
         fallback_title = escape_file_name(title) if title else 'untitled'
         return trim_file_name(f'{fallback_title}.{ext}')
+
+
+def reassign_moved_videos(session: Session, primary_paths: List[str]):
+    """Assign Videos that were moved to the Channel whose directory they are now in (or below).
+
+    A Video's files live in its Channel's directory, so moving a Video into another Channel's directory moves it
+    to that Channel; the deepest Channel directory wins.  A Video moved outside every Channel's directory keeps
+    its Channel.
+
+    This runs in the move's transaction (see `_bulk_update_file_groups_db`), so it must use the caller's session.
+
+    Args:
+        primary_paths: The new primary paths of the FileGroups that were moved."""
+    videos = session.execute(text('''
+        SELECT v.id, v.channel_id, fg.directory
+        FROM video v
+                 INNER JOIN file_group fg ON fg.id = v.file_group_id
+        WHERE fg.primary_path IN (SELECT value FROM json_each(:paths))
+    '''), dict(paths=json.dumps([str(i) for i in primary_paths]))).all()
+    if not videos:
+        return
+
+    channels = session.execute(text('''
+        SELECT col.directory, c.id
+        FROM channel c
+                 INNER JOIN collection col ON col.id = c.collection_id
+        WHERE col.directory IS NOT NULL
+    '''))
+    channel_directories = {pathlib.Path(directory): channel_id for directory, channel_id in channels}
+
+    reassignments = []
+    for video_id, channel_id, directory in videos:
+        directory = pathlib.Path(directory)
+        for candidate in (directory, *directory.parents):
+            if (new_channel_id := channel_directories.get(candidate)) is not None:
+                if new_channel_id != channel_id:
+                    reassignments.append(dict(video_id=video_id, channel_id=new_channel_id))
+                break
+
+    if reassignments:
+        session.execute(text('UPDATE video SET channel_id = :channel_id WHERE id = :video_id'), reassignments)
+        logger.info(f'Assigned {len(reassignments)} moved Videos to the Channels of their new directories')

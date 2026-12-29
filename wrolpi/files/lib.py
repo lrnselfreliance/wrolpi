@@ -2011,6 +2011,10 @@ def _bulk_update_file_groups_db(session: Session, chunk_plan: Dict[pathlib.Path,
     new_paths = [str(new_path) for new_path in chunk_plan.values()]
     file_groups_moved(session, session.query(FileGroup.id).filter(FileGroup.primary_path.in_(new_paths)))
 
+    # Avoid a circular import; the videos module imports this one.
+    from modules.videos.lib import reassign_moved_videos
+    reassign_moved_videos(session, new_paths)
+
 
 def _json_serial(obj):
     """JSON serializer for objects not serializable by default json code."""

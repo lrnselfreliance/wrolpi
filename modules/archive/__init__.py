@@ -204,17 +204,27 @@ class ArchiveDownloader(Downloader, ABC):
             # cancel_wrapper reads cancellation from ctx; the Download is forwarded so
             # the real download id is used for unkill cleanup and log attribution.
             # start_new_session reaps the browser single-file leaves behind (it does not close it).
-            result = await self.process_runner(download, cmd, cwd, env=env, start_new_session=True, ctx=ctx)
+            # TMPDIR keeps the temporary files of single-file and the browser (the browser profile)
+            # in the directory that is deleted after the capture; single-file does not always
+            # delete them, and /tmp may be memory (tmpfs).
+            run_env = {**env, 'TMPDIR': str(output_path.parent)}
+            result = await self.process_runner(download, cmd, cwd, env=run_env, start_new_session=True, ctx=ctx)
             stderr = result.stderr.decode()
             log_output = stderr or result.stdout.decode(errors='replace') or 'No stderr or stdout!'
             output = output_path.read_bytes() if output_path.is_file() else b''
-            return result.return_code, output, log_output
+            return result, output, log_output
 
         # single-file writes the result to a file; Deno >= 2.3 truncates large --dump-content
         # output at exit, which corrupted compressed (ZIP) singlefiles.
-        with tempfile.TemporaryDirectory(prefix='wrolpi-singlefile-') as tmp_dir:
+        # The browser may still be exiting when the directory is deleted; a file it leaves behind
+        # must not fail the archive.
+        with tempfile.TemporaryDirectory(prefix='wrolpi-singlefile-', ignore_cleanup_errors=True) as tmp_dir:
             page_path = pathlib.Path(tmp_dir) / 'page.html'
-            return_code, page_html, log_output = await run_single_file(prepared.url, page_path, compress=False)
+            result, page_html, log_output = await run_single_file(prepared.url, page_path, compress=False)
+            return_code = result.return_code
+
+            if result.timed_out:
+                raise RuntimeError(f'Archive timed out after {result.elapsed} seconds: {prepared.url}')
 
             if return_code != 0:
                 e = ChildProcessError(log_output[:1000])
@@ -233,8 +243,9 @@ class ArchiveDownloader(Downloader, ABC):
                 # Convert the captured page into a compressed (SingleFileZ) self-extracting file.
                 # This is a local (file://) operation; the page is not fetched again.
                 compressed_path = pathlib.Path(tmp_dir) / 'compressed.html'
-                return_code, compressed, log_output = await run_single_file(
+                result, compressed, log_output = await run_single_file(
                     f'file://{page_path}', compressed_path, compress=True)
+                return_code = result.return_code
                 if return_code == 0 and lib.is_compressed_singlefile(compressed):
                     singlefile = compressed
                 else:

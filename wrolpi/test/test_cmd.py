@@ -62,9 +62,15 @@ async def test_run_command_timeout(test_directory):
     result = await cmd.run_command(('sleep', '10'), timeout=2)
     assert result.return_code == -9
     assert result.cancelled is False
+    assert result.timed_out is True
     assert result.stdout == b''
     assert result.stderr == b''
     assert result.elapsed >= 2
+
+    # A command that finishes in time, even with an error, did not time out.
+    result = await cmd.run_command(('sh', '-c', 'exit 3'), timeout=10)
+    assert result.return_code == 3
+    assert result.timed_out is False
 
 
 async def test_run_command_start_new_session_reaps_children(test_directory):

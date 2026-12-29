@@ -7,7 +7,9 @@ whole point of the refactor.
 import asyncio
 import hashlib
 import json
+import os
 import pathlib
+import subprocess
 
 import pytest
 
@@ -21,9 +23,11 @@ from modules.archive.conftest import make_test_ctx
 from modules.archive.lib import write_archive_files
 from modules.archive.models import Archive
 from modules.archive.test.test_lib import make_fake_archive_result
+from wrolpi.cmd import CommandResult
 from wrolpi.collections import Collection
 from wrolpi.downloader import Download, DownloadResult
 from wrolpi.errors import UnrecoverableDownloadError
+from wrolpi.vars import PROJECT_DIR
 
 
 def test_prepare_max_attempts_raises(test_session):
@@ -187,6 +191,71 @@ async def test_do_singlefile_uses_deno(test_session, test_directory, monkeypatch
 
     # A page that has not finished archiving in ten minutes is hung; the timeout reaps it.
     assert archive_downloader.timeout == 10 * 60
+
+
+def test_singlefile_browser_wrapper_drops_single_process(test_directory):
+    """single-file always starts the browser with --single-process, and has no option to leave it out.
+    The wrapper starts the browser without it; every other argument is passed through unchanged."""
+    browser = test_directory / 'browser.sh'
+    browser.write_text('#!/bin/sh\nfor arg in "$@"; do echo "$arg"; done\necho stderr >&2\n')
+    browser.chmod(0o755)
+    args = ['--no-sandbox', '--single-process', '--user-agent=Some Agent (X11; Linux)', '--headless',
+            '--single-process', '--single-process-extra=1', '']
+
+    result = subprocess.run([PROJECT_DIR / 'scripts/singlefile_browser_wrapper.sh', *args],
+                            env={**os.environ, 'WROLPI_BROWSER': str(browser)}, capture_output=True, check=True)
+
+    assert result.stdout.decode().split('\n') == [
+        '--no-sandbox', '--user-agent=Some Agent (X11; Linux)', '--headless', '--single-process-extra=1', '', '']
+    # The browser's stderr is discarded (Deno >= 2.3 kills the browser otherwise).
+    assert result.stderr == b''
+
+
+@pytest.mark.asyncio
+async def test_do_singlefile_temporary_files(test_session, test_directory, monkeypatch):
+    """single-file and the browser create their temporary files (the browser profile) in the directory
+    of the capture, so they are deleted with it whether or not the capture succeeds."""
+    singlefile = b'<html><!--\n Page saved with SingleFile \n url: https://example.com \n--></html>'
+    process_runner, calls = make_process_runner_recorder(singlefile)
+    leftovers = []
+
+    async def leaky_process_runner(download, cmd, cwd, **kwargs):
+        # Like single-file, leave a browser profile behind in the temporary directory.
+        profile = pathlib.Path(kwargs['env']['TMPDIR']) / '0123456789abcdef'
+        profile.mkdir()
+        (profile / 'Local State').write_text('{}')
+        leftovers.append(profile)
+        return await process_runner(download, cmd, cwd, **kwargs)
+
+    monkeypatch.setattr(modules.archive, 'DENO_BIN', '/usr/local/bin/deno')
+    monkeypatch.setattr(modules.archive, 'SINGLE_FILE_DENO_SCRIPT',
+                        '/usr/local/lib/node_modules/single-file-cli/single-file')
+    monkeypatch.setattr(modules.archive, 'CHROMIUM', '/usr/bin/chromium')
+    monkeypatch.setattr(archive_downloader, 'process_runner', leaky_process_runner)
+
+    prepared = PreparedArchive(url='https://example.com', destination=None, settings={})
+    await archive_downloader.do_singlefile(prepared, make_test_ctx())
+
+    capture, = calls
+    # The temporary directory is the one the page is written to.
+    assert capture['env']['TMPDIR'] == str(pathlib.Path(capture['cmd'][-1]).parent)
+    profile, = leftovers
+    assert not profile.exists() and not profile.parent.exists()
+
+
+@pytest.mark.asyncio
+async def test_do_singlefile_timeout_error(test_session, test_directory, monkeypatch):
+    """A capture that was killed for running too long says so, with how long it ran."""
+    async def process_runner(download, cmd, cwd, **kwargs):
+        return CommandResult(return_code=-9, cancelled=False, stdout=b'', stderr=b'', elapsed=600, timed_out=True)
+
+    monkeypatch.setattr(modules.archive, 'CHROMIUM', '/usr/bin/chromium')
+    monkeypatch.setattr(archive_downloader, 'process_runner', process_runner)
+
+    prepared = PreparedArchive(url='https://example.com', destination=None, settings={})
+    with pytest.raises(RuntimeError) as error:
+        await archive_downloader.do_singlefile(prepared, make_test_ctx())
+    assert str(error.value) == 'Archive timed out after 600 seconds: https://example.com'
 
 
 @pytest.mark.asyncio

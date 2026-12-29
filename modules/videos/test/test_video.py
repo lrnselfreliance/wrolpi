@@ -220,6 +220,31 @@ async def test_delete_duplicate_video_keeps_the_download(async_client, test_sess
 
 
 @pytest.mark.asyncio
+async def test_delete_duplicate_video_kept_in_another_container(async_client, test_session, test_directory,
+                                                                video_factory):
+    """The kept copy takes the place of the downloaded one, and keeps its own container: an mkv is not recorded
+    under the downloaded mp4's name."""
+    url = 'https://example.com/video'
+    old_path = test_directory / 'videos/old/The video title.mkv'
+    new_path = test_directory / 'videos/new/2000/The video title.mp4'
+    for path in (old_path, new_path):  # The oldest is kept when the sizes are equal.
+        path.parent.mkdir(parents=True)
+        video = video_factory(source_id='ABC123456', with_video_file=path, with_info_json=True)
+        video.file_group.url = url
+    test_session.commit()
+
+    assert await Video.delete_duplicate_videos(test_session, url, 'ABC123456', new_path)
+    test_session.commit()
+
+    video = test_session.query(Video).one()
+    kept_path = new_path.with_suffix('.mkv')
+    assert video.video_path == kept_path
+    assert video.file_group.primary_path == kept_path
+    assert kept_path.is_file() and not new_path.exists() and not old_path.exists()
+    assert video.file_group.suffix == '.mkv'
+
+
+@pytest.mark.asyncio
 async def test_delete_duplicate_video_under_another_url_deletes_its_download(async_client, test_session,
                                                                               channel_factory, video_factory):
     """A copy found by `source_id` under a different URL is an ordinary delete: its own Download goes with it, while

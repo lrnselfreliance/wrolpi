@@ -263,13 +263,29 @@ def shift_resume_position(file_group, start: Optional[float], stop: Optional[flo
     save_recently_viewed_config.activate_switch()
 
 
-def validate_trim_request(start: Optional[float], end: Optional[float]):
-    """@raise ValueError: unless exactly one of `start` and `end` is a positive number of seconds."""
+def validate_trim_request(start: Optional[float], end: Optional[float], duration: Optional[float] = None):
+    """@raise ValueError: unless exactly one of `start` and `end` is a positive number of seconds, which leaves
+    some of a video of `duration` seconds (when it is known) to keep or to remove."""
     if (start is None) == (end is None):
         raise ValueError('Trim either the start or the end of the video')
     value = start if start is not None else end
     if not isinstance(value, (int, float)) or value != value or value <= 0:
         raise ValueError(f'The trim position must be a positive number of seconds, not {value!r}')
+    if duration and value >= duration - MINIMUM_TRIM_SECONDS:
+        if start is not None:
+            raise ValueError(f'Cannot remove everything before {start:.1f}s of a {duration:.1f}s video')
+        raise ValueError(f'There is nothing after {end:.1f}s of a {duration:.1f}s video to remove')
+
+
+async def find_trim_start(video_path: pathlib.Path, start: float) -> float:
+    """The keyframe that a trim which removes everything before `start` will cut at.
+
+    @raise ValueError: when that keyframe is too close to the start of the video to be worth removing."""
+    keyframe = await find_keyframe(video_path, start)
+    if keyframe < MINIMUM_TRIM_SECONDS:
+        raise ValueError(f'The keyframe before this point is less than {MINIMUM_TRIM_SECONDS:g} second from '
+                         f'the start of the video; there is nothing worth removing')
+    return keyframe
 
 
 def keyframe_seek_position(probe: dict, keyframe: float) -> float:
@@ -471,8 +487,6 @@ async def trim_video_job(file_group_id: int, start: Optional[float] = None, end:
 
     if wrol_mode_enabled():
         raise RuntimeError('Cannot trim while WROL Mode is enabled')
-    validate_trim_request(start, end)
-
     with get_db_session() as session:
         video = Video.find_by_file_group_id(session, file_group_id)
         video_path = video.video_path
@@ -480,12 +494,11 @@ async def trim_video_job(file_group_id: int, start: Optional[float] = None, end:
         if not video_path or not video_path.is_file():
             raise RuntimeError(f'Video file does not exist: {video_path}')
 
+    # The API refused what it could; the video may have changed since this Job was queued.
+    validate_trim_request(start, end, duration)
     if start is not None:
         # The UI sends the keyframe it showed; finding it again also covers a request made without one.
-        start = await find_keyframe(video_path, start)
-        if start < MINIMUM_TRIM_SECONDS:
-            raise RuntimeError(f'The keyframe before this point is less than {MINIMUM_TRIM_SECONDS:g} second from '
-                               f'the start of the video; there is nothing worth removing')
+        start = await find_trim_start(video_path, start)
 
     new_duration = await trim_video_file(video_path, start=start, end=end, duration=duration)
 

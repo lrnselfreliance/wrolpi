@@ -14,7 +14,7 @@ from . import lib
 from .. import schema
 from ..errors import UnknownVideo
 from ..transcode import transcode_video_job, validate_transcode_request, REMOVE_VIDEO, REMOVE_AUDIO
-from ..trim import find_keyframe, trim_video_job, validate_trim_request
+from ..trim import find_keyframe, find_trim_start, trim_video_job, validate_trim_request
 
 video_bp = Blueprint('Video', '/api/videos')
 
@@ -146,10 +146,17 @@ async def video_keyframe(request: Request, file_group_id: int):
 async def video_trim(request: Request, file_group_id: int, body: schema.VideoTrimRequest):
     try:
         validate_trim_request(body.start, body.end)
+        # Raises UnknownVideo (404) before anything is queued.
+        video = lib.get_video(request.ctx.session, file_group_id)
+        video_path = video.video_path
+        if not video_path or not video_path.is_file():
+            raise UnknownVideo(f'Video file does not exist: {video_path}')
+        # A trim which can only fail is refused here, not queued to fail as a Job.
+        validate_trim_request(body.start, body.end, video.file_group.length)
+        if body.start is not None:
+            await find_trim_start(video_path, body.start)
     except ValueError as e:
         raise InvalidJob(str(e))
-    # Raises UnknownVideo (404) before anything is queued.
-    video = lib.get_video(request.ctx.session, file_group_id)
     part = 'start' if body.start is not None else 'end'
     job_id = trim_video_job.enqueue(
         description=f'Trim the {part} of {video.video_path.name}',

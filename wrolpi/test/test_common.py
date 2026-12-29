@@ -977,7 +977,30 @@ def test_html_screenshot_webdriver_kwargs(singlefile_contents_factory):
 
         assert common.html_screenshot(contents) == b'PNG'
 
-    assert mock_chrome.call_args.kwargs['service'] is None
+    assert not mock_chrome.call_args.kwargs['service'].path
+
+
+def test_html_screenshot_temporary_files(singlefile_contents_factory):
+    """The browser creates its temporary files in a directory that is deleted after the screenshot; it leaves a
+    directory behind for every run."""
+    leftovers = []
+
+    def fake_chrome(options, service):
+        # Like the browser, leave a directory behind in the temporary directory.
+        leftover = pathlib.Path(service.env['TMPDIR']) / 'org.chromium.Chromium.abc123'
+        leftover.mkdir()
+        (leftover / 'SingletonCookie').touch()
+        leftovers.append(leftover)
+        # The rest of the environment is passed on.
+        assert service.env['PATH'] == os.environ['PATH']
+        return mock.DEFAULT
+
+    with mock.patch('wrolpi.common.webdriver.Chrome', side_effect=fake_chrome) as mock_chrome:
+        mock_chrome.return_value.__enter__.return_value.get_screenshot_as_png.return_value = b'PNG'
+        assert common.html_screenshot(singlefile_contents_factory()) == b'PNG'
+
+    leftover, = leftovers
+    assert not leftover.exists() and not leftover.parent.exists()
 
 
 @pytest.mark.parametrize('color,expected', [

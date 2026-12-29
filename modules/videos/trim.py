@@ -44,6 +44,12 @@ MINIMUM_TRIM_SECONDS = 1.0
 # audio encoder's priming, never a percent of a long video.  The captions, chapters and resume position are moved
 # by the cut that was asked for, so a file further off than this would not match them.
 TRIM_DURATION_TOLERANCE_SECONDS = 2.0
+# ffmpeg seeks this far before the position it is given when any stream of the input has B-frames (it is seeking
+# by decode time, which is behind the presentation time).  A container which is seeked by presentation time
+# (Matroska, WebM) would reach the keyframe before the one asked for, so the trim asks for this much later.
+FFMPEG_SEEK_LEAD_SECONDS = 3 / 23
+# Past the lead, so rounding the position cannot land a hair before the keyframe.
+FFMPEG_SEEK_MARGIN_SECONDS = 0.002
 
 CAPTION_SUFFIXES = ('.vtt', '.srt')
 # A caption timestamp: [HH:]MM:SS.mmm (WebVTT) or HH:MM:SS,mmm (SRT).
@@ -266,6 +272,17 @@ def validate_trim_request(start: Optional[float], end: Optional[float]):
         raise ValueError(f'The trim position must be a positive number of seconds, not {value!r}')
 
 
+def keyframe_seek_position(probe: dict, keyframe: float) -> float:
+    """The position to give `ffmpeg -ss` so that a stream copy starts on the keyframe at `keyframe`.
+
+    Once ffmpeg has stepped back from the position, it must still be at or after the keyframe.  In a container
+    seeked by decode time it then sits a few frames (the decode delay) past the keyframe's entry, which is the
+    right one for as long as keyframes are further apart than that delay."""
+    if any(int(i.get('has_b_frames') or 0) for i in probe.get('streams') or []):
+        return keyframe + FFMPEG_SEEK_LEAD_SECONDS + FFMPEG_SEEK_MARGIN_SECONDS
+    return keyframe
+
+
 async def trim_video_file(video_path: pathlib.Path, start: Optional[float] = None, end: Optional[float] = None,
                           duration: Optional[float] = None) -> float:
     """Replace `video_path` with a copy which starts at `start` (a keyframe) or stops at `end`.  Streams are
@@ -302,10 +319,11 @@ async def _trim_video_file(video_path: pathlib.Path, start: Optional[float], end
 
     suffix = video_path.suffix.lstrip('.').lower()
     tmp_path = trim_tmp_path(video_path)
+    seek = keyframe_seek_position(source_probe, start) if start is not None else None
     cmd = ('/usr/bin/nice', '-n19',
            FFMPEG_BIN, '-y',
            # Before the input: seek to the keyframe, and keep everything from it (stream copy).
-           *(('-ss', f'{start:.3f}') if start is not None else ()),
+           *(('-ss', f'{seek:.3f}') if seek is not None else ()),
            '-i', str(video_path),
            *(('-to', f'{end:.3f}') if end is not None else ()),
            # Every stream (thumbnails, subtitles, languages) and the chapters, which ffmpeg moves with the

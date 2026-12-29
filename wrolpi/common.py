@@ -3455,15 +3455,21 @@ def html_file_screenshot(path: pathlib.Path | str) -> bytes:
     options.add_argument('disable-gpu')
     options.add_argument('window-size=1280x720')
 
-    # Use the system chromedriver; Selenium Manager downloads drivers from the internet, and has no binary for
-    # linux/aarch64 (Raspberry Pi).
-    service = webdriver.ChromeService(executable_path=str(cmd.CHROMEDRIVER_BIN)) if cmd.CHROMEDRIVER_BIN else None
+    # The browser leaves a directory in its temporary directory for every run, and /tmp may be memory (tmpfs).  It may
+    # still be exiting when the directory is deleted; a file it leaves behind must not fail the screenshot.
+    with tempfile.TemporaryDirectory(prefix='wrolpi-screenshot-', ignore_cleanup_errors=True) as tmp_dir:
+        # Use the system chromedriver; Selenium Manager downloads drivers from the internet, and has no binary for
+        # linux/aarch64 (Raspberry Pi).
+        service = webdriver.ChromeService(
+            executable_path=str(cmd.CHROMEDRIVER_BIN) if cmd.CHROMEDRIVER_BIN else None,
+            env={**os.environ, 'TMPDIR': tmp_dir},
+        )
 
-    with webdriver.Chrome(options=options, service=service) as driver:
-        driver.get(f'file://{path}')
-        driver.set_window_size(1280, 720)
-        screenshot = driver.get_screenshot_as_png()
-        return screenshot
+        with webdriver.Chrome(options=options, service=service) as driver:
+            driver.get(f'file://{path}')
+            driver.set_window_size(1280, 720)
+            screenshot = driver.get_screenshot_as_png()
+            return screenshot
 
 
 def html_screenshot(html: bytes | str) -> bytes:

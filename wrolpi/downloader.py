@@ -1101,6 +1101,17 @@ class DownloadManager:
         download.collection_id = collection_id
 
         save_downloads_config.activate_switch()
+        # A Collection's config lists its Downloads; the Collection it left, and the one it is in now.
+        kinds = collection_kinds(download)
+        if 'channel' in kinds:
+            from modules.videos.lib import save_channels_config
+            save_channels_config.activate_switch()
+        if 'domain' in kinds:
+            from modules.archive.lib import save_domains_config
+            save_domains_config.activate_switch()
+        if 'repo' in kinds:
+            from modules.repos.lib import save_repos_config
+            save_repos_config.activate_switch()
 
         return download
 

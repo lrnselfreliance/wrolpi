@@ -2,6 +2,7 @@
 import asyncio
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 from types import SimpleNamespace
@@ -335,16 +336,22 @@ async def test_trim_video_job_start_matroska(test_session, test_directory, async
     time, which that allows for; Matroska is seeked by presentation time, where it reaches the previous keyframe."""
     video = _make_trim_video(test_session, test_directory, video_factory, keyframe_clip_mkv)
     file_group_id, video_path = video.file_group_id, video.video_path
+    # Some versions of ffmpeg start the remuxed streams a few hundredths of a second late.
+    keyframe = await find_keyframe(keyframe_clip_mkv, 5.0)
+    assert keyframe == pytest.approx(4.0, abs=0.1)
 
     job_id = trim_video_job.enqueue(description='Trim the start of episode.mkv', file_group_id=file_group_id,
                                     start=5.0)
     record = await jobs.wait_for_job(job_id)
 
     assert record['status'] == jobs.COMPLETE, record
-    assert record['result']['start'] == pytest.approx(4.0, abs=0.002)
+    assert record['result']['start'] == pytest.approx(keyframe, abs=0.002)
     # The keyframes are 2 s apart: a cut at the previous one leaves 8 s.
     assert record['result']['duration'] == pytest.approx(6.0, abs=0.5), 'Cut at the keyframe before 5 s, not at 2 s'
-    assert '00:00:02.000 --> 00:00:03.000\nhello' in video_path.with_suffix('.en.vtt').read_text()
+    captions = video_path.with_suffix('.en.vtt').read_text()
+    hours, minutes, seconds = re.search(r'(\d+):(\d+):([\d.]+) --> \S+\nhello', captions).groups()
+    hello = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+    assert hello == pytest.approx(6.0 - keyframe, abs=0.002), 'The captions moved by as much as was cut'
 
 
 @pytest.mark.asyncio

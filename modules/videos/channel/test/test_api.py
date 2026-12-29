@@ -788,3 +788,28 @@ async def test_channel_writes_wait_for_a_concurrent_writer(async_client, test_se
                 assert channel.tag_name == tag.name
             else:
                 assert channel is None
+
+
+@pytest.mark.asyncio
+async def test_update_channel_download_saves_channels_config(async_client, channel_factory,
+                                                             test_channels_config, test_download_manager_config,
+                                                             await_switches):
+    """A Channel's Download which is edited is saved to the channels config."""
+    channel = channel_factory(name='Channel Name', url='https://example.com/old', download_frequency=120)
+    download = channel.downloads[0]
+    download_id = download.id
+    save_channels_config()
+    assert get_channels_config().channels[0]['downloads'] == [dict(url='https://example.com/old', frequency=120)]
+
+    body = dict(
+        urls=['https://example.com/new'],
+        downloader=download.downloader,
+        frequency=120,
+        collection_id=channel.collection_id,
+    )
+    with mock.patch('wrolpi.downloader.DownloadManager.dispatch_downloads', mock.AsyncMock()):
+        request, response = await async_client.put(f'/api/download/{download_id}', json=body)
+        assert response.status_code == HTTPStatus.NO_CONTENT, response.json
+        await await_switches()
+
+    assert get_channels_config().channels[0]['downloads'] == [dict(url='https://example.com/new', frequency=120)]

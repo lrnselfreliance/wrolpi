@@ -21,6 +21,7 @@ import pytest
 
 from modules.videos.models import Channel, Video
 from wrolpi.collections import Collection
+from wrolpi.files.worker import file_worker, FileTask, FileTaskType
 
 
 @pytest.mark.asyncio
@@ -881,3 +882,46 @@ async def test_video_cleanup_claims_outside_a_write_transaction(async_client, te
     assert any(commit for commit, s in executed if s.startswith('UPDATE video SET channel_id')), \
         'the claims were not written'
     assert _UNCLAIMED_VIDEOS_SQL.strip().startswith('SELECT'), 'the claim query must be a read'
+
+
+@pytest.mark.asyncio
+async def test_move_between_channel_directories_reassigns_channel(
+        async_client, test_session, test_directory, channel_factory, video_factory):
+    """A Video moved into another Channel's directory belongs to that Channel, even in a subdirectory.  A Video
+    moved outside every Channel's directory keeps its Channel."""
+    old_channel = channel_factory(name='old channel')
+    new_channel = channel_factory(name='new channel')
+    year_directory = old_channel.directory / '2024'
+    year_directory.mkdir()
+    moved = video_factory(channel_id=old_channel.id, with_video_file=year_directory / 'moved.mp4')
+    stays = video_factory(channel_id=old_channel.id, title='stays')
+    leaves = video_factory(channel_id=old_channel.id, title='leaves')
+    test_session.commit()
+    moved_id, stays_id, leaves_id = moved.id, stays.id, leaves.id
+    old_channel_id, new_channel_id = old_channel.id, new_channel.id
+    new_channel_directory = new_channel.directory
+    outside = test_directory / 'outside'
+    outside.mkdir()
+
+    # Move the year directory, as the Files UI does.
+    file_worker.private_queue.put_nowait(
+        FileTask(FileTaskType.move, [year_directory], destination=new_channel_directory))
+    file_worker.private_queue.put_nowait(
+        FileTask(FileTaskType.move, [leaves.file_group.primary_path], destination=outside))
+    await file_worker.process_queue()
+    await file_worker.process_queue()
+
+    test_session.expire_all()
+    moved = test_session.query(Video).filter_by(id=moved_id).one()
+    assert moved.file_group.primary_path == new_channel_directory / '2024/moved.mp4'
+    assert moved.file_group.primary_path.is_file()
+    assert moved.channel_id == new_channel_id
+    assert test_session.query(Video).filter_by(id=stays_id).one().channel_id == old_channel_id
+    leaves = test_session.query(Video).filter_by(id=leaves_id).one()
+    assert leaves.file_group.primary_path == outside / 'leaves.mp4'
+    assert leaves.channel_id == old_channel_id
+
+    # The Channels' cached counts follow.
+    test_session.expire_all()
+    assert test_session.query(Channel).filter_by(id=new_channel_id).one().video_count == 1
+    assert test_session.query(Channel).filter_by(id=old_channel_id).one().video_count == 2

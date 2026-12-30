@@ -12,6 +12,7 @@ from unittest import mock
 import pytest
 import pytz
 import yaml
+from sqlalchemy import event
 from sqlalchemy.exc import OperationalError
 
 from wrolpi.api_utils import api_app
@@ -2229,6 +2230,69 @@ async def test_renew_recurring_downloads_scans_without_the_write_lock(test_sessi
     assert lock_held_during_scan, 'the recurring downloads were never scanned'
     assert not any(lock_held_during_scan), \
         'the write lock was held while scanning recurring downloads'
+
+
+@contextlib.contextmanager
+def capture_download_selects(session):
+    """Yield the list of SELECT statements that read the `download` table while the context is open."""
+    statements = []
+
+    def before_cursor_execute(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith('SELECT') and 'FROM download' in statement:
+            statements.append(statement)
+
+    engine = session.get_bind()
+    event.listen(engine, 'before_cursor_execute', before_cursor_execute)
+    try:
+        yield statements
+    finally:
+        event.remove(engine, 'before_cursor_execute', before_cursor_execute)
+
+
+def test_download_cycle_scans_do_not_read_info_json(test_session, test_download_manager, test_downloader):
+    """The scans the download manager runs every cycle must not read `Download.info_json`.
+
+    `info_json` can be megabytes per row (a Channel's whole catalog), and these scans cover every
+    recurring and every once Download.  Decoding it on each cycle keeps a core busy for nothing.
+    """
+    info_json = {'entries': [{'id': str(i)} for i in range(10)]}
+    recurring = Download(url='https://example.com/recurring', downloader=test_downloader.name, status='complete',
+                         frequency=DownloadFrequency.weekly, next_download=now() + timedelta(days=3),
+                         info_json=info_json)
+    # Lacks `next_download`, so the first cycle has to calculate one.
+    unscheduled = Download(url='https://example.com/unscheduled', downloader=test_downloader.name,
+                           status='complete', frequency=DownloadFrequency.weekly, info_json=info_json,
+                           last_successful_download=now())
+    once = Download(url='https://example.com/once', downloader=test_downloader.name, status='complete',
+                    last_successful_download=now(), info_json=info_json)
+    test_session.add_all([recurring, unscheduled, once])
+    test_session.commit()
+    unscheduled_id = unscheduled.id
+
+    # Calculating a missing `next_download` compares every Download of the same frequency.
+    test_session.expire_all()
+    with capture_download_selects(test_session) as statements:
+        assert test_download_manager.calculate_next_download(test_session, unscheduled)
+    assert len(statements) > 1, 'calculate_next_download never scanned the same-frequency Downloads'
+    # The first statement refreshes the expired `unscheduled` itself; the rest are the scan.
+    assert not [i for i in statements[1:] if 'info_json' in i]
+
+    # The first cycle stores the missing `next_download`...
+    test_download_manager.renew_recurring_downloads()
+    test_session.expire_all()
+    assert test_session.get(Download, unscheduled_id).next_download
+
+    # ...so this is the usual cycle: nothing is due, nothing is deleted.
+    test_session.expire_all()
+    with capture_download_selects(test_session) as statements:
+        test_download_manager.renew_recurring_downloads()
+        test_download_manager.delete_old_once_downloads()
+    assert len(statements) >= 2, 'the recurring and once Downloads were never scanned'
+    assert not [i for i in statements if 'info_json' in i]
+
+    # Nothing was lost; `info_json` still loads when it is read.
+    assert test_download_manager.get_recurring_downloads(test_session)[0].info_json == info_json
+    assert test_download_manager.get_once_downloads(test_session)[0].info_json == info_json
 
 
 @pytest.mark.asyncio

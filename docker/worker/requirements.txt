@@ -1,0 +1,9 @@
+# The Worker's service, and its "current" stack: CTranslate2 4 with CUDA 12, for GPUs from the RTX 20 series on, and
+# for the CPU.  See worker/hardware.py.
+sanic==25.12.1
+faster-whisper==1.2.1
+ctranslate2==4.9.5
+# faster-whisper 1.2.1 opens audio with an argument PyAV 16 removed.
+av==15.1.0
+nvidia-cublas-cu12==12.9.3.13
+nvidia-cudnn-cu12==9.29.0.40

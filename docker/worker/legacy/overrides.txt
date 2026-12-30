@@ -1,0 +1,2 @@
+# faster-whisper 0.10.1 requires PyAV 10, which has no wheel for the image's Python.  It runs with this one.
+av==15.1.0

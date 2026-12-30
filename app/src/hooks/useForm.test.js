@@ -1303,8 +1303,9 @@ describe('useForm with rendered fields', () => {
     function TestForm({
                           submitter = jest.fn(), defaultFormData = {}, TextField = InputForm,
                           ArrayField = namedArrayField('SharedArrayField'), children = null,
+                          fetcher = undefined,
                       }) {
-        const form = useForm({defaultFormData, submitter});
+        const form = useForm({defaultFormData, submitter, fetcher});
         return <>
             <TextField form={form} name='name' label='Name' required={true}/>
             <TextField form={form} name='note' label='Note'/>
@@ -1443,6 +1444,27 @@ describe('useForm with rendered fields', () => {
 
             expect(errorsMatching(/Maximum update depth exceeded/)).toEqual([]);
             expect(defaultFormData).toEqual({name: 'abc', settings: parent});
+        });
+
+    it.each([[undefined], [null]])(
+        'gives fields their defaults and keeps the first typed value when the fetcher resolves %p',
+        async (fetched) => {
+            // The form of a new record has a fetcher which has nothing to fetch.
+            const fetcher = jest.fn().mockResolvedValue(fetched);
+
+            renderWithProviders(<TestForm fetcher={fetcher}/>);
+            // The fetched value replaces the form data, wait for that before reading it.
+            await act(async () => {
+                await fetcher.mock.results[0].value;
+            });
+            expect(screen.getByTestId('form-data')).toHaveTextContent(
+                JSON.stringify({name: null, note: null, tags: []}));
+
+            fireEvent.change(nameInput(), {target: {value: 'a'}});
+            await waitFor(() => expect(screen.getByTestId('form-data')).toHaveTextContent(
+                JSON.stringify({name: 'a', note: null, tags: []})));
+            expect(nameInput()).toHaveValue('a');
+            expect(fetcher).toHaveBeenCalledTimes(1);
         });
 
     it('requires a field which mounts without the form owner rendering, and updates no owner during its render',

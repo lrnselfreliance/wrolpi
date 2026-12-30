@@ -144,7 +144,9 @@ export function useForm({
                 let next = prev;
                 defaultPaths.forEach(path => {
                     if (_.get(next, path) === undefined) {
-                        const written = _.setWith(_.clone(next), path, pendingDefaults[path], cloneParent);
+                        // A fetcher with nothing to fetch leaves no form data, the defaults start it.
+                        const copy = _.isObject(next) ? _.clone(next) : {};
+                        const written = _.setWith(copy, path, pendingDefaults[path], cloneParent);
                         // Only a state which has the path is new; the field asks for its default
                         // on every render until the path exists.
                         if (_.get(written, path) !== undefined) {

@@ -520,18 +520,61 @@ class FileGroup(ModelHelper, Base):
         if self.tag_files and not force:
             raise FileGroupIsTagged(f'Cannot delete {self} because it has tags')
 
+        if self.tag_files:
+            # The Tags Directory may be left with a directory which no Tag needs.
+            sync_tags_directory.activate_switch()
         self.unlink_tag_directory_links()
         for path in self.my_paths():
             path.unlink(missing_ok=True)
 
         if session := Session.object_session(self):
             from wrolpi.downloader import download_manager
+            self._remove_emptied_directories(session)
             if not keep_download:
                 if self.url and (download := Download.get_by_url(session, self.url)):
                     download.delete(add_to_skip_list)
                 elif self.url and add_to_skip_list is True:
                     download_manager.add_to_skip_list(self.url)
             session.delete(self)
+
+    def _remove_emptied_directories(self, session: Session):
+        """Remove my directory, and those above it, if my deletion left them empty.
+
+        Only empty directories are removed, and only those below a Collection's directory.  A Collection's
+        directory, the media directory, and a directory which is not inside any Collection are always kept."""
+        from wrolpi.collections.models import Collection  # Circular import.
+
+        directory = self.directory
+        media_directory = get_media_directory()
+        if not directory or media_directory not in directory.parents:
+            return
+        try:
+            if any(directory.iterdir()):
+                # Not empty, avoid the query.
+                return
+        except OSError:
+            return
+
+        # My directory, and each directory above it, within the media directory.
+        candidates = [directory, *directory.parents]
+        candidates = candidates[:candidates.index(media_directory) + 1]
+        collection_directories = {i for i, in session.query(Collection.directory).filter(
+            Collection.directory.in_(list(map(str, candidates))))}
+        if not collection_directories:
+            return
+
+        removed = []
+        for candidate in candidates:
+            if candidate in collection_directories or candidate == media_directory:
+                break
+            try:
+                # Fails unless the directory is empty.
+                candidate.rmdir()
+            except OSError:
+                break
+            removed.append(str(candidate))
+        if removed:
+            session.query(Directory).filter(Directory.path.in_(removed)).delete(synchronize_session=False)
 
     @property
     def indexer(self) -> Type[indexers.Indexer]:

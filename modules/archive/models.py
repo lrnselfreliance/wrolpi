@@ -15,7 +15,7 @@ from wrolpi.common import loaded, ModelHelper, Base, logger, get_title_from_html
 from wrolpi.dates import now
 from wrolpi.db import serializer
 from wrolpi.errors import UnknownArchive
-from wrolpi.files.models import FileGroup
+from wrolpi.files.models import Directory, FileGroup
 from wrolpi.tags import TagFile
 from wrolpi.vars import PYTEST
 from .errors import InvalidArchive
@@ -196,7 +196,18 @@ class Archive(Base, ModelHelper):
             # Delete a domain collection if it has no Archives.
             remaining_archives = session.query(Archive).filter_by(collection_id=collection.id).count()
             if remaining_archives == 0:
+                directory = collection.directory
                 session.delete(collection)
+                # `FileGroup.delete` keeps a Collection's directory, so the Domain's is removed here.  Only an
+                # empty directory inside the media directory is removed.
+                if directory and get_media_directory() in directory.parents:
+                    try:
+                        directory.rmdir()
+                    except OSError:
+                        pass
+                    else:
+                        session.query(Directory).filter(Directory.path == directory).delete(
+                            synchronize_session=False)
 
     @property
     def history(self) -> Iterable[Base]:

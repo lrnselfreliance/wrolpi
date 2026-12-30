@@ -225,14 +225,18 @@ function EditTagRow({tag, onDelete, onEdit}) {
     const {SingleTag} = React.useContext(TagsContext);
     const {name, color, id, file_group_count, zim_entry_count, channel_count, domain_count} = tag;
 
+    // Both buttons carry only an icon, so each needs an accessible name that tells the
+    // edit action apart from the delete action for screen readers.
     const deleteConfirm = <APIButton
         icon='trash'
         role='danger'
+        aria-label='Delete tag'
+        title='Delete tag'
         confirmContent={`Are you sure you want to delete: ${name}?`}
         confirmButton='Delete'
         onClick={async () => onDelete(id, name)}
     />;
-    const editButton = <IconButton icon='edit' label='Edit' role='primary'
+    const editButton = <IconButton icon='edit' label='Edit tag' role='primary'
                                    onClick={() => onEdit(name, color, id)}/>;
 
     // Individual count labels for tablet+

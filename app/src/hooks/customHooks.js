@@ -1096,10 +1096,12 @@ export const useBrowseFiles = () => {
     // been moved or renamed.
     const latestFetchRef = React.useRef(0);
 
-    const fetchFiles = async () => {
+    // `folders` lets a caller which has just changed the open folders fetch with the new list; `openFolders` of
+    // this render does not have that change yet.
+    const fetchFiles = async (folders = openFolders) => {
         const fetchId = ++latestFetchRef.current;
         try {
-            const files = await getFiles(openFolders);
+            const files = await getFiles(folders);
             if (fetchId === latestFetchRef.current) {
                 setBrowseFiles(files);
             }

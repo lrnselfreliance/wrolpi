@@ -145,6 +145,9 @@ def _replace_doc_sections(session: Session, doc: Doc, sections):
 
     Using a bulk delete + bulk insert keeps this O(N) without SQLAlchemy tracking
     each old row. Callers must have flushed `doc` so it has an id.
+
+    A NUL character is replaced: SQLite's `length()` stops at the first one, so the size of a section would not
+    be the length of its text.
     """
     session.query(DocSection).filter(DocSection.doc_id == doc.id).delete(synchronize_session=False)
     if not sections:
@@ -155,7 +158,7 @@ def _replace_doc_sections(session: Session, doc: Doc, sections):
             kind=s.kind,
             ordinal=s.ordinal,
             label=s.label,
-            content=s.content,
+            content=s.content.replace('\x00', '\uFFFD') if s.content else s.content,
         ) for s in sections
     ])
 

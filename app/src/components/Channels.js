@@ -354,6 +354,11 @@ export function ChannelNewPage() {
     }
 
     const handleSubmit = async () => {
+        // A required field is empty or a field is invalid: the request can only be refused.
+        if (!form.ready) {
+            return;
+        }
+
         const body = {
             name: channel.name,
             directory: channel.directory,
@@ -450,6 +455,7 @@ export function ChannelNewPage() {
                             name='directory'
                             path='directory'
                             required={true}
+                            commitOnChange={true}
                         />
                     </Grid.Col>
                     <Grid.Col span={12}>
@@ -474,7 +480,7 @@ export function ChannelNewPage() {
                                 role='primary'
                                 size='big'
                                 onClick={handleSubmit}
-                                disabled={form.disabled}
+                                disabled={form.disabled || !form.ready}
                                 obeyWROLMode={true}
                             >Save</APIButton>
                         </div>

@@ -117,27 +117,33 @@ describe('the Edit Tags dialog', () => {
         return await screen.findByRole('dialog', {name: 'Edit Tags'});
     };
 
-    it('names every row\'s edit and delete buttons', async () => {
+    it('names each row\'s edit and delete buttons after its tag', async () => {
         const dialog = await openEditTags();
 
-        expect(within(dialog).getAllByRole('button', {name: 'Edit tag'})).toHaveLength(tags.length);
-        expect(within(dialog).getAllByRole('button', {name: 'Delete tag'})).toHaveLength(tags.length);
+        // A name which is the same on every row does not say which tag a button acts on.
+        for (const {name} of tags) {
+            const row = within(dialog).getByText(name).closest('tr');
+            expect(within(dialog).getAllByRole('button', {name: `Edit ${name}`})).toHaveLength(1);
+            expect(within(dialog).getAllByRole('button', {name: `Delete ${name}`})).toHaveLength(1);
+            expect(within(row).getByRole('button', {name: `Edit ${name}`})).toBeInTheDocument();
+            expect(within(row).getByRole('button', {name: `Delete ${name}`})).toBeInTheDocument();
+            // The tooltip says the same as the accessible name.
+            expect(within(row).getByRole('button', {name: `Delete ${name}`})).toHaveAttribute('title', `Delete ${name}`);
+        }
     });
 
-    it('loads the tag whose Edit tag button was pressed into the form', async () => {
+    it('loads the tag whose edit button was pressed into the form', async () => {
         const dialog = await openEditTags();
-        const row = within(dialog).getByText('Archived').closest('tr');
 
-        await userEvent.click(within(row).getByRole('button', {name: 'Edit tag'}));
+        await userEvent.click(within(dialog).getByRole('button', {name: 'Edit Archived'}));
 
         expect(within(dialog).getByPlaceholderText('Unique name')).toHaveValue('Archived');
     });
 
-    it('asks for confirmation before deleting the tag whose Delete tag button was pressed', async () => {
+    it('asks for confirmation before deleting the tag whose delete button was pressed', async () => {
         const dialog = await openEditTags();
-        const row = within(dialog).getByText('Water').closest('tr');
 
-        await userEvent.click(within(row).getByRole('button', {name: 'Delete tag'}));
+        await userEvent.click(within(dialog).getByRole('button', {name: 'Delete Water'}));
 
         expect(await screen.findByText('Are you sure you want to delete: Water?')).toBeInTheDocument();
         expect(deleteTag).not.toHaveBeenCalled();

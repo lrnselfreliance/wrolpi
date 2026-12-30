@@ -26,7 +26,7 @@ import pytz
 from feedparser import FeedParserDict
 from sqlalchemy import Column, Integer, String, Text, ForeignKey, Index, JSON, event, insert, or_, text
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Mapped, Session, column_property, relationship
+from sqlalchemy.orm import Mapped, Session, column_property, defer, relationship
 
 from wrolpi import flags
 from wrolpi.api_utils import api_app, perpetual_signal
@@ -1387,8 +1387,11 @@ class DownloadManager:
             yield download
 
     def get_recurring_downloads(self, session: Session, limit: int = None):
-        """Get all Downloads that will be downloaded in the future."""
-        query = session.query(Download).filter(
+        """Get all Downloads that will be downloaded in the future.
+
+        `info_json` is not loaded: it can be megabytes per row, and the download manager scans these
+        rows every cycle without reading it.  It loads on access."""
+        query = session.query(Download).options(defer(Download.info_json)).filter(
             Download.frequency != None  # noqa
         ).order_by(
             Download.next_download,  # Sort recurring by which will occur first, then by frequency.
@@ -1400,8 +1403,10 @@ class DownloadManager:
         return downloads
 
     def get_once_downloads(self, session: Session, limit: int = None):
-        """Get all Downloads that will not reoccur."""
-        query = session.query(Download).filter(
+        """Get all Downloads that will not reoccur.
+
+        `info_json` is not loaded, see `get_recurring_downloads`."""
+        query = session.query(Download).options(defer(Download.info_json)).filter(
             Download.frequency == None  # noqa
         ).order_by(
             Download.last_successful_download.desc(),
@@ -1733,7 +1738,8 @@ class DownloadManager:
 
         # Get all downloads with same frequency, ordered by last_successful_download
         # (NULL/oldest first - these are most overdue)
-        same_freq_downloads = session.query(Download).filter_by(frequency=freq).order_by(
+        same_freq_downloads = session.query(Download).options(defer(Download.info_json)).filter_by(
+            frequency=freq).order_by(
             Download.last_successful_download.asc().nullsfirst(),
             Download.id  # Tiebreaker for consistent ordering
         ).all()
@@ -1766,7 +1772,7 @@ class DownloadManager:
 
         # Normal case: use fixed iteration boundaries with zig_zag
         # Keep this Download in it's position within the like-frequency downloads.
-        downloads = [i.id for i in session.query(Download).filter_by(frequency=freq).order_by(Download.id)]
+        downloads = [i for i, in session.query(Download.id).filter_by(frequency=freq).order_by(Download.id)]
         index = downloads.index(download.id)
 
         # Download was successful.  Spread the same-frequency downloads out over their iteration.

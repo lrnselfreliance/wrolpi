@@ -19,7 +19,7 @@ from wrolpi.common import get_wrolpi_config, normalize_domain
 from wrolpi.dates import Seconds, now
 from wrolpi.conftest import probe_write_lock_is_held, production_like_sessions
 from wrolpi.db import get_db_context
-from wrolpi.downloader import Downloader, Download, DownloadFrequency, import_downloads_config, \
+from wrolpi.downloader import Downloader, Download, DownloadFrequency, DownloadResult, import_downloads_config, \
     get_download_manager_config, RSSDownloader, parse_aria2c_progress, _parse_size, \
     set_download_progress, clear_download_progress, make_progress_callback, DEFERRED_RETRY_JITTER
 from wrolpi.errors import InvalidDownload, WROLModeEnabled
@@ -2270,3 +2270,88 @@ async def test_create_downloads_saves_the_config_after_commit(test_session, test
     test_session.rollback()
     test_session.commit()
     assert saves == [1]
+
+
+def _failing_download(error: str):
+    """An `execute_download` which fails with `error`."""
+
+    async def _(*a, **kwargs):
+        return DownloadResult(success=False, error=error)
+
+    return _
+
+
+@pytest.mark.asyncio
+async def test_get_downloads_reports_attempts(async_client, test_session, test_download_manager, test_downloader):
+    """`GET /api/download` reports how many times once and recurring Downloads have been started."""
+    test_downloader.set_test_failure()
+    test_download_manager.create_download(test_session, 'https://example.com/once', test_downloader.name)
+    test_download_manager.recurring_download(test_session, 'https://example.com/recurring',
+                                             DownloadFrequency.weekly, test_downloader.name)
+    await test_download_manager.wait_for_all_downloads()
+
+    once, recurring = test_session.query(Download).order_by(Download.frequency.nullsfirst()).all()
+    assert once.is_deferred and once.attempts == 1, once
+    assert recurring.is_deferred and recurring.attempts == 1, recurring
+
+    request, response = await async_client.get('/api/download')
+    assert response.status_code == HTTPStatus.OK, response.body
+    (once_download,) = response.json['once_downloads']
+    (recurring_download,) = response.json['recurring_downloads']
+    assert once_download['url'] == 'https://example.com/once'
+    assert once_download['attempts'] == 1
+    assert recurring_download['url'] == 'https://example.com/recurring'
+    assert recurring_download['attempts'] == 1
+
+
+def test_started_counts_from_null_attempts(test_session, test_download_manager, test_downloader):
+    """A Download whose `attempts` is NULL can be started; it is then on its first attempt."""
+    download = test_download_manager.create_download(test_session, 'https://example.com', test_downloader.name)
+    download.attempts = None
+    test_session.commit()
+
+    download.started()
+    test_session.commit()
+
+    assert download.attempts == 1
+
+
+@pytest.mark.asyncio
+async def test_started_download_clears_previous_error(test_session, test_download_manager, test_downloader):
+    """A Download which is started again does not show the error of its previous attempt while it is pending.  A
+    renewed Download keeps its error until it is started, and a second failure records the new error."""
+    test_downloader.execute_download.side_effect = _failing_download('first error')
+    test_download_manager.create_download(test_session, 'https://example.com', test_downloader.name)
+    await test_download_manager.wait_for_all_downloads()
+
+    download = test_session.query(Download).one()
+    assert download.is_deferred, download.status_code
+    assert 'first error' in download.error
+
+    # Waiting to be retried, the Download still shows why it was deferred.
+    download.renew()
+    test_session.commit()
+    assert download.is_new and 'first error' in download.error
+
+    # The new attempt has started, the old error is gone from the DB and from the Downloads list.
+    download.started()
+    test_session.commit()
+    test_session.expire_all()
+    download = test_session.query(Download).one()
+    assert download.status == 'pending', download.status_code
+    assert download.error is None
+    (fe_download,) = test_download_manager.get_fe_downloads(test_session)['once_downloads']
+    assert fe_download['status'] == 'pending'
+    assert fe_download['error'] is None
+
+    # The second attempt fails for another reason, which is recorded.
+    test_downloader.execute_download.side_effect = _failing_download('second error')
+    download.renew()
+    test_session.commit()
+    await test_download_manager.wait_for_all_downloads()
+    test_session.expire_all()
+    download = test_session.query(Download).one()
+    assert download.is_deferred, download.status_code
+    assert 'second error' in download.error and 'first error' not in download.error
+    (fe_download,) = test_download_manager.get_fe_downloads(test_session)['once_downloads']
+    assert 'second error' in fe_download['error'] and 'first error' not in fe_download['error']

@@ -309,3 +309,37 @@ async def test_waiting_job_can_be_cancelled(async_client):
         await asyncio.sleep(0.01)
     cancel_job(job_id)
     assert (await wait_for_job(job_id, timeout=10))['status'] == jobs.CANCELLED
+
+
+@pytest.mark.asyncio
+async def test_running_waiting_jobs_count_toward_the_pending_limit(async_client):
+    """Waiting Jobs all run at once; the limit on queued Jobs is the only limit on how many."""
+    global waiting_release
+    waiting_release = asyncio.Event()
+    with mock.patch.object(jobs, 'JOB_PENDING_LIMIT', 2):
+        first = job_waiting.enqueue(value='1')
+        second = job_waiting.enqueue(value='2')
+        assert await process_job_queue() == 2
+        await asyncio.sleep(0.05)
+        assert get_job(first)['status'] == jobs.RUNNING and get_job(second)['status'] == jobs.RUNNING
+        with pytest.raises(InvalidJob, match='Too many pending jobs'):
+            job_waiting.enqueue(value='3')
+        with pytest.raises(InvalidJob, match='Too many pending jobs'):
+            job_add.enqueue(a=1, b=1)
+        waiting_release.set()
+        await wait_for_job(first, timeout=10)
+        await wait_for_job(second, timeout=10)
+        # Finished Jobs make room.
+        job_waiting.enqueue(value='3')
+
+
+@pytest.mark.asyncio
+async def test_find_active_job(async_client):
+    assert jobs.find_active_job('test_add', a=1) is None
+    job_id = job_add.enqueue(a=1, b=2)
+    assert jobs.find_active_job('test_add', a=1)['id'] == job_id
+    assert jobs.find_active_job('test_add', a=1, b=2)['id'] == job_id
+    assert jobs.find_active_job('test_add', a=2) is None
+    assert jobs.find_active_job('test_sync', a=1) is None
+    await wait_for_job(job_id)
+    assert jobs.find_active_job('test_add', a=1) is None, 'A finished Job is not active'

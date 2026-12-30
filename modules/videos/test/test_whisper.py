@@ -291,6 +291,9 @@ async def test_video_captions_api(async_client, test_session, video_factory, tes
     assert record['name'] == 'generate_video_captions'
     assert record['description'] == 'Generate captions for My Video.mp4'
     assert record['kwargs'] == {'file_group_id': video.file_group_id, 'language': 'en'}
+    # Asked again while that Job waits: one video is not transcribed twice.
+    request, again = await async_client.post(url, content=json.dumps({}))
+    assert again.status == 400 and 'already being generated' in again.json['error']
     jobs.cancel_job(response.json['job_id'])
 
     # The language is optional: Whisper detects it.

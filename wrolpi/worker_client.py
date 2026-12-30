@@ -6,6 +6,7 @@ restarted and forgot it) continues or repeats the same job.
 """
 import asyncio
 import pathlib
+import re
 import time
 from http import HTTPStatus
 from typing import Callable, Optional, Tuple
@@ -32,6 +33,8 @@ UPLOAD_TIMEOUT = 30 * 60
 # A Worker that cannot be reached (it is restarting, the network dropped) is tried again for this long.
 UNREACHABLE_TIMEOUT = 15 * 60
 RETRY_SLEEP = 0.01 if PYTEST else 10
+# A model's name is put in the path of a request to the Worker.
+MODEL_PATTERN = re.compile(r'[a-z0-9][a-z0-9.-]{0,40}')
 
 
 class WorkerError(APIError):
@@ -58,23 +61,55 @@ class WorkerJobLost(WorkerError):
 
 
 def normalize_worker_url(url: Optional[str]) -> Optional[str]:
-    """The URL as it is saved: no trailing slash, None when empty.
+    """The URL as it is saved: 'http://host[:port]', None when empty.
 
-    @raise ValueError: when it is not an http(s) URL."""
+    @raise ValueError: when it is anything else."""
     url = (url or '').strip().rstrip('/')
     if not url:
         return None
     parsed = urlparse(url)
-    if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+    if parsed.scheme not in ('http', 'https') or not parsed.hostname:
         raise ValueError('Worker URL must start with http:// or https://, like http://192.0.2.5:8090')
+    if parsed.username or parsed.password:
+        # The URL is logged, and shown in Settings.
+        raise ValueError('Worker URL must not contain a user name or password')
+    if parsed.path or parsed.query or parsed.fragment:
+        raise ValueError('Worker URL must not have a path, like http://192.0.2.5:8090')
     return url
 
 
 def get_worker_url() -> str:
-    url = get_wrolpi_config().worker_url
+    """The configured Worker.  Validated here too: wrolpi.yaml may have been edited by hand.
+
+    @raise WorkerNotConfigured: when there is none, or it is not a URL a Worker can have."""
+    try:
+        url = normalize_worker_url(get_wrolpi_config().worker_url)
+    except ValueError as e:
+        raise WorkerNotConfigured(str(e))
     if not url:
         raise WorkerNotConfigured()
     return url
+
+
+def _only(value, keys: tuple) -> Optional[dict]:
+    """The named keys of a dict from the Worker; None when it is not a dict."""
+    return {i: value.get(i) for i in keys} if isinstance(value, dict) else None
+
+
+def describe_worker_status(status: dict) -> dict:
+    """The parts of a Worker's status that WROLPi shows; anything else the server at that URL sent is dropped."""
+    engine = _only(status.get('engine'), ('device', 'stack', 'compute_type', 'reason', 'gpu'))
+    if engine:
+        engine['gpu'] = _only(engine['gpu'], ('name', 'driver', 'memory_mib', 'compute_capability'))
+    models = status.get('models')
+    return dict(
+        ready=status.get('ready') is True,
+        engine=engine,
+        recommended_model=status.get('recommended_model'),
+        models={str(k): v is True for k, v in models.items()} if isinstance(models, dict) else {},
+        running=status.get('running'),
+        queued=status.get('queued') or 0,
+    )
 
 
 async def _http(method: str, url: str, params: dict, data, timeout: int) -> Tuple[int, object]:
@@ -170,7 +205,7 @@ async def worker_status_request(_: Request):
     status = error = None
     if url:
         try:
-            status = await get_worker_status()
+            status = describe_worker_status(await get_worker_status())
         except WorkerError as e:
             error = str(e) or e.summary
     return json_response({'url': url, 'status': status, 'error': error})
@@ -180,5 +215,7 @@ async def worker_status_request(_: Request):
 @openapi.description('Have the Worker download a Whisper model.  The Worker needs the Internet for this.')
 @wrol_mode_check
 async def worker_download_model_request(_: Request, model: str):
+    if not MODEL_PATTERN.fullmatch(model):
+        raise WorkerError('Not the name of a model')
     job = await worker_request('POST', f'/models/{model}/download')
-    return json_response({'job': job})
+    return json_response({'job': _only(job, ('id', 'kind', 'params', 'status', 'progress', 'error'))})

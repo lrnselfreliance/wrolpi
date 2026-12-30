@@ -9,6 +9,7 @@ from sanic_ext.extensions.openapi import openapi
 from wrolpi.api_utils import json_response
 from wrolpi.common import logger, wrol_mode_check
 from wrolpi.errors import InvalidOrderBy, InvalidJob, ValidationError
+from wrolpi.jobs import find_active_job
 from wrolpi.schema import JSONErrorResponse
 from wrolpi.worker_client import get_worker_url
 from . import lib
@@ -134,6 +135,8 @@ async def video_generate_captions(request: Request, file_group_id: int, body: sc
     video = lib.get_video(request.ctx.session, file_group_id)
     if video.caption_paths:
         raise InvalidJob(f'{video.video_path.name} already has captions')
+    if find_active_job('generate_video_captions', file_group_id=file_group_id):
+        raise InvalidJob(f'Captions are already being generated for {video.video_path.name}')
     job_id = generate_video_captions_job.enqueue(
         description=f'Generate captions for {video.video_path.name}',
         file_group_id=file_group_id,

@@ -2,7 +2,8 @@
 
 A Job is a call of a *registered* function with JSON-able kwargs.  Any Sanic worker may enqueue a
 Job; the perpetual process runs them one at a time, in order.  A Job registered with `waits=True`
-(it mostly waits on another computer) is started in its turn, but the next Job does not wait for it.  Python logging emitted
+(it mostly waits on another computer) is started in its turn, but the next Job does not wait for
+it.  Python logging emitted
 while a Job runs, and the output of subprocesses started through `JobContext.run_command`, are
 captured into the Job's log.  A caller may wait for a Job, poll it, or cancel it.
 
@@ -145,7 +146,10 @@ def enqueue_job(name: str, description: str = None, **kwargs) -> str:
         cancel_requested=False,
     )
     with _lock():
-        pending = sum(1 for i in _jobs().values() if i['status'] == PENDING)
+        # A waiting Job runs as soon as it is taken from the queue, so the running ones count too: nothing else
+        # limits how many run at once.
+        pending = sum(1 for i in _jobs().values() if i['status'] == PENDING
+                      or (i['status'] == RUNNING and i['name'] in WAITING_JOBS))
         if pending >= JOB_PENDING_LIMIT:
             raise InvalidJob(f'Too many pending jobs ({pending}); try again once some have finished')
         _jobs()[job_id] = record
@@ -161,6 +165,15 @@ def get_job(job_id: str) -> dict:
     if not record:
         raise UnknownJob(f'Job {job_id} does not exist')
     return dict(record)
+
+
+def find_active_job(name: str, **kwargs) -> Optional[dict]:
+    """A pending or running Job called `name` whose kwargs include `kwargs`, if any."""
+    for record in _jobs().values():
+        if record['name'] == name and record['status'] in (PENDING, RUNNING) \
+                and all(record['kwargs'].get(k) == v for k, v in kwargs.items()):
+            return dict(record)
+    return None
 
 
 def get_jobs() -> List[dict]:

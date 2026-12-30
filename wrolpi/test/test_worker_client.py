@@ -29,7 +29,13 @@ def test_normalize_worker_url(url, expected):
     assert normalize_worker_url(url) == expected
 
 
-@pytest.mark.parametrize('url', ['192.0.2.5:8090', 'ftp://192.0.2.5', 'http://', 'worker'])
+@pytest.mark.parametrize('url', [
+    '192.0.2.5:8090', 'ftp://192.0.2.5', 'http://', 'worker',
+    # Shown and logged: no passwords.
+    'http://user:secret@192.0.2.5:8090',
+    # Only a server, never a path on one.
+    'http://192.0.2.5:8090/api/settings', 'http://192.0.2.5:8090?a=b', 'http://192.0.2.5:8090/#x',
+])
 def test_normalize_worker_url_invalid(url):
     with pytest.raises(ValueError):
         normalize_worker_url(url)
@@ -127,6 +133,28 @@ async def test_worker_status_api(async_client, worker_service):
     assert status['models']['small'] is True and status['models']['medium'] is False
 
 
+async def test_worker_status_api_shows_only_a_workers_status(async_client, worker_service, monkeypatch):
+    """Whatever answers at the Worker's URL, only the fields of a Worker's status are passed on."""
+
+    async def http(method, url, *args):
+        return 200, dict(ready=True, engine=dict(device='cpu', stack='current', compute_type='int8', reason=None,
+                                                 gpu=None, secret='engine'),
+                         models=dict(small=True, medium='yes'), queued=None, password='hunter2')
+
+    monkeypatch.setattr(worker_client, '_http', http)
+    request, response = await async_client.get('/api/worker/status')
+    assert response.json['status'] == dict(
+        ready=True, engine=dict(device='cpu', stack='current', compute_type='int8', reason=None, gpu=None),
+        recommended_model=None, models=dict(small=True, medium=False), running=None, queued=0)
+
+
+async def test_worker_url_edited_by_hand(async_client, test_wrolpi_config, audio):
+    """A URL in wrolpi.yaml that the settings API would have refused is not used."""
+    get_wrolpi_config().worker_url = 'http://user:secret@192.0.2.5:8090'
+    with pytest.raises(WorkerNotConfigured, match='user name or password'):
+        await worker_client.transcribe(audio)
+
+
 async def test_worker_status_api_not_configured(async_client, test_wrolpi_config):
     request, response = await async_client.get('/api/worker/status')
     assert response.status_code == HTTPStatus.OK
@@ -154,6 +182,10 @@ async def test_worker_download_model_api(async_client, worker_service, wrol_mode
     request, response = await async_client.post('/api/worker/models/huge/download')
     assert response.status_code == HTTPStatus.BAD_GATEWAY
     assert 'Unknown model: huge' in response.json['error']
+    # Not a name: never put in a request to the Worker.
+    request, response = await async_client.post('/api/worker/models/..%2Fstatus/download')
+    assert response.status_code in (HTTPStatus.BAD_GATEWAY, HTTPStatus.NOT_FOUND)
+    assert 'Unknown model' not in json.dumps(response.json)
 
     # Downloading needs the Internet.
     await wrol_mode_fixture(True)

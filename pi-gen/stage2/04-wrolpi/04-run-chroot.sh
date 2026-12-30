@@ -6,7 +6,6 @@ set -x
 cat >/etc/skel/.gitconfig  <<'EOF'
 [safe]
 	directory = /opt/wrolpi
-	directory = /opt/wrolpi-help
 EOF
 # Copy desktop shortcuts.
 mkdir /etc/skel/Desktop

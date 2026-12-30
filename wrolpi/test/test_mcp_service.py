@@ -1,5 +1,4 @@
 """The wrolpi-mcp service (the MCP server for AI assistants) is installed, enabled, and served on every deployment."""
-import re
 from pathlib import Path
 
 import yaml
@@ -11,37 +10,51 @@ def read(path: str) -> str:
     return (REPOSITORY / path).read_text()
 
 
-def test_pinned_to_a_commit():
-    """Every WROLPi installs one wrolpi-mcp commit: a full hash, which a tag is not (it can be moved)."""
-    lines = [i.strip() for i in read('scripts/wrolpi-mcp.ref').splitlines() if i.strip() and not i.startswith('#')]
-    assert len(lines) == 1 and re.fullmatch(r'[0-9a-f]{40}', lines[0]), lines
-    # The installer and the Docker image both read the pin, and do not name a version of their own.
-    for path in ('scripts/install_mcp_service.sh', 'docker/mcp/Dockerfile'):
-        text = read(path)
-        assert 'wrolpi-mcp.ref' in text and 'git+https://github.com/wrolpi/mcp@$' in text, path
+def test_installed_from_this_repo():
+    """Every WROLPi runs the wrolpi-mcp of its own checkout (mcp/), so the server always matches the API it reads."""
+    assert 'name = "wrolpi-mcp"' in read('mcp/pyproject.toml')
+    assert not (REPOSITORY / 'scripts/wrolpi-mcp.ref').exists()
+    script, dockerfile = read('scripts/install_mcp_service.sh'), read('docker/mcp/Dockerfile')
+    assert 'SOURCE=/opt/wrolpi/mcp' in script
+    assert 'COPY mcp /opt/wrolpi-mcp' in dockerfile and 'pip3 install --no-cache-dir /opt/wrolpi-mcp' in dockerfile
+    # Neither fetches the server from another repository.
+    for text in (script, dockerfile):
+        assert 'git+' not in text and 'github.com' not in text
 
 
-def test_installer_compares_the_installed_commit():
-    """Upgrades run the installer offline too, so pip runs only when the installed package is not the pinned commit.
-    The installed commit is the one pip recorded for the package (direct_url.json), not a file of our own that could
-    disagree with it."""
+def test_installer_compares_the_installed_source():
+    """Upgrades run the installer offline too, so pip runs only when the source is not the one installed.  The hash
+    of the installed source is recorded after pip has installed it, so a failed install is tried again."""
     script = read('scripts/install_mcp_service.sh')
-    assert 'installed.ref' not in script
-    assert "direct_url.json" in script and "commit_id" in script
     pip = next(i for i in script.splitlines() if 'pip3 install' in i)
-    assert script.index('!= "${REF}"') < script.index(pip)
+    assert script.index('!= "${HASH}"') < script.index(pip)
+    assert script.index('--force-reinstall') < script.index('>${INSTALLED}') < script.index('try-restart')
+    # Everything the package is built from is hashed.
+    hashed = next(i for i in script.splitlines() if 'find ' in i)
+    for name in ('pyproject.toml', 'wrolpi_mcp'):
+        assert name in hashed
 
 
-def test_installer_replaces_a_same_version_commit():
-    """pip leaves an installed package alone when a new commit has the same version, unless forced.  Forcing only
-    wrolpi-mcp (not its dependencies) replaces it after the new commit is built, so a failed offline attempt keeps
+def test_installer_replaces_a_same_version_source():
+    """pip leaves an installed package alone when new source has the same version, unless forced.  Forcing only
+    wrolpi-mcp (not its dependencies) replaces it after the new source is built, so a failed offline attempt keeps
     the working install."""
     script = read('scripts/install_mcp_service.sh')
     forced = [i for i in script.splitlines() if 'pip3 install' in i and '--force-reinstall' in i]
     assert len(forced) == 1 and '--no-deps' in forced[0]
     assert 'pip3 uninstall' not in script
-    # The pin is confirmed from what pip installed before the service is restarted.
-    assert script.index('--force-reinstall') < script.rindex('installed_commit') < script.index('try-restart')
+
+
+def test_help_served_from_this_repo():
+    """The Help documents are in this repo (help/) and are served from the checkout on every deployment."""
+    assert (REPOSITORY / 'help/mkdocs.yml').is_file() and (REPOSITORY / 'help/docs').is_dir()
+    assert not (REPOSITORY / '.gitmodules').exists()
+    script = read('scripts/install_help_service.sh')
+    assert 'git clone' not in script and '/opt/wrolpi/help/requirements.txt' in script
+    assert 'WorkingDirectory=/opt/wrolpi/help/' in read('etc/raspberrypios/wrolpi-help.service')
+    assert 'COPY help /opt/wrolpi-help' in read('docker/help/Dockerfile')
+    compose = yaml.safe_load(read('docker-compose.yml'))
+    assert './help:/opt/wrolpi-help' in compose['services']['help']['volumes']
 
 
 def test_service_installed_and_enabled_everywhere():
@@ -63,7 +76,7 @@ def test_unit_serves_behind_caddy():
     assert '--transport http --host 127.0.0.1 --port 9089' in unit
     assert 'WROLPI_API_URL=https://127.0.0.1' in unit
     assert 'User=wrolpi' in unit and 'PartOf=wrolpi.target' in unit
-    # Without the program (the first install could not reach GitHub) the service is skipped, not restarted forever.
+    # Without the program (the first install could not reach the internet) the service is skipped, not restarted forever.
     assert 'ConditionPathExists=/opt/wrolpi-mcp/venv/bin/wrolpi-mcp' in unit
 
 

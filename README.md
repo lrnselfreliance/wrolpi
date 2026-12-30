@@ -71,18 +71,16 @@ You can try out WROLPi by running the docker containers.
     * `git clone https://github.com/lrnselfreliance/wrolpi.git`
 3. Change directory into the code base.
     * `cd wrolpi`
-4. Initialize git submodules
-    * `git submodule update --init`
-5. Build the containers.
+4. Build the containers.
     * `docker-compose build --parallel`
-6. Create volumes.
+5. Create volumes.
     * `docker volume create --name=openstreetmap-data`
     * `docker volume create --name=openstreetmap-rendered-tiles`
-7. Initialize the database (SQLite in the media directory).
+6. Initialize the database (SQLite in the media directory).
     * `docker-compose run --rm api db upgrade`
-8. Start the docker containers.
+7. Start the docker containers.
     * `docker-compose up`
-9. Browse to WROLPi.
+8. Browse to WROLPi.
     * https://0.0.0.0:8443
 
 More Docker documentation is available in [docker/README.md](docker/README.md)

@@ -4,6 +4,7 @@ These tests exercise prepare_download / execute_download / finalize_download in
 isolation.  None of them use async_client or test_download_manager — that's the
 whole point of the refactor.
 """
+import ast
 import asyncio
 import hashlib
 import json
@@ -20,7 +21,7 @@ from modules.archive import (
     archive_downloader,
 )
 from modules.archive.conftest import make_test_ctx
-from modules.archive.lib import get_archive_downloader_config, write_archive_files
+from modules.archive.lib import ARCHIVE_TIMEOUT, get_archive_downloader_config, write_archive_files
 from modules.archive.models import Archive
 from modules.archive.test.test_lib import make_fake_archive_result
 from wrolpi.cmd import CommandResult
@@ -192,6 +193,87 @@ async def test_do_singlefile_uses_deno(test_session, test_directory, monkeypatch
 
     # A page that has not finished archiving in ten minutes is hung; the timeout reaps it.
     assert archive_downloader.timeout == 10 * 60
+
+
+@pytest.mark.asyncio
+async def test_do_singlefile_load_limits(test_session, test_directory, monkeypatch, compressed_singlefile_factory):
+    """Both single-file runs are given the load and capture limits, and a settings file (in the
+    directory of the capture, deleted with it) which limits how long a resource is waited for."""
+    singlefile = b'<html><!--\n Page saved with SingleFile \n url: https://example.com \n--></html>'
+    process_runner, calls = make_process_runner_recorder(singlefile, compressed_singlefile_factory())
+    settings_files = []
+
+    async def settings_process_runner(download, cmd, cwd, **kwargs):
+        # Read the settings file as single-file would, while it runs.
+        path = pathlib.Path(cmd[cmd.index('--settings-file') + 1])
+        settings_files.append((path, json.loads(path.read_text())))
+        return await process_runner(download, cmd, cwd, **kwargs)
+
+    monkeypatch.setattr(modules.archive, 'DENO_BIN', '/usr/local/bin/deno')
+    monkeypatch.setattr(modules.archive, 'SINGLE_FILE_DENO_SCRIPT',
+                        '/usr/local/lib/node_modules/single-file-cli/single-file')
+    monkeypatch.setattr(modules.archive, 'CHROMIUM', '/usr/bin/chromium')
+    monkeypatch.setattr(archive_downloader, 'process_runner', settings_process_runner)
+
+    prepared = PreparedArchive(url='https://example.com', destination=None,
+                               settings={'compress_singlefile': True})
+    await archive_downloader.do_singlefile(prepared, make_test_ctx())
+
+    assert len(calls) == len(settings_files) == 2  # The capture and the conversion.
+    for call, (settings_path, settings) in zip(calls, settings_files):
+        cmd = call['cmd']
+        # An option single-file does not know makes it print its usage and exit 0; the names are exact.
+        assert cmd[cmd.index('--browser-load-max-time') + 1] == '30000'
+        assert cmd[cmd.index('--browser-capture-max-time') + 1] == '60000'
+        # The options come before the URL and the output file.
+        assert cmd.index('--settings-file') < len(cmd) - 3
+        # networkTimeout has no command line option; it can only be given in a settings file.
+        assert settings == {'profiles': {'__Default_Settings__': {'networkTimeout': 10000}}}
+        # The settings file is in the temporary directory of the capture, and is deleted with it.
+        assert settings_path.parent == pathlib.Path(cmd[-1]).parent == pathlib.Path(call['env']['TMPDIR'])
+        assert settings_path.parent.name.startswith('wrolpi-singlefile-')
+        assert not settings_path.exists() and not settings_path.parent.exists()
+
+
+def test_singlefile_limits_within_timeout():
+    """single-file gives up on a page (every load attempt, then the capture) before the download
+    is killed for running too long."""
+    assert modules.archive.SINGLEFILE_LOAD_ATTEMPTS == 4
+    assert modules.archive.SINGLEFILE_LOAD_MAX_TIME_MS == 30_000
+    assert modules.archive.SINGLEFILE_CAPTURE_MAX_TIME_MS == 60_000
+    assert modules.archive.SINGLEFILE_MAX_SECONDS == 4 * 30 + 60 + 30
+    assert modules.archive.SINGLEFILE_MAX_SECONDS < archive_downloader.timeout
+
+
+def test_archive_container_singlefile_limits():
+    """The archive container gives single-file the same limits as the API does, and each timeout
+    around single-file in the container is longer than the one inside it."""
+    source = (PROJECT_DIR / 'docker/archive/main.py').read_text()
+    names = ('SINGLEFILE_LOAD_MAX_TIME_MS', 'SINGLEFILE_LOAD_ATTEMPTS', 'SINGLEFILE_CAPTURE_MAX_TIME_MS',
+             'SINGLEFILE_TEARDOWN_SECONDS', 'SINGLEFILE_MAX_SECONDS', 'SINGLEFILE_NETWORK_TIMEOUT_MS',
+             'SINGLEFILE_SETTINGS', 'SINGLEFILE_TIMEOUT', 'RESPONSE_TIMEOUT')
+    # The container's main.py cannot be imported outside the container; evaluate its constants.
+    container = dict()
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id in names:
+            container[node.targets[0].id] = eval(compile(ast.Expression(node.value), 'main.py', 'eval'), {}, container)
+    assert set(container) == set(names)
+
+    for name in names[:-2]:
+        assert container[name] == getattr(modules.archive, name), name
+
+    # The command uses the same option names as the API's command.
+    for option in ('--browser-load-max-time {SINGLEFILE_LOAD_MAX_TIME_MS}',
+                   '--browser-capture-max-time {SINGLEFILE_CAPTURE_MAX_TIME_MS}',
+                   '--settings-file "{settings_path}"',
+                   'settings_path.write_text(json.dumps(SINGLEFILE_SETTINGS))',
+                   'timeout=SINGLEFILE_TIMEOUT'):
+        assert option in source, option
+
+    assert container['SINGLEFILE_MAX_SECONDS'] < container['SINGLEFILE_TIMEOUT'] == 5 * 60
+    assert container['SINGLEFILE_TIMEOUT'] < container['RESPONSE_TIMEOUT']
+    # The API waits for the container at least as long as the container may take to respond.
+    assert container['SINGLEFILE_TIMEOUT'] < ARCHIVE_TIMEOUT
 
 
 def test_singlefile_browser_wrapper_drops_single_process(test_directory):

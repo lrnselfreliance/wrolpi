@@ -51,7 +51,48 @@ describe('Channels Page', () => {
         cy.get('input[name="name"]').type('Some Channel');
         cy.contains('button', 'Save').should('not.be.disabled');
 
+        // A name of only whitespace is not a name.
+        cy.get('input[name="name"]').clear();
+        cy.get('input[name="name"]').type('   ');
+        cy.get('input[name="name"]').should('have.value', '   ');
+        cy.contains('button', 'Save').should('be.disabled');
+        cy.contains('button', 'Save').click({force: true});
+
+        // A directory of only whitespace is not a directory.
+        cy.get('input[name="name"]').clear();
+        cy.get('input[name="name"]').type('Some Channel');
+        cy.contains('button', 'Save').should('not.be.disabled');
+        cy.get('#destination_search_form').clear();
+        cy.get('#destination_search_form').type('   ');
+        cy.get('#destination_search_form').should('have.value', '   ');
+        cy.contains('button', 'Save').should('be.disabled');
+        cy.contains('button', 'Save').click({force: true});
+
         cy.get('@createChannel.all').should('have.length', 0);
+    });
+
+    it('Spaces around the name and directory are not sent', () => {
+        cy.intercept('POST', '**/api/videos/channels', {
+            statusCode: 201,
+            headers: {Location: '/api/videos/channels/1'},
+        }).as('createChannel');
+        cy.intercept('GET', '**/api/videos/channels/1', {
+            statusCode: 200,
+            body: {channel: {id: 1, name: 'Some Channel', directory: 'videos/some channel'}},
+        }).as('channelFetch');
+        cy.mountWithTags(
+            <ChannelNewPage/>,
+            {initialEntries: ['/videos/channels/new']}
+        );
+        cy.wait('@searchDirectories');
+
+        cy.get('input[name="name"]').type('  Some Channel ');
+        cy.get('#destination_search_form').type(' videos/some channel  ');
+        cy.contains('button', 'Save').click();
+
+        cy.wait('@createChannel').its('request.body')
+            .then(body => typeof body === 'string' ? JSON.parse(body) : body)
+            .should('include', {name: 'Some Channel', directory: 'videos/some channel'});
     });
 
     it('A typed directory can be saved without leaving the directory field', () => {

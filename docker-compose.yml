@@ -114,17 +114,22 @@ services:
       test: [ 'CMD-SHELL', 'curl http://127.0.0.1:8080/' ]
       interval: 2m
 
-  worker: # Runs heavy jobs (Whisper captions) for this and other WROLPi (worker/).  Off unless asked for:
-    # `docker compose --profile worker up -d worker`.  For an NVIDIA GPU add `-f docker-compose.gpu.yml`.
-    profiles: [ 'worker' ]
+  worker: # Runs heavy jobs (Whisper captions) for this and other WROLPi (worker/).  Off until it is started in the
+    # Controller's Services list: it exits unless controller.yaml has `worker.enabled`.  For an NVIDIA GPU, start
+    # the containers with `-f docker-compose.yml -f docker-compose.gpu.yml`.
     build:
       context: .
       dockerfile: docker/worker/Dockerfile
+    # The Controller starts it (controller/lib/worker.py).
     restart: "no"
+    environment:
+      - WORKER_CONTROLLER_CONFIG=/media/wrolpi/config/controller.yaml
     volumes:
       - './worker:/opt/wrolpi/worker'
+      - '${MEDIA_DIRECTORY:-./test}/config:/media/wrolpi/config:ro'
       # Downloaded Whisper models.
       - worker-models:/models
+    user: '${UID-1000}:${GID-1000}'
     ports:
       - '8090:8080'
     # Reaps a transcription that was killed (a cancelled job).

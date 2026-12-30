@@ -32,6 +32,7 @@ from controller.lib.systemd import (
     start_service,
     stop_service,
 )
+from controller.lib.worker import WORKER_SERVICE, set_worker_enabled
 
 router = APIRouter(prefix="/api/services", tags=["services"])
 
@@ -58,6 +59,13 @@ async def list_services() -> Union[list[ServiceStatusResponse], ServicesListErro
         return [ServiceStatusResponse(**s) for s in statuses]
 
 
+def _set_worker_enabled(enabled: bool) -> None:
+    try:
+        set_worker_enabled(enabled)
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.get("/{name}", response_model=ServiceStatusResponse)
 async def get_service(name: str) -> ServiceStatusResponse:
     """Get status of a specific service."""
@@ -76,6 +84,9 @@ async def get_service(name: str) -> ServiceStatusResponse:
 async def service_start(name: str) -> ServiceActionResponse:
     """Start a service."""
     if is_docker_mode():
+        if name == WORKER_SERVICE:
+            # The Worker's container exits unless it is enabled.
+            _set_worker_enabled(True)
         result = start_container(name)
     else:
         result = start_service(name)
@@ -90,6 +101,8 @@ async def service_start(name: str) -> ServiceActionResponse:
 async def service_stop(name: str) -> ServiceActionResponse:
     """Stop a service."""
     if is_docker_mode():
+        if name == WORKER_SERVICE:
+            _set_worker_enabled(False)
         result = stop_container(name)
     else:
         result = stop_service(name)

@@ -43,9 +43,12 @@ RUN MODEL_URL="https://huggingface.co/Systran/faster-whisper-tiny/resolve/d90ca5
 
 COPY worker /opt/wrolpi/worker
 
-# Downloaded models are kept in a volume.  A new volume takes this directory's owner.
-RUN useradd --create-home --uid 1000 wrolpi && mkdir /models && chown wrolpi:wrolpi /models
+# Downloaded models are kept in a volume.  A new volume takes this directory's mode: any user may write, because
+# docker-compose.yml runs the Worker as the user that owns the media directory.
+RUN useradd --create-home --uid 1000 wrolpi && mkdir /models && chmod 777 /models
 USER wrolpi
 VOLUME /models
+# Hugging Face's own files (not the models), for a user with no home.
+ENV HF_HOME=/models/.huggingface
 
 ENTRYPOINT [ "/opt/worker/current/bin/python", "-m", "worker", "--host", "0.0.0.0", "--port", "8080" ]

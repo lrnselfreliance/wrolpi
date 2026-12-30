@@ -8,6 +8,7 @@ import uuid
 import pytest
 
 from worker import hardware, jobs as worker_jobs
+from worker.__main__ import is_enabled
 from worker.hardware import CURRENT, LEGACY, Engine, Gpu, Stack
 from worker.jobs import CANCELLED, DONE, FAILED, QUEUED, RUNNING, JobQueue, job_id
 from worker.models import MODELS, choose_compute_type, is_downloaded, model_directory
@@ -613,3 +614,30 @@ open(options['--output'], 'w').write(json.dumps(dict(options=options, audio=audi
     assert (options['--model'], options['--device'], options['--compute-type'], options['--language']) == \
            ('small', 'cuda', 'float32', 'de')
     assert options['--models'] == str(worker.models)
+
+
+# Off until its maintainer turns it on.
+
+
+@pytest.mark.parametrize('config,enabled', [
+    ('worker:\n  enabled: true\n', True),
+    ('worker:\n  enabled: false\n', False),
+    ('worker:\n  enabled: "yes"\n', False),
+    ('worker: {}\n', False),
+    ('hotspot:\n  ssid: WROLPi\n', False),
+    ('{}\n', False),
+    ('', False),
+    ('worker: [enabled\n', False),  # Not YAML.
+])
+def test_is_enabled(tmp_path, config, enabled):
+    """The Worker runs only when controller.yaml says it was turned on (controller/lib/worker.py)."""
+    path = tmp_path / 'controller.yaml'
+    path.write_text(config)
+    assert is_enabled(path) is enabled
+
+
+def test_is_enabled_without_the_controllers_config(tmp_path):
+    # A config that should be there and is not (the drive is not mounted): off.
+    assert is_enabled(tmp_path / 'controller.yaml') is False
+    # Run by hand, with no Controller: always on.
+    assert is_enabled(None) is True

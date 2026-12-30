@@ -700,6 +700,7 @@ pyyaml==6.0.5 \
     --hash=sha256:f7e4db8e8cc1b38cdbf6cc86f0908b3c274fa72c069ddd883eccd85161d79cc2 \
     --hash=sha256:ffdb7956c5bca882b520fa9c5a1e48393211028b32bd2220b10f26d001d7ae03
     # via
+    #   -r docker/worker/requirements.txt
     #   ctranslate2
     #   huggingface-hub
 sanic==25.12.1 \

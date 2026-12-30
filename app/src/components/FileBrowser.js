@@ -400,7 +400,11 @@ export function FileBrowser() {
             const newOpenFolders = openFolders.filter(folder =>
                 !deletedDirs.some(deleted => folder === deleted || folder.startsWith(deleted))
             );
-            setOpenFolders(newOpenFolders.length > 0 ? newOpenFolders : null);
+            const folders = newOpenFolders.length > 0 ? newOpenFolders : null;
+            setOpenFolders(folders);
+            // The fetch must not ask for a deleted directory; `openFolders` still lists it during this render.
+            await resetWithFolders(folders);
+            return;
         }
         await reset();
     };
@@ -428,15 +432,18 @@ export function FileBrowser() {
         await reset();
     }
 
-    const reset = async () => {
+    const resetWithFolders = async (folders) => {
         setSelectedPaths([]);
         setPending(true);
         try {
-            await fetchFiles();
+            await fetchFiles(folders);
         } finally {
             setPending(false);
         }
     }
+
+    // Takes no arguments: it is passed directly as an event handler, and fetches the open folders.
+    const reset = async () => resetWithFolders();
 
     const [footerRef, footerWidth] = useElementWidth();
     // Expand icon-only buttons to include labels once the footer is wide enough to fit them.

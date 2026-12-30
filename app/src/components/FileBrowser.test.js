@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import React from 'react';
-import {act, fireEvent, screen, waitFor} from '@testing-library/react';
+import {act, fireEvent, screen, waitFor, within} from '@testing-library/react';
 import {FileBrowser, filterBrowseFiles} from './FileBrowser';
 import {renderWithProviders} from '../test-utils';
 import {SettingsContext} from '../contexts/contexts';
@@ -523,6 +523,58 @@ describe('FileBrowser', () => {
             await waitFor(() => {
                 expect(mockSetOpenFolders).toHaveBeenCalledWith(null);
             });
+        });
+
+        it('fetches files without the deleted directory after deleting an open directory', async () => {
+            const mockSetOpenFolders = jest.fn();
+            const mockFetchFiles = jest.fn();
+            const mockDeleteFile = require('../api').deleteFile;
+            mockDeleteFile.mockResolvedValue();
+
+            useBrowseFiles.mockReturnValue({
+                browseFiles: [
+                    {path: 'otherdir/', children: [{path: 'otherdir/file.txt', size: 100}], is_empty: false},
+                    {path: 'testdir/', children: [{path: 'testdir/file.txt', size: 100}], is_empty: false},
+                ],
+                openFolders: ['otherdir/', 'testdir/'],
+                setOpenFolders: mockSetOpenFolders,
+                fetchFiles: mockFetchFiles,
+            });
+
+            renderFileBrowser(<FileBrowser/>);
+
+            // Select only testdir/.
+            const row = screen.getByText('testdir/').closest('tr');
+            await act(async () => {
+                fireEvent.click(within(row).getByRole('checkbox'));
+            });
+
+            const deleteButton = document.querySelector('.tabler-icon-trash').closest('button');
+            await act(async () => {
+                fireEvent.click(deleteButton);
+            });
+
+            await waitFor(() => {
+                expect(screen.getAllByText('Delete').length).toBeGreaterThan(0);
+            });
+            const confirmButton = screen.getAllByText('Delete')[0];
+            mockFetchFiles.mockClear();
+            await act(async () => {
+                fireEvent.click(confirmButton);
+            });
+
+            await waitFor(() => {
+                expect(mockDeleteFile).toHaveBeenCalledWith(['testdir/']);
+            });
+            // The fetch after the delete asks only for the directories that remain.
+            await waitFor(() => {
+                expect(mockFetchFiles).toHaveBeenCalledWith(['otherdir/']);
+            });
+            // No fetch may fall back to the open folders of the render before the delete.
+            expect(mockFetchFiles.mock.calls.length).toBeGreaterThan(0);
+            for (const [folders] of mockFetchFiles.mock.calls) {
+                expect(folders).toEqual(['otherdir/']);
+            }
         });
 
         it('does not modify openFolders when deleting files only', async () => {

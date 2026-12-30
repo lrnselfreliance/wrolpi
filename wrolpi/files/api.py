@@ -121,6 +121,10 @@ async def delete_file_groups(request: Request, body: schema.DeleteFileGroupsRequ
         # A Channel's tracked downloads may have changed; rewrite channels.yaml.
         from modules.videos.lib import save_channels_config
         save_channels_config.activate_switch()
+    if 'archive' in affected_models:
+        # A Domain without Archives is deleted with them; rewrite domains.yaml.
+        from modules.archive.lib import save_domains_config
+        save_domains_config.activate_switch()
 
     Events.send_deleted(f'Deleted {len(body.file_group_ids)} files')
     return response.empty()

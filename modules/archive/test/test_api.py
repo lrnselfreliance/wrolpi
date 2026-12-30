@@ -3,9 +3,10 @@ from http import HTTPStatus
 from unittest.mock import patch
 
 import pytest
+import yaml
 
-from modules.archive import lib, Archive
-from modules.archive.lib import UploadedArchive
+from modules.archive import lib, Archive, archive_cleanup
+from modules.archive.lib import UploadedArchive, get_domains_config
 from wrolpi.collections import Collection
 from wrolpi.common import get_relative_to_media_directory
 from wrolpi.conftest import production_like_sessions
@@ -618,6 +619,49 @@ async def test_delete_groups_removes_empty_domain_directory(async_client, test_s
     assert other.read_text() == 'keep me'
     assert test_session.query(Directory).filter_by(path=kept_directory).count() == 1
     assert domain_directory.parent.is_dir()
+
+
+def _domains_in_config() -> set:
+    config = yaml.safe_load(get_domains_config().get_file().read_text())
+    return {i['name'] for i in config.get('collections') or []}
+
+
+@pytest.mark.asyncio
+async def test_delete_groups_saves_domains_config(async_client, test_session, archive_factory, await_switches):
+    """The domains config is saved when deleting the last Archive of a Domain deletes the Domain."""
+    archive = archive_factory('example.com', 'https://example.com/1')
+    kept = archive_factory('example.org', 'https://example.org/1')
+    test_session.commit()
+    # Creating the Domains asked for a save; only a save asked for by the delete may follow.
+    await await_switches()
+    assert _domains_in_config() == {'example.com', 'example.org'}
+
+    body = json.dumps({'file_group_ids': [archive.file_group_id]})
+    request, response = await async_client.post('/api/files/delete_groups', content=body)
+    assert response.status_code == HTTPStatus.NO_CONTENT
+    await await_switches()
+
+    assert {i.name for i in test_session.query(Collection).filter_by(kind='domain')} == {'example.org'}
+    assert _domains_in_config() == {'example.org'}
+    assert kept.collection.name == 'example.org'
+
+
+@pytest.mark.asyncio
+async def test_archive_cleanup_saves_domains_config(async_client, test_session, archive_factory, await_switches):
+    """The domains config is saved when the cleanup after a refresh deletes a Domain without Archives."""
+    archive_factory('example.org', 'https://example.org/1')
+    test_session.add(Collection(name='example.com', kind='domain'))
+    test_session.commit()
+    # Creating the Domains asked for a save; only a save asked for by the delete may follow.
+    await await_switches()
+    assert _domains_in_config() == {'example.com', 'example.org'}
+
+    archive_cleanup()
+    await await_switches()
+
+    test_session.expire_all()
+    assert {i.name for i in test_session.query(Collection).filter_by(kind='domain')} == {'example.org'}
+    assert _domains_in_config() == {'example.org'}
 
 
 @pytest.mark.asyncio

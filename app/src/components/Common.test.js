@@ -4,10 +4,10 @@ import path from 'path';
 import {act, render, screen, waitFor} from '../test-utils';
 import userEvent from '@testing-library/user-event';
 import {
-    CardLink, CardPoster, contrastingColor, contrastRatio, DirectorySearch, ExternalCardLink, HelpHeader,
+    CardLink, CardPoster, contrastingColor, contrastRatio, DirectorySearch, Duration, ExternalCardLink, HelpHeader,
     InfoHeader, loadRole,
     PageContainer,
-    SearchResultsInput, TAG_TEXT_DARK, TAG_TEXT_LIGHT,
+    SearchResultsInput, secondsToHMS, TAG_TEXT_DARK, TAG_TEXT_LIGHT,
 } from './Common';
 import {healthRole} from './admin/ControllerPage';
 
@@ -749,6 +749,23 @@ describe('CardPoster overlay', () => {
         const badge = screen.getByText('1:35');
         // Pinned to the icon: `.wrolpi-card-icon` is the positioned box the badge sits in.
         expect(badge.closest('.wrolpi-card-icon')).not.toBeNull();
+    });
+});
+
+describe('Duration', () => {
+    it.each([
+        [5.312, '00:05'],
+        [59.9, '00:59'],
+        [125.5, '02:05'],
+        [597, '09:57'],
+        [3725.75, '01:02:05'],
+    ])('shows %p seconds as %p', (totalSeconds, expected) => {
+        const {container} = render(<Duration totalSeconds={totalSeconds}/>);
+        expect(container.querySelector('.duration-overlay')).toHaveTextContent(new RegExp(`^${expected}$`));
+    });
+
+    it('shows whole seconds for a length with a fraction', () => {
+        expect(secondsToHMS(5.312)).toEqual({hours: '00', minutes: '00', seconds: '05'});
     });
 });
 

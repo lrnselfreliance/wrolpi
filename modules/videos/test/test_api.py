@@ -676,7 +676,7 @@ def test_search_videos_by_rank_reads_no_file_group_rows(test_session, video_fact
     connection.execute("DELETE FROM sqlite_stat1 WHERE tbl = 'file_group'")
     connection.executemany('INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES (?, ?, ?)', [
         ('file_group', 'file_group_mimetype_idx', '240000 667'),
-        ('file_group', 'file_group_published_size_length_idx', '240000 1 1 1 1 1 1'),
+        ('file_group', 'file_group_published_size_length_idx', '240000 1 1 1 1 1 1 1'),
         ('file_group', 'file_group_id_mimetype_date_idx', '240000 1 1 1'),
     ])
     connection.execute('ANALYZE sqlite_schema')  # reload the statistics

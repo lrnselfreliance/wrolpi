@@ -258,6 +258,122 @@ async def test_delete_file_groups_empty_ids(async_client):
     assert response.status_code == HTTPStatus.BAD_REQUEST
 
 
+def _file_group_in_collection(test_session, test_directory, make_files_structure, *names: str):
+    """Create a domain Collection at `archive/example.com`, and a FileGroup for each of `names` below it."""
+    collection_directory = test_directory / 'archive/example.com'
+    collection_directory.mkdir(parents=True)
+    test_session.add(Collection(name='example.com', kind='domain', directory=collection_directory))
+    file_groups = []
+    for path in make_files_structure({f'archive/example.com/{name}': 'hello' for name in names}):
+        file_groups.append(FileGroup.from_paths(test_session, path))
+    test_session.add_all(file_groups)
+    test_session.commit()
+    return collection_directory, file_groups
+
+
+async def _delete_groups(async_client, *file_groups: FileGroup):
+    body = json.dumps({'file_group_ids': [i.id for i in file_groups]})
+    request, response = await async_client.post('/api/files/delete_groups', content=body)
+    assert response.status_code == HTTPStatus.NO_CONTENT
+
+
+@pytest.mark.asyncio
+async def test_delete_file_groups_removes_emptied_directories(async_client, test_session, test_directory,
+                                                              make_files_structure):
+    """Deleting the last file below a Collection's directory removes the directories that the delete emptied (and
+    their Directory records), but never the Collection's directory."""
+    collection_directory, (fg,) = _file_group_in_collection(
+        test_session, test_directory, make_files_structure, '2026/01/foo.txt')
+    year, month = collection_directory / '2026', collection_directory / '2026/01'
+    test_session.add_all([Directory(path=year, name=year.name), Directory(path=month, name=month.name),
+                          Directory(path=collection_directory, name=collection_directory.name)])
+    test_session.commit()
+
+    await _delete_groups(async_client, fg)
+
+    assert not month.exists() and not year.exists()
+    assert collection_directory.is_dir()
+    test_session.expire_all()
+    assert {i.path for i in test_session.query(Directory)} == {collection_directory}
+
+
+@pytest.mark.asyncio
+async def test_delete_file_groups_keeps_directory_with_sibling(async_client, test_session, test_directory,
+                                                               make_files_structure):
+    """A directory which still contains a file (or another directory with a file) is kept."""
+    collection_directory, file_groups = _file_group_in_collection(
+        test_session, test_directory, make_files_structure, '2026/01/foo.txt', '2026/01/bar.txt', '2026/baz.txt')
+    by_name = {i.primary_path.name: i for i in file_groups}
+
+    await _delete_groups(async_client, by_name['foo.txt'])
+    assert not (collection_directory / '2026/01/foo.txt').exists()
+    assert (collection_directory / '2026/01/bar.txt').is_file()
+
+    # The delete empties `2026/01`, but `2026` still has a file.
+    await _delete_groups(async_client, by_name['bar.txt'])
+    assert not (collection_directory / '2026/01').exists()
+    assert (collection_directory / '2026/baz.txt').is_file()
+
+
+@pytest.mark.asyncio
+async def test_delete_file_groups_many_in_one_directory(async_client, test_session, test_directory,
+                                                        make_files_structure):
+    """Deleting every file of a directory in one request removes the directory."""
+    collection_directory, file_groups = _file_group_in_collection(
+        test_session, test_directory, make_files_structure, '2026/foo.txt', '2026/bar.txt', '2025/baz.txt')
+
+    await _delete_groups(async_client, *file_groups)
+
+    assert collection_directory.is_dir()
+    assert list(collection_directory.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_delete_file_groups_keeps_directory_outside_collection(async_client, test_session, test_directory,
+                                                                     make_files_structure):
+    """An emptied directory which is not inside a Collection's directory is kept."""
+    foo, = make_files_structure({'user/2026/foo.txt': 'hello'})
+    fg = FileGroup.from_paths(test_session, foo)
+    test_session.add(fg)
+    test_session.commit()
+
+    await _delete_groups(async_client, fg)
+
+    assert not foo.exists()
+    assert foo.parent.is_dir()
+
+
+@pytest.mark.asyncio
+async def test_delete_file_groups_keeps_nested_collection_directory(async_client, test_session, test_directory,
+                                                                    make_files_structure):
+    """An emptied directory which is a Collection's directory is kept, even inside another Collection."""
+    collection_directory, (fg,) = _file_group_in_collection(
+        test_session, test_directory, make_files_structure, 'nested/2026/foo.txt')
+    nested = collection_directory / 'nested'
+    test_session.add(Collection(name='nested', kind='domain', directory=nested))
+    test_session.commit()
+
+    await _delete_groups(async_client, fg)
+
+    assert not (nested / '2026').exists()
+    assert nested.is_dir()
+
+
+@pytest.mark.asyncio
+async def test_delete_video_removes_emptied_year_directory(async_client, test_session, channel_factory,
+                                                           video_factory):
+    """Deleting the last Video of a Channel's year directory removes the year directory, not the Channel's."""
+    channel = channel_factory()
+    (channel.directory / '2009').mkdir()
+    video = video_factory(channel_id=channel.id, with_video_file=channel.directory / '2009/video.mp4')
+    test_session.commit()
+
+    await _delete_groups(async_client, video.file_group)
+
+    assert not (channel.directory / '2009').exists()
+    assert channel.directory.is_dir()
+
+
 @pytest.mark.asyncio
 async def test_files_search_recent(test_session, test_directory, async_client, video_file_factory, refresh_files):
     """File search can return the most recently viewed files."""

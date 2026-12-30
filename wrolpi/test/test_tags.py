@@ -780,6 +780,30 @@ async def test_tags_directory_tagged_file_group_deleted(async_client, test_sessi
 
 
 @pytest.mark.asyncio
+async def test_tags_directory_emptied_by_file_group_delete(async_client, test_session, test_directory, tag_factory,
+                                                           video_bytes, await_switches):
+    """Deleting the only FileGroup of a Tag removes the Tag's emptied directory from the Tags Directory."""
+    video_file = test_directory / 'video.mp4'
+    video_file.write_bytes(video_bytes)
+    fg = FileGroup.from_paths(test_session, video_file)
+    test_session.add(fg)
+    test_session.commit()
+
+    tag = await tag_factory('favorite')
+    fg.add_tag(test_session, tag.id)
+    test_session.commit()
+    await await_switches()
+    assert (test_directory / 'tags' / tag.name / 'video.mp4').is_file()
+
+    body = dict(file_group_ids=[fg.id], force=True)
+    request, response = await async_client.post('/api/files/delete_groups', content=json.dumps(body))
+    assert response.status_code == HTTPStatus.NO_CONTENT
+    await await_switches()
+
+    assert not (test_directory / 'tags' / tag.name).exists()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('delete_directory', [False, True])
 async def test_tags_directory_tagged_path_deleted(async_client, test_session, test_directory, tag_factory,
                                                   video_bytes, image_bytes_factory, await_switches, delete_directory):

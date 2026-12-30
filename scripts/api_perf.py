@@ -278,6 +278,11 @@ CATALOG = [
     dict(name='docs/search (any tag)', method='POST', path='/api/docs/search',
          body={'limit': 20, 'any_tag': True}),
     dict(name='docs/<id>', method='GET', path='/api/docs/{doc_id}', needs='doc_id'),
+    dict(name='docs/<id>/sections', method='GET', path='/api/docs/{doc_id}/sections', needs='doc_id'),
+    dict(name='docs/<id>/sections/<ordinal>', method='GET', path='/api/docs/{doc_id}/sections/{doc_section}',
+         needs='doc_id'),
+    dict(name='docs/<id>/sections/search', method='POST', path='/api/docs/{doc_id}/sections/search',
+         body={'search_str': '{q}'}, needs='doc_id'),
 
     # --- zim ---
     dict(name='zim', method='GET', path='/api/zim/', page='zim'),
@@ -530,6 +535,8 @@ def discover_ids(base_url: str, log) -> dict:
           'file_groups')
     probe('archive_id', 'POST', '/api/archive/search', {'offset': 0, 'limit': 1}, 'file_groups')
     probe('doc_id', 'POST', '/api/docs/search', {'limit': 1}, 'file_groups')
+    # A read starts at the first section at or after an ordinal: 0 is the start of any Doc.
+    ids['doc_section'] = 0
     probe('channel_id', 'GET', '/api/videos/channels', None, 'channels')
     ids['largest_channel_id'] = _largest_channel_id(probe.payloads['/api/videos/channels'])
     probe('collection_id', 'GET', '/api/collections/', None, 'collections')

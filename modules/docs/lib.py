@@ -534,3 +534,142 @@ def _fetch_section_hints(session, file_group_ids, search_str):
             'snippet': row.snippet,
         }
     return hints
+
+
+# The most characters of sections returned by one read when the request does not say.
+DOC_SECTIONS_DEFAULT_SIZE = 50_000
+DOC_SECTIONS_MAX_SIZE = 1_000_000
+
+# The kind of the one section of a Doc which was not split into sections: its indexed text.
+TEXT_SECTION_KIND = 'text'
+
+
+def _get_doc_id(session: Session, file_group_id: int) -> int:
+    """The id of the Doc of a FileGroup, without loading either."""
+    doc_id = session.execute(text('SELECT id FROM doc WHERE file_group_id = :file_group_id'),
+                             dict(file_group_id=file_group_id)).scalar()
+    if doc_id is None:
+        raise ValidationError(f'Doc with file_group_id {file_group_id} not found')
+    return doc_id
+
+
+def _doc_has_sections(session: Session, doc_id: int) -> bool:
+    return session.execute(text('SELECT 1 FROM doc_section WHERE doc_id = :doc_id LIMIT 1'),
+                           dict(doc_id=doc_id)).scalar() is not None
+
+
+def _doc_indexed_text(session: Session, file_group_id: int) -> Optional[str]:
+    """The text a Doc was indexed with.  This is all the text there is of a Doc without sections (DOCX, ODT, ...);
+    it was cut at `FILE_MAX_TEXT_SIZE` and its lines were wrapped."""
+    return session.execute(text('SELECT d_text FROM file_group WHERE id = :file_group_id'),
+                           dict(file_group_id=file_group_id)).scalar() or None
+
+
+def get_doc_outline(session: Session, file_group_id: int) -> dict:
+    """The sections of a Doc in reading order, with the size of each in characters but without its text.
+
+    An EPUB has a section per spine item (0-based), a PDF has a section per page which has text (1-based)."""
+    doc_id = _get_doc_id(session, file_group_id)
+    rows = session.execute(text('''
+        SELECT ordinal, label, kind, length(content) AS size
+        FROM doc_section
+        WHERE doc_id = :doc_id
+        ORDER BY ordinal
+    '''), dict(doc_id=doc_id)).fetchall()
+    sections = [dict(ordinal=i.ordinal, label=i.label, kind=i.kind, size=i.size or 0) for i in rows]
+    if not sections and (indexed_text := _doc_indexed_text(session, file_group_id)):
+        sections = [dict(ordinal=0, label=None, kind=TEXT_SECTION_KIND, size=len(indexed_text))]
+    return dict(sections=sections, total_size=sum(i['size'] for i in sections))
+
+
+def read_doc_sections(session: Session, file_group_id: int, ordinal: int,
+                      max_size: int = DOC_SECTIONS_DEFAULT_SIZE) -> dict:
+    """The text of consecutive sections of a Doc, from the first section at or after `ordinal`.
+
+    Only whole sections are returned: as many as fit in `max_size` characters, but always one.  `next_ordinal` is
+    where the next read continues, or None after the last section."""
+    doc_id = _get_doc_id(session, file_group_id)
+    max_size = max(1, min(max_size, DOC_SECTIONS_MAX_SIZE))
+
+    if not _doc_has_sections(session, doc_id):
+        sections = []
+        if ordinal <= 0 and (indexed_text := _doc_indexed_text(session, file_group_id)):
+            sections = [dict(ordinal=0, label=None, kind=TEXT_SECTION_KIND, size=len(indexed_text),
+                             content=indexed_text)]
+        return dict(sections=sections, next_ordinal=None)
+
+    # The rows are read one at a time, so a read near the start of a large book does not load the rest of it.
+    result = session.execute(text('''
+        SELECT ordinal, label, kind, content
+        FROM doc_section
+        WHERE doc_id = :doc_id AND ordinal >= :ordinal
+        ORDER BY ordinal
+    '''), dict(doc_id=doc_id, ordinal=ordinal))
+    sections, size, next_ordinal = [], 0, None
+    try:
+        for row in result:
+            content = row.content or ''
+            if sections and size + len(content) > max_size:
+                next_ordinal = row.ordinal
+                break
+            size += len(content)
+            sections.append(dict(ordinal=row.ordinal, label=row.label, kind=row.kind, size=len(content),
+                                 content=content))
+    finally:
+        result.close()
+    return dict(sections=sections, next_ordinal=next_ordinal)
+
+
+def _search_doc_indexed_text(session: Session, file_group_id: int, search_str: str,
+                             offset: int = 0) -> tuple[List[dict], int]:
+    """Search the one `text` section of a Doc without sections: the text its FileGroup was indexed with."""
+    match = fts.translate_websearch(search_str, ('d_text',))
+    row = session.execute(text('''
+        SELECT snippet(file_group_fts, 3, '[[WROLPI_HL]]', '[[/WROLPI_HL]]', '…', 20) AS snippet
+        FROM file_group_fts
+        WHERE file_group_fts MATCH :q AND rowid = :file_group_id
+    '''), dict(q=match, file_group_id=file_group_id)).first()
+    if row is None:
+        return [], 0
+    sections = [] if offset else [dict(ordinal=0, label=None, kind=TEXT_SECTION_KIND, snippet=row.snippet)]
+    return sections, 1
+
+
+def search_doc_sections(session: Session, file_group_id: int, search_str: str, limit: int = 20,
+                        offset: int = 0) -> tuple[List[dict], int]:
+    """Search the text of one Doc.  Returns its matching sections, the best match first, each with a snippet of
+    the match (highlighted with the `[[WROLPI_HL]]` markers), and how many sections match.
+
+    The sections are those the outline and read give, so a Doc without sections is searched as its one `text`
+    section."""
+    doc_id = _get_doc_id(session, file_group_id)
+    match = fts.translate_websearch(search_str)
+    if match is None:
+        return [], 0
+
+    # The match is limited to the range of this Doc's section rowids (read from a covering index): a common word
+    # matches thousands of sections elsewhere in the library.  A doc's sections are inserted together, so the range
+    # rarely holds another doc's; `ds.doc_id` drops those.
+    first_id, last_id = session.execute(
+        text('SELECT MIN(id), MAX(id) FROM doc_section WHERE doc_id = :doc_id'), dict(doc_id=doc_id)).one()
+    if first_id is None:
+        return _search_doc_indexed_text(session, file_group_id, search_str, offset)
+
+    params = dict(q=match, doc_id=doc_id, first_id=first_id, last_id=last_id)
+    where = '''
+        FROM doc_section_fts
+        JOIN doc_section ds ON ds.id = doc_section_fts.rowid
+        WHERE doc_section_fts MATCH :q
+          AND doc_section_fts.rowid BETWEEN :first_id AND :last_id
+          AND ds.doc_id = :doc_id
+    '''
+    rows = session.execute(text(f'''
+        SELECT ds.ordinal AS ordinal, ds.label AS label, ds.kind AS kind,
+               snippet(doc_section_fts, 0, '[[WROLPI_HL]]', '[[/WROLPI_HL]]', '…', 20) AS snippet
+        {where}
+        ORDER BY doc_section_fts.rank ASC, ds.ordinal ASC
+        LIMIT :limit OFFSET :offset
+    '''), dict(params, limit=limit, offset=offset)).fetchall()
+    sections = [dict(ordinal=i.ordinal, label=i.label, kind=i.kind, snippet=i.snippet) for i in rows]
+    total = session.execute(text(f'SELECT COUNT(*) {where}'), params).scalar()
+    return sections, total

@@ -32,3 +32,28 @@ class DocSearchResponse:
 @dataclasses.dataclass
 class DocStatisticsResponse:
     statistics: dict = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass
+class DocSectionsOutlineResponse:
+    sections: list = dataclasses.field(default_factory=list)
+    total_size: int = 0
+
+
+@dataclasses.dataclass
+class DocSectionsReadResponse:
+    sections: list = dataclasses.field(default_factory=list)
+    next_ordinal: Optional[int] = None
+
+
+@dataclasses.dataclass
+class DocSectionSearchRequest:
+    search_str: str
+    limit: int = 20
+    offset: int = 0
+
+
+@dataclasses.dataclass
+class DocSectionSearchResponse:
+    sections: list = dataclasses.field(default_factory=list)
+    totals: dict = dataclasses.field(default_factory=dict)

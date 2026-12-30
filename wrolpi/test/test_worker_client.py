@@ -6,6 +6,7 @@ import uuid
 from http import HTTPStatus
 
 import pytest
+from aiohttp import web
 
 from worker.hardware import Engine, Gpu, LEGACY
 from worker.models import model_directory
@@ -153,6 +154,35 @@ async def test_worker_url_edited_by_hand(async_client, test_wrolpi_config, audio
     get_wrolpi_config().worker_url = 'http://user:secret@192.0.2.5:8090'
     with pytest.raises(WorkerNotConfigured, match='user name or password'):
         await worker_client.transcribe(audio)
+
+
+async def test_worker_redirect_is_not_followed(async_client, test_wrolpi_config):
+    """The server at the Worker's URL cannot send this WROLPi's requests somewhere else."""
+    followed = []
+
+    async def redirect(_):
+        raise web.HTTPFound('/elsewhere')
+
+    async def elsewhere(_):
+        followed.append(True)
+        return web.json_response(dict(ready=True))
+
+    app = web.Application()
+    app.add_routes([web.get('/status', redirect), web.get('/elsewhere', elsewhere)])
+    runner = web.AppRunner(app)
+    await runner.setup()
+    try:
+        site = web.TCPSite(runner, '127.0.0.1', 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        get_wrolpi_config().worker_url = f'http://127.0.0.1:{port}'
+        with pytest.raises(WorkerError, match='The Worker answered 302'):
+            await worker_client.get_worker_status()
+        request, response = await async_client.get('/api/worker/status')
+        assert response.json['status'] is None and response.json['error'] == 'The Worker answered 302'
+    finally:
+        await runner.cleanup()
+    assert followed == []
 
 
 async def test_worker_status_api_not_configured(async_client, test_wrolpi_config):

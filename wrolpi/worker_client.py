@@ -113,9 +113,14 @@ def describe_worker_status(status: dict) -> dict:
 
 
 async def _http(method: str, url: str, params: dict, data, timeout: int) -> Tuple[int, object]:
-    """One HTTP request; returns (status, the JSON body)."""
+    """One HTTP request; returns (status, the JSON body).
+
+    A redirect is never followed: a Worker does not redirect, and the server at that URL must not choose where
+    this WROLPi's requests go."""
     async with aiohttp_session(timeout) as session:
-        async with session.request(method, url, params=params, data=data) as response:
+        async with session.request(method, url, params=params, data=data, allow_redirects=False) as response:
+            if 300 <= response.status < 400:
+                return response.status, None
             return response.status, await response.json(content_type=None)
 
 
@@ -134,7 +139,7 @@ async def worker_request(method: str, path: str, params: dict = None, data=None,
         raise WorkerUnreachable(f'Cannot reach the Worker at {url}: {e or type(e).__name__}') from e
     if status == HTTPStatus.NOT_FOUND:
         raise WorkerJobLost()
-    if status >= 400 or not isinstance(body, dict):
+    if status >= 300 or not isinstance(body, dict):
         error = body.get('error') if isinstance(body, dict) else None
         raise WorkerError(error or f'The Worker answered {status}')
     return body

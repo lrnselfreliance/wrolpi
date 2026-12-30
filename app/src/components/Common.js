@@ -135,6 +135,8 @@ export function isoDatetimeToAgoPopup(dt, short = true) {
 }
 
 export function secondsToHMS(totalSeconds) {
+    // A file's length can have a fraction; each part is two digits, so only whole seconds are shown.
+    totalSeconds = Math.floor(totalSeconds);
     let hours = Math.floor(totalSeconds / 3600);
     totalSeconds -= hours * 3600;
     let minutes = Math.floor(totalSeconds / 60);

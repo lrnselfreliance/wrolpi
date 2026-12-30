@@ -5,7 +5,8 @@ from unittest.mock import patch
 
 import pytest
 
-from modules.docs.models import Doc
+from modules.docs import _replace_doc_sections
+from modules.docs.models import Doc, DocSection
 from modules.docs.test.test_lib import _make_doc_with_sections
 from wrolpi.conftest import production_like_sessions
 from wrolpi.db import get_db_session
@@ -430,6 +431,21 @@ async def test_doc_sections_of_a_doc_without_sections(async_client, test_session
     request, response = await async_client.get(f'/api/docs/{fg.id}/sections/1')
     assert response.json['sections'] == []
 
+    # Its indexed text is searched as that one section.
+    body = json.dumps(dict(search_str='letter'))
+    request, response = await async_client.post(f'/api/docs/{fg.id}/sections/search', content=body)
+    assert response.status_code == HTTPStatus.OK, response.json
+    assert response.json['totals'] == dict(sections=1)
+    assert [(i['ordinal'], i['label'], i['kind']) for i in response.json['sections']] == [(0, None, 'text')]
+    assert '[[WROLPI_HL]]letter[[/WROLPI_HL]]' in response.json['sections'][0]['snippet']
+    # The title of the file is not its text.
+    request, response = await async_client.post(f'/api/docs/{fg.id}/sections/search',
+                                                content=json.dumps(dict(search_str='docx')))
+    assert response.json == dict(sections=[], totals=dict(sections=0))
+    request, response = await async_client.post(f'/api/docs/{fg.id}/sections/search',
+                                                content=json.dumps(dict(search_str='letter', offset=1)))
+    assert response.json == dict(sections=[], totals=dict(sections=1))
+
     # A Doc with no text at all has no sections.
     fg.d_text = None
     test_session.commit()
@@ -480,3 +496,21 @@ async def test_doc_sections_search(async_client, test_session, test_directory):
     assert response.status_code == HTTPStatus.BAD_REQUEST
     request, response = await async_client.post(f'/api/docs/{fg.id}/sections/search', content=json.dumps(dict()))
     assert response.status_code == HTTPStatus.BAD_REQUEST
+
+
+@pytest.mark.asyncio
+async def test_doc_sections_size_matches_content(async_client, test_session, test_directory):
+    """The size the outline gives for a section is the length of the text a read returns, even if the extracted
+    text had a NUL character."""
+    fg, doc = _make_doc_with_sections(test_session, test_directory, 'nul.epub', 'application/epub+zip', [])
+    _replace_doc_sections(test_session, doc, [
+        DocSection(kind='epub_spine', ordinal=0, label='Chapter 1', content='hello\x00world')])
+    test_session.commit()
+
+    request, response = await async_client.get(f'/api/docs/{fg.id}/sections')
+    outline = response.json
+    request, response = await async_client.get(f'/api/docs/{fg.id}/sections/0')
+    content = response.json['sections'][0]['content']
+    assert '\x00' not in content
+    assert outline['sections'][0]['size'] == response.json['sections'][0]['size'] == len(content) == 11
+    assert outline['total_size'] == 11

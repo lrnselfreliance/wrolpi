@@ -620,10 +620,28 @@ def read_doc_sections(session: Session, file_group_id: int, ordinal: int,
     return dict(sections=sections, next_ordinal=next_ordinal)
 
 
+def _search_doc_indexed_text(session: Session, file_group_id: int, search_str: str,
+                             offset: int = 0) -> tuple[List[dict], int]:
+    """Search the one `text` section of a Doc without sections: the text its FileGroup was indexed with."""
+    match = fts.translate_websearch(search_str, ('d_text',))
+    row = session.execute(text('''
+        SELECT snippet(file_group_fts, 3, '[[WROLPI_HL]]', '[[/WROLPI_HL]]', '…', 20) AS snippet
+        FROM file_group_fts
+        WHERE file_group_fts MATCH :q AND rowid = :file_group_id
+    '''), dict(q=match, file_group_id=file_group_id)).first()
+    if row is None:
+        return [], 0
+    sections = [] if offset else [dict(ordinal=0, label=None, kind=TEXT_SECTION_KIND, snippet=row.snippet)]
+    return sections, 1
+
+
 def search_doc_sections(session: Session, file_group_id: int, search_str: str, limit: int = 20,
                         offset: int = 0) -> tuple[List[dict], int]:
     """Search the text of one Doc.  Returns its matching sections, the best match first, each with a snippet of
-    the match (highlighted with the `[[WROLPI_HL]]` markers), and how many sections match."""
+    the match (highlighted with the `[[WROLPI_HL]]` markers), and how many sections match.
+
+    The sections are those the outline and read give, so a Doc without sections is searched as its one `text`
+    section."""
     doc_id = _get_doc_id(session, file_group_id)
     match = fts.translate_websearch(search_str)
     if match is None:
@@ -635,7 +653,7 @@ def search_doc_sections(session: Session, file_group_id: int, search_str: str, l
     first_id, last_id = session.execute(
         text('SELECT MIN(id), MAX(id) FROM doc_section WHERE doc_id = :doc_id'), dict(doc_id=doc_id)).one()
     if first_id is None:
-        return [], 0
+        return _search_doc_indexed_text(session, file_group_id, search_str, offset)
 
     params = dict(q=match, doc_id=doc_id, first_id=first_id, last_id=last_id)
     where = '''

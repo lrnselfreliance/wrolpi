@@ -58,6 +58,7 @@ class SettingsResponse:
     throttle_on_startup: bool
     timezone: Optional[str]
     version: str
+    worker_url: Optional[str]
     wrol_mode: bool
     archive_destination: str = 'archive/%(domain_tag)s/%(domain)s'
     map_destination: str = 'map'
@@ -115,6 +116,8 @@ class SettingsRequest:
     throttle_on: Optional[bool] = None
     throttle_on_startup: Optional[bool] = None
     videos_destination: Optional[str] = None
+    # An empty string clears it.
+    worker_url: Optional[str] = None
     wrol_mode: Optional[bool] = None
     zims_destination: Optional[str] = None
     require_cookies_unlocked: Optional[bool] = None

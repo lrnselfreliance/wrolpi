@@ -42,6 +42,7 @@ from wrolpi.jobs import jobs_bp
 from wrolpi.log_levels import int_to_name
 from wrolpi.speedtest import speedtest_bp
 from wrolpi.sync.api import sync_bp
+from wrolpi.worker_client import worker_bp, normalize_worker_url
 from wrolpi.sync.config import get_sync_config
 from wrolpi.tags import Tag
 from wrolpi.vars import DOCKERIZED, IS_RPI, IS_RPI4, IS_RPI5, API_HOST, API_PORT, API_WORKERS, API_DEBUG, \
@@ -75,6 +76,7 @@ api_app.blueprint(jobs_bp)
 api_app.blueprint(map_bp)
 api_app.blueprint(repos_bp)
 api_app.blueprint(speedtest_bp)
+api_app.blueprint(worker_bp)
 api_app.blueprint(sync_bp)
 api_app.blueprint(torrents_bp)
 api_app.blueprint(videos_bp)
@@ -215,6 +217,7 @@ def get_settings(_: Request):
         'throttle_on_startup': wrolpi_config.throttle_on_startup,
         'version': __version__,
         'videos_destination': wrolpi_config.videos_destination,
+        'worker_url': wrolpi_config.worker_url,
         'wrol_mode': wrolpi_config.wrol_mode,
         'zims_destination': wrolpi_config.zims_destination,
         'require_cookies_unlocked': wrolpi_config.require_cookies_unlocked,
@@ -309,6 +312,13 @@ async def update_settings(_: Request, body: schema.SettingsRequest):
             new_config['repos_destination'] = wrolpi_config.default_config['repos_destination']
         elif error := validate_repos_destination(body.repos_destination):
             raise InvalidConfig(error)
+
+    # The Worker's URL; an empty string clears it.
+    if body.worker_url is not None:
+        try:
+            new_config['worker_url'] = normalize_worker_url(body.worker_url)
+        except ValueError as e:
+            raise InvalidConfig(str(e))
 
     # Validate timezone if provided; empty string clears it.
     if body.timezone is not None:

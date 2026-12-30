@@ -153,6 +153,26 @@ def read_captions_with_timestamps(caption_path: Path) -> Optional[List[dict]]:
     return None
 
 
+def format_vtt_timestamp(seconds: float) -> str:
+    """Seconds as a WebVTT timestamp: 3661.5 -> 01:01:01.500"""
+    milliseconds = max(0, round(seconds * 1000))
+    hours, milliseconds = divmod(milliseconds, 3_600_000)
+    minutes, milliseconds = divmod(milliseconds, 60_000)
+    seconds, milliseconds = divmod(milliseconds, 1000)
+    return f'{hours:02d}:{minutes:02d}:{seconds:02d}.{milliseconds:03d}'
+
+
+def segments_to_vtt(segments: List[dict]) -> str:
+    """A WebVTT file of transcribed segments, each {start, end, text} with times in seconds."""
+    cues = []
+    for segment in segments:
+        # A cue ends at a blank line, and "-->" may only be in its timing line.
+        text = ' '.join(segment['text'].split()).replace('-->', '->')
+        if text:
+            cues.append(f'{format_vtt_timestamp(segment["start"])} --> {format_vtt_timestamp(segment["end"])}\n{text}\n')
+    return 'WEBVTT\n\n' + '\n'.join(cues)
+
+
 def extract_captions(path: pathlib.Path) -> str | None:
     """Extract captions that are embedded in a video file."""
     with tempfile.TemporaryDirectory() as directory:

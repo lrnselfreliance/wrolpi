@@ -22,7 +22,7 @@ from .errors import InvalidArchive
 
 logger = logger.getChild(__name__)
 
-__all__ = ['Archive']
+__all__ = ['Archive', 'delete_domain_without_archives']
 
 MATCH_URL = re.compile(r'^\s+?url:\s+?(http.*)', re.MULTILINE)
 MATCH_DATE = re.compile(r'^\s+?saved date:\s+?(.*)', re.MULTILINE)
@@ -61,6 +61,30 @@ def parse_singlefile_saved_date(saved_date: str) -> Optional[datetime]:
         return datetime.strptime(' '.join(parts[:6]), '%a %b %d %Y %H:%M:%S GMT%z').astimezone(pytz.UTC)
     except ValueError:
         return None
+
+
+def delete_domain_without_archives(session: Session, collection: Collection) -> bool:
+    """Delete a Domain which has no Archives, and its directory if that is empty.
+
+    `FileGroup.delete` keeps a Collection's directory, so a deleted Domain's directory is removed here.  Only an
+    empty directory inside the media directory is removed.
+
+    @return: True if the Domain was deleted."""
+    if collection.kind != 'domain':
+        return False
+    if session.query(Archive).filter_by(collection_id=collection.id).count() > 0:
+        return False
+
+    directory = collection.directory
+    session.delete(collection)
+    if directory and get_media_directory() in directory.parents:
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
+        else:
+            session.query(Directory).filter(Directory.path == directory).delete(synchronize_session=False)
+    return True
 
 
 class Archive(Base, ModelHelper):
@@ -192,22 +216,8 @@ class Archive(Base, ModelHelper):
         collection = self.collection
         session.delete(self)
 
-        if collection and collection.kind == 'domain':
-            # Delete a domain collection if it has no Archives.
-            remaining_archives = session.query(Archive).filter_by(collection_id=collection.id).count()
-            if remaining_archives == 0:
-                directory = collection.directory
-                session.delete(collection)
-                # `FileGroup.delete` keeps a Collection's directory, so the Domain's is removed here.  Only an
-                # empty directory inside the media directory is removed.
-                if directory and get_media_directory() in directory.parents:
-                    try:
-                        directory.rmdir()
-                    except OSError:
-                        pass
-                    else:
-                        session.query(Directory).filter(Directory.path == directory).delete(
-                            synchronize_session=False)
+        if collection:
+            delete_domain_without_archives(session, collection)
 
     @property
     def history(self) -> Iterable[Base]:

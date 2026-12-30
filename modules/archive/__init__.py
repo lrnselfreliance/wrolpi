@@ -456,6 +456,7 @@ async def archive_modeler(progress_callback: Callable[[int], None] = None):
 @register_refresh_cleanup
 @limit_concurrent(1)
 def archive_cleanup():
+    deleted = False
     with get_db_session(commit=True) as session:
         # Remove any domain Collections without any Archives.
         # Get all collection_ids that have archives
@@ -465,6 +466,10 @@ def archive_cleanup():
             if collection.id not in collection_ids:
                 logger.info(f'Deleting empty domain collection: {collection.name}')
                 session.delete(collection)
+                deleted = True
+    if deleted:
+        # The config must not list a Domain the database no longer has.
+        lib.save_domains_config.activate_switch()
 
 
 def get_title(path):

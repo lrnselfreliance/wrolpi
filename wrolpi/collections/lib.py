@@ -8,7 +8,7 @@ import pathlib
 from typing import List, Optional, Dict
 
 from sqlalchemy import func
-from sqlalchemy.orm import Query, Session
+from sqlalchemy.orm import Query, Session, joinedload
 
 from wrolpi import flags
 from wrolpi.common import get_media_directory, logger, get_relative_to_media_directory, TRACE_LEVEL, background_task
@@ -842,9 +842,15 @@ def delete_collection(
     if collection.kind == 'domain':
         # Local import to avoid circular import: collections -> archive -> collections
         from modules.archive.models import Archive
-        archives = session.query(Archive).filter_by(collection_id=collection_id).all()
+        archives = session.query(Archive).filter_by(collection_id=collection_id) \
+            .options(joinedload(Archive.file_group)).all()
         for archive in archives:
             archive.collection_id = None
+            # An orphaned Archive must not report a Domain in its data; the UI links to a Domain from it.
+            # Only the domain is replaced, so that an Archive with missing files cannot fail the delete.
+            data = archive.file_group.data
+            if data and data.get('domain'):
+                archive.file_group.data = {**data, 'domain': None}
         session.flush()
 
     # Orphan child Videos and delete Channel if this is a channel collection

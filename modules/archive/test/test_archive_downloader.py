@@ -20,11 +20,12 @@ from modules.archive import (
     archive_downloader,
 )
 from modules.archive.conftest import make_test_ctx
-from modules.archive.lib import write_archive_files
+from modules.archive.lib import get_archive_downloader_config, write_archive_files
 from modules.archive.models import Archive
 from modules.archive.test.test_lib import make_fake_archive_result
 from wrolpi.cmd import CommandResult
 from wrolpi.collections import Collection
+from wrolpi.common import get_wrolpi_config
 from wrolpi.downloader import Download, DownloadResult
 from wrolpi.errors import UnrecoverableDownloadError
 from wrolpi.vars import PROJECT_DIR
@@ -367,3 +368,91 @@ async def test_download_records_sha256(async_client, test_session, test_director
                 for path in archive.file_group.my_paths() if path != readability_json_path}
     assert set(expected) == {'.html', '.readability.html', '.readability.txt', '.png'}
     assert wrolpi['sha256'] == expected
+
+
+def _domains(session):
+    return session.query(Collection).filter_by(kind='domain').all()
+
+
+def test_prepare_does_not_create_domain(test_session, test_directory):
+    """prepare_download for a host without a Domain creates no Domain, and routes the archive to the directory
+    the Domain will use."""
+    download = Download(url='https://example.com/some-article', downloader='archive', settings={})
+
+    prepared = archive_downloader.prepare_download(test_session, download)
+    test_session.commit()
+
+    assert _domains(test_session) == []
+    assert prepared.destination == test_directory / 'archive/example.com'
+    assert prepared.destination == Collection(name='example.com', kind='domain').format_destination()
+
+
+@pytest.mark.asyncio
+async def test_prepare_new_domain_uses_archive_destination(async_client, test_session, test_directory,
+                                                           test_wrolpi_config):
+    """Without a Domain, prepare_download formats the destination from the configured archive_destination."""
+    get_wrolpi_config().archive_destination = 'library/%(domain)s/pages'
+    download = Download(url='https://example.com/some-article', downloader='archive', settings={})
+
+    prepared = archive_downloader.prepare_download(test_session, download)
+
+    assert _domains(test_session) == []
+    assert prepared.destination == test_directory / 'library/example.com/pages'
+
+
+@pytest.mark.parametrize('archive_destination,expected', [
+    (None, 'archive/example.com'),
+    ('library/%(domain)s/pages', 'library/example.com/pages'),
+])
+@pytest.mark.asyncio
+async def test_download_creates_domain_at_finalize(async_client, test_session, test_directory, test_wrolpi_config,
+                                                   monkeypatch, archive_destination, expected):
+    """A successful download of a new host creates one Domain when it is finalized: its directory is where the
+    files were written, its file_format is the current one, and it does not need reorganization."""
+    if archive_destination:
+        get_wrolpi_config().archive_destination = archive_destination
+    singlefile, readability, screenshot = make_fake_archive_result()
+
+    async def mock_request_archive(url, compress=False):
+        return singlefile, readability, screenshot
+
+    monkeypatch.setattr(modules.archive, 'request_archive', mock_request_archive)
+
+    download = Download(url='https://example.com/x', downloader='archive', settings={})
+    prepared = archive_downloader.prepare_download(test_session, download)
+    test_session.commit()
+    assert _domains(test_session) == []
+
+    executed = await archive_downloader.execute_download(prepared, make_test_ctx())
+    assert _domains(test_session) == []
+
+    archive_downloader.finalize_download(test_session, download, executed)
+    test_session.commit()
+
+    collection, = _domains(test_session)
+    archive = test_session.query(Archive).one()
+    assert archive.collection_id == collection.id
+    assert collection.directory == test_directory / expected
+    assert archive.singlefile_path.is_relative_to(collection.directory)
+    assert collection.file_format == get_archive_downloader_config().file_name_format
+    assert collection.needs_reorganization is False
+
+
+@pytest.mark.asyncio
+async def test_failed_download_leaves_no_domain(async_client, test_session, test_directory, monkeypatch):
+    """A download of a new host whose capture fails leaves no Domain behind."""
+
+    async def mock_request_archive(url, compress=False):
+        raise RuntimeError('capture failed')
+
+    monkeypatch.setattr(modules.archive, 'request_archive', mock_request_archive)
+
+    download = Download(url='https://example.com/x', downloader='archive', settings={})
+    prepared = archive_downloader.prepare_download(test_session, download)
+    test_session.commit()
+
+    with pytest.raises(RuntimeError):
+        await archive_downloader.execute_download(prepared, make_test_ctx())
+
+    test_session.expire_all()
+    assert _domains(test_session) == []

@@ -370,15 +370,12 @@ def delete_file_groups(session: Session, file_group_ids: List[int], force: bool 
     if archive_collection_ids:
         # Flush so the FK CASCADE has removed the Archive rows before we count remaining.
         session.flush()
-        from modules.archive.models import Archive
+        from modules.archive.models import delete_domain_without_archives
         from wrolpi.collections.models import Collection
         for collection_id in archive_collection_ids:
             collection = session.query(Collection).filter_by(id=collection_id, kind='domain').one_or_none()
-            if collection is None:
-                continue
-            remaining = session.query(Archive).filter_by(collection_id=collection_id).count()
-            if remaining == 0:
-                session.delete(collection)
+            if collection is not None:
+                delete_domain_without_archives(session, collection)
 
     if had_tagged:
         save_tags_config.activate_switch()

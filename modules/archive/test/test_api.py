@@ -10,7 +10,7 @@ from wrolpi.collections import Collection
 from wrolpi.common import get_relative_to_media_directory
 from wrolpi.conftest import production_like_sessions
 from wrolpi.db import get_db_session
-from wrolpi.files.models import FileGroup
+from wrolpi.files.models import Directory, FileGroup
 from wrolpi.tags import Tag
 from wrolpi.test.common import skip_ci, skip_macos
 
@@ -583,6 +583,41 @@ async def test_archive_browsers_endpoint_dockerized(async_client):
         assert response.json['browsers'] == []
         assert response.json['available'] is False
         assert 'message' in response.json
+
+
+@pytest.mark.asyncio
+async def test_delete_groups_removes_empty_domain_directory(async_client, test_session, archive_factory):
+    """Deleting the last Archives of a Domain with the unified delete endpoint deletes the Domain, and the directory
+    the Domain leaves empty."""
+    archive1 = archive_factory('example.com', 'https://example.com/1')
+    archive2 = archive_factory('example.com', 'https://example.com/2')
+    kept = archive_factory('example.org', 'https://example.org/1')
+    test_session.commit()
+    domain_directory = archive1.collection.directory
+    kept_directory = kept.collection.directory
+    other = kept_directory / 'notes.txt'
+    other.write_text('keep me')
+    for directory in (domain_directory, kept_directory):
+        test_session.add(Directory(path=directory, name=directory.name))
+    test_session.commit()
+
+    # The Domain still has an Archive, so its directory is kept.
+    body = json.dumps({'file_group_ids': [archive1.file_group_id]})
+    request, response = await async_client.post('/api/files/delete_groups', content=body)
+    assert response.status_code == HTTPStatus.NO_CONTENT
+    assert test_session.query(Collection).filter_by(kind='domain').count() == 2
+    assert domain_directory.is_dir()
+
+    body = json.dumps({'file_group_ids': [archive2.file_group_id, kept.file_group_id]})
+    request, response = await async_client.post('/api/files/delete_groups', content=body)
+    assert response.status_code == HTTPStatus.NO_CONTENT
+    assert test_session.query(Collection).filter_by(kind='domain').count() == 0
+    assert not domain_directory.exists()
+    assert test_session.query(Directory).filter_by(path=domain_directory).count() == 0
+    # A directory which still has a file is kept, along with its row.
+    assert other.read_text() == 'keep me'
+    assert test_session.query(Directory).filter_by(path=kept_directory).count() == 1
+    assert domain_directory.parent.is_dir()
 
 
 @pytest.mark.asyncio

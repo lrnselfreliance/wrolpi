@@ -1496,7 +1496,12 @@ export function useTitle(title) {
     }, [title]);
 }
 
-export function DirectorySearch({onSelect, value, disabled, required, ...props}) {
+/**
+ * `onSelect` receives the directory when a suggestion is chosen or the field loses focus.  With
+ * `commitOnChange` it also receives every typed value, so a form which requires the directory is
+ * ready while the field still has focus.
+ */
+export function DirectorySearch({onSelect, value, disabled, required, commitOnChange = false, ...props}) {
     const {
         directoryName,
         setDirectoryName,
@@ -1548,6 +1553,9 @@ export function DirectorySearch({onSelect, value, disabled, required, ...props})
 
     const handleSearchChange = (value) => {
         setDirectoryName(value);
+        if (commitOnChange && onSelect) {
+            onSelect(value);
+        }
     }
 
     const handleResultSelect = (result) => {

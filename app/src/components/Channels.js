@@ -353,10 +353,20 @@ export function ChannelNewPage() {
         setMessageContent(message);
     }
 
+    // The API strips the name and directory, so one of only whitespace is empty.
+    const name = _.trim(channel?.name);
+    const directory = _.trim(channel?.directory);
+    const ready = form.ready && Boolean(name) && Boolean(directory);
+
     const handleSubmit = async () => {
+        // A required field is empty or a field is invalid: the request can only be refused.
+        if (!ready) {
+            return;
+        }
+
         const body = {
-            name: channel.name,
-            directory: channel.directory,
+            name,
+            directory,
             url: channel.url,
             download_missing_data: channel.download_missing_data,
             tag_name: _.isEmpty(channel.tag_name) ? null : channel.tag_name[0],
@@ -450,6 +460,7 @@ export function ChannelNewPage() {
                             name='directory'
                             path='directory'
                             required={true}
+                            commitOnChange={true}
                         />
                     </Grid.Col>
                     <Grid.Col span={12}>
@@ -474,7 +485,7 @@ export function ChannelNewPage() {
                                 role='primary'
                                 size='big'
                                 onClick={handleSubmit}
-                                disabled={form.disabled}
+                                disabled={form.disabled || !ready}
                                 obeyWROLMode={true}
                             >Save</APIButton>
                         </div>

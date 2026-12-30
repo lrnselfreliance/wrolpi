@@ -121,6 +121,17 @@ async def test_list_files_api(test_session, async_client, make_files_structure, 
 
 
 @pytest.mark.asyncio
+async def test_list_files_api_unknown_directory(async_client, make_files_structure):
+    """Listing a directory which does not exist is answered with 404 UNKNOWN_DIRECTORY."""
+    make_files_structure(['archives/foo.txt'])
+
+    for directories in (['does not exist'], ['archives', 'archives/does not exist']):
+        request, response = await async_client.post('/api/files', content=json.dumps({'directories': directories}))
+        assert response.status_code == HTTPStatus.NOT_FOUND
+        assert response.json['code'] == 'UNKNOWN_DIRECTORY'
+
+
+@pytest.mark.asyncio
 async def test_list_files_api_hides_ds_store(test_session, async_client, make_files_structure, test_directory):
     """macOS metadata files (.DS_Store / ._.DS_Store) are never shown in the FileBrowser."""
     make_files_structure([

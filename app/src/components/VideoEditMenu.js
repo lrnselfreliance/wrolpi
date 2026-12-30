@@ -1,7 +1,9 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {
-    cancelJob, fetchTrimKeyframe, fetchVideoDownloadDefaults, getJob, transcodeVideo, trimVideo, updateVideo,
+    cancelJob, fetchTrimKeyframe, fetchVideoDownloadDefaults, generateVideoCaptions, getJob, transcodeVideo,
+    trimVideo, updateVideo,
 } from '../api';
+import {SettingsContext} from '../contexts/contexts';
 import {useWROLMode} from '../hooks/customHooks';
 import {
     Button, Confirm, Group, Icon, Menu, Modal, Progress, Radio, Select, Stack, Status, Text, Textarea, TextInput,
@@ -680,6 +682,79 @@ export function TrimModal({
 }
 
 /**
+ * Have the Worker transcribe one Video with Whisper and queue the Job (`onQueued(jobId)`), or show the given
+ * `job`.  A Video that has captions keeps them: nothing can be queued.
+ */
+export function CaptionsModal({open, onClose, fileGroupId, hasCaptions = false, job, jobId, onQueued, onCancelJob}) {
+    const wrolModeEnabled = useWROLMode();
+    const [language, setLanguage] = useState('');
+    const [submitting, setSubmitting] = useState(false);
+    const showJob = !!jobId;
+
+    useEffect(() => {
+        if (!open) {
+            setLanguage('');
+        }
+    }, [open]);
+
+    const handleGenerate = async () => {
+        setSubmitting(true);
+        try {
+            const id = await generateVideoCaptions(fileGroupId, {language: language.trim().toLowerCase() || null});
+            onQueued(id);
+        } catch (e) {
+            // `generateVideoCaptions` told the user why.
+            console.error(e);
+        } finally {
+            setSubmitting(false);
+        }
+    };
+
+    return <Modal open={open} onClose={onClose} closeIcon size='small'>
+        <Modal.Header>Generate Captions</Modal.Header>
+        <Modal.Content>
+            <Stack gap='md'>
+                {!showJob && <>
+                    <Text size='sm'>
+                        The Worker listens to this video with Whisper and writes what is said as captions beside
+                        it.  The video itself is not changed.
+                    </Text>
+                    <TextInput
+                        label='Language (optional)'
+                        description='A code such as en, es or de.  Leave empty to have it detected.'
+                        value={language}
+                        maxLength={3}
+                        disabled={submitting || hasCaptions}
+                        onChange={e => setLanguage(e.target.value)}
+                    />
+                    {hasCaptions && <Text size='sm' c='var(--danger)'>
+                        This video already has captions; they are never replaced.
+                    </Text>}
+                    {wrolModeEnabled && <Text size='sm' c='var(--danger)'>
+                        Captions cannot be generated while WROL Mode is enabled.
+                    </Text>}
+                </>}
+                {showJob && <JobProgress job={job} onCancel={onCancelJob}/>}
+            </Stack>
+        </Modal.Content>
+        <Modal.Actions>
+            <Button role='cancel' style={{marginRight: 'auto'}} onClick={onClose}>
+                {showJob ? 'Close' : 'Cancel'}
+            </Button>
+            {!showJob && <Button
+                role='primary'
+                icon='closed captioning'
+                onClick={handleGenerate}
+                loading={submitting}
+                disabled={submitting || hasCaptions || !!wrolModeEnabled}
+            >
+                Generate
+            </Button>}
+        </Modal.Actions>
+    </Modal>
+}
+
+/**
  * Edit a Video's details.  The change is written to the Video's info json, so it survives a
  * refresh; a re-download of the Video's metadata will overwrite it.
  */
@@ -778,12 +853,12 @@ export function EditVideoModal({open, onClose, fileGroupId, videoFile, descripti
     </Modal>
 }
 
-const JOB_LABELS = {transcode: 'Transcode', trim: 'Trim'};
+const JOB_LABELS = {transcode: 'Transcode', trim: 'Trim', captions: 'Captions'};
 
 /**
- * The "Edit" dropdown on the Video page: Edit, Refresh, Transcode, Trim, Delete.  Holds this
- * video's one active Job (a transcode or a trim, never both); `onTranscodeComplete` fires when
- * either finishes, whether or not its modal is open.  `playerRef` is the page's <video>/<audio>,
+ * The "Edit" dropdown on the Video page: Edit, Refresh, Transcode, Trim, Generate Captions (when a
+ * Worker is configured), Delete.  Holds this video's one active Job (a transcode, a trim, or
+ * captions, never two); `onTranscodeComplete` fires when one finishes, whether or not its modal is open.  `playerRef` is the page's <video>/<audio>,
  * whose paused position is where a trim cuts.
  */
 export function VideoEditMenu({
@@ -791,8 +866,12 @@ export function VideoEditMenu({
                                   playerRef = null, initialJobId = null, initialJobKind = 'transcode',
                               }) {
     const wrolModeEnabled = useWROLMode();
+    // Captions are generated by a Worker; with none configured there is nothing to offer.
+    const {settings} = React.useContext(SettingsContext) || {};
+    const hasWorker = !!settings?.worker_url;
     const [editOpen, setEditOpen] = useState(false);
     const [transcodeOpen, setTranscodeOpen] = useState(false);
+    const [captionsOpen, setCaptionsOpen] = useState(false);
     // The player's position, length and source when Trim was chosen; null while closed.
     const [trimAt, setTrimAt] = useState(null);
     const [refreshing, setRefreshing] = useState(false);
@@ -802,7 +881,7 @@ export function VideoEditMenu({
     const [jobId, setJobId] = useState(initialJobId);
     const [jobKind, setJobKind] = useState(initialJobKind);
     const jobLabel = JOB_LABELS[jobKind];
-    const jobModalOpen = transcodeOpen || !!trimAt;
+    const jobModalOpen = transcodeOpen || !!trimAt || captionsOpen;
 
     const handleJobFinished = (finished) => {
         const warnings = finished.result?.warnings || [];
@@ -819,7 +898,8 @@ export function VideoEditMenu({
         } else if (finished.status === 'failed') {
             toast({
                 type: 'error', title: `${jobLabel} failed`, time: 10000,
-                description: `${finished.description}: ${finished.error || 'unknown error'}.  The original file was kept.`,
+                description: `${finished.description}: ${finished.error || 'unknown error'}.`
+                    + (jobKind === 'captions' ? '' : '  The original file was kept.'),
             });
         } else if (finished.status === 'cancelled') {
             const kept = jobKind === 'trim'
@@ -842,6 +922,7 @@ export function VideoEditMenu({
         setJobId(null);
         setTranscodeOpen(false);
         setTrimAt(null);
+        setCaptionsOpen(false);
     };
     const {job, cancel} = useJob(jobId, handleJobFinished, handleJobLost);
 
@@ -857,6 +938,7 @@ export function VideoEditMenu({
     const handleJobModalClose = () => {
         setTranscodeOpen(false);
         setTrimAt(null);
+        setCaptionsOpen(false);
         if (isJobFinished(job)) {
             setJobId(null);
         }
@@ -905,6 +987,8 @@ export function VideoEditMenu({
     const working = !!jobId && !isJobFinished(job);
     const transcoding = working && jobKind === 'transcode';
     const trimming = working && jobKind === 'trim';
+    const captioning = working && jobKind === 'captions';
+    const hasCaptions = (video?.caption_files || []).length > 0;
 
     return <>
         <Menu position='bottom-start' withinPortal>
@@ -929,18 +1013,26 @@ export function VideoEditMenu({
                 <Menu.Item
                     leftSection={<Icon name='film'/>}
                     onClick={() => setTranscodeOpen(true)}
-                    disabled={!(isVideo || isAudio) || trimming || (!!wrolModeEnabled && !transcoding)}
+                    disabled={!(isVideo || isAudio) || trimming || captioning || (!!wrolModeEnabled && !transcoding)}
                 >
                     {transcoding ? 'Transcoding...' : 'Transcode...'}
                 </Menu.Item>
                 <Menu.Item
                     leftSection={<Icon name='cut'/>}
                     onClick={trimming ? () => setTrimAt(trimAt || {}) : handleTrimOpen}
-                    disabled={!(isVideo || isAudio) || !playerRef || transcoding
+                    disabled={!(isVideo || isAudio) || !playerRef || transcoding || captioning
                         || (!!wrolModeEnabled && !trimming)}
                 >
                     {trimming ? 'Trimming...' : 'Trim...'}
                 </Menu.Item>
+                {hasWorker && <Menu.Item
+                    leftSection={<Icon name='closed captioning'/>}
+                    onClick={() => setCaptionsOpen(true)}
+                    disabled={!(isVideo || isAudio) || transcoding || trimming
+                        || (!!wrolModeEnabled && !captioning)}
+                >
+                    {captioning ? 'Generating Captions...' : 'Generate Captions...'}
+                </Menu.Item>}
                 <Menu.Divider/>
                 <Menu.Item
                     color='var(--danger)'
@@ -974,6 +1066,16 @@ export function VideoEditMenu({
             job={jobKind === 'trim' ? job : null}
             jobId={jobKind === 'trim' ? jobId : null}
             onQueued={queueJob('trim')}
+            onCancelJob={cancel}
+        />
+        <CaptionsModal
+            open={captionsOpen}
+            onClose={handleJobModalClose}
+            fileGroupId={videoFile?.id}
+            hasCaptions={hasCaptions}
+            job={jobKind === 'captions' ? job : null}
+            jobId={jobKind === 'captions' ? jobId : null}
+            onQueued={queueJob('captions')}
             onCancelJob={cancel}
         />
         <EditVideoModal

@@ -268,6 +268,37 @@ export async function transcodeVideo(fileGroupId, {
     return data['job_id'];
 }
 
+export async function generateVideoCaptions(fileGroupId, {language = null} = {}) {
+    // Queues a Job which has the Worker transcribe the video; returns the job id.  Watch it with `getJob`.
+    const response = await apiPost(`${VIDEOS_API}/${fileGroupId}/captions`, {language: language || null});
+    if (!response.ok) {
+        const message = await getErrorMessage(response, 'Unable to queue the captions.  See server logs.');
+        toast({type: 'error', title: 'Failed to generate captions', description: message, time: 5000});
+        throw new Error(message);
+    }
+    const data = await response.json();
+    return data['job_id'];
+}
+
+export async function getWorkerStatus() {
+    // {url, status, error}: `status` is null when no Worker is configured, or it cannot be reached (`error`).
+    const response = await apiGet(`${API_URI}/worker/status`);
+    if (!response.ok) {
+        throw new Error(await getErrorMessage(response, 'Could not get the Worker status.'));
+    }
+    return await response.json();
+}
+
+export async function downloadWorkerModel(model) {
+    const response = await apiPost(`${API_URI}/worker/models/${encodeURIComponent(model)}/download`);
+    if (!response.ok) {
+        const message = await getErrorMessage(response, 'The Worker could not start the download.');
+        toast({type: 'error', title: 'Failed to download the model', description: message, time: 5000});
+        throw new Error(message);
+    }
+    return (await response.json())['job'];
+}
+
 export async function fetchTrimKeyframe(fileGroupId, seconds) {
     // The keyframe at or before `seconds`: where a trim which removes the start will really begin.
     const response = await apiGet(`${VIDEOS_API}/${fileGroupId}/keyframe?seconds=${encodeURIComponent(seconds)}`);
@@ -454,6 +485,7 @@ export async function getSettings() {
             timezone: content.timezone,
             version: content.version,
             videos_destination: content.videos_destination,
+            worker_url: content.worker_url,
             wrol_mode: content.wrol_mode,
             zims_destination: content.zims_destination,
         }

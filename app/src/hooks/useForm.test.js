@@ -157,8 +157,9 @@ describe('useForm', () => {
                 submitter,
             }));
 
-            // Force ready to false by adding a required field that's empty
-            act(() => {
+            // Force ready to false by adding a required field that's empty.  A field registers
+            // after the call which registered it returns, which an async act waits for.
+            await act(async () => {
                 result.current.getInputProps({name: 'required_field', required: true});
             });
 
@@ -841,13 +842,14 @@ describe('useForm', () => {
                 expect(customProps).toHaveProperty('data-path', 'tags');
             });
 
-            it('initializes undefined array fields to empty array', () => {
+            it('initializes undefined array fields to empty array', async () => {
                 const {result} = renderHook(() => useForm({
                     defaultFormData: {},
                     submitter: jest.fn(),
                 }));
 
-                act(() => {
+                // The default is applied after the call returns, which an async act waits for.
+                await act(async () => {
                     result.current.getCustomProps({name: 'newArray', type: 'array'});
                 });
 
@@ -1249,5 +1251,228 @@ describe('Form Components', () => {
                 'https://existing.example/\nhttps://dropped.example/\n'
             );
         });
+    });
+});
+
+describe('useForm with rendered fields', () => {
+    let consoleErrorSpy;
+    let consoleDebugSpy;
+
+    beforeEach(() => {
+        consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {
+        });
+        consoleDebugSpy = jest.spyOn(console, 'debug').mockImplementation(() => {
+        });
+    });
+
+    afterEach(() => {
+        consoleErrorSpy.mockRestore();
+        consoleDebugSpy.mockRestore();
+    });
+
+    // Every console.error call as one string, with React's format arguments included.
+    const loggedErrors = () => consoleErrorSpy.mock.calls.map(args => args.map(String).join(' '));
+    const errorsMatching = (pattern) => loggedErrors().filter(i => pattern.test(i));
+    const UPDATE_WHILE_RENDERING = /Cannot update a component/;
+    const CONTROLLED_INPUT = /should not be null|uncontrolled input|controlled input/;
+
+    /*
+     * React logs "Cannot update a component" once per rendering component name, so a test which
+     * asserts it is absent renders fields under a name no other test uses; with a shared name it
+     * could not fail after another test had.
+     */
+    const namedTextField = (displayName) => {
+        const Field = ({form, name, label, required = false}) => {
+            const [inputProps] = form.getInputProps({name, required});
+            return <label>{label}<input {...inputProps} value={inputProps.value ?? ''}/></label>;
+        };
+        Field.displayName = displayName;
+        return Field;
+    };
+
+    const namedArrayField = (displayName) => {
+        const Field = ({form, name}) => {
+            const [inputProps] = form.getCustomProps({name, type: 'array'});
+            return <span data-testid={name}>{JSON.stringify(inputProps.value)}</span>;
+        };
+        Field.displayName = displayName;
+        return Field;
+    };
+
+    // A form with a required `name`, an optional `note` and an array `tags`; none has a default.
+    function TestForm({
+                          submitter = jest.fn(), defaultFormData = {}, TextField = InputForm,
+                          ArrayField = namedArrayField('SharedArrayField'), children = null,
+                      }) {
+        const form = useForm({defaultFormData, submitter});
+        return <>
+            <TextField form={form} name='name' label='Name' required={true}/>
+            <TextField form={form} name='note' label='Note'/>
+            <ArrayField form={form} name='tags'/>
+            {children ? children(form) : null}
+            <button disabled={!form.ready} onClick={form.onSubmit}>Save</button>
+            <span data-testid='form-data'>{JSON.stringify(form.formData)}</span>
+        </>;
+    }
+
+    // Holds its own state, so opening it renders its field without the form's owner rendering.
+    function LateFields({form, Field}) {
+        const [open, setOpen] = React.useState(false);
+        return <>
+            <button onClick={() => setOpen(!open)}>Toggle Late</button>
+            {open && <Field form={form} name='extra' label='Extra' required={true}/>}
+        </>;
+    }
+
+    const saveButton = () => screen.getByRole('button', {name: 'Save'});
+    const nameInput = () => screen.getByLabelText(/Name/);
+    const toggleLate = async () => {
+        // The late field reaches the form in a microtask, which an async act waits for.
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', {name: 'Toggle Late'}));
+        });
+    };
+
+    /*
+     * This is the only test in this file which can catch React's null-value and
+     * uncontrolled-to-controlled warnings: React logs each of them once per test file.  No
+     * earlier test may render an <input> with a null value.
+     */
+    it('InputForm logs no controlled-input warning for a path without a value', async () => {
+        renderWithProviders(<TestForm/>);
+        expect(nameInput()).toHaveValue('');
+        fireEvent.change(nameInput(), {target: {value: 'abc'}});
+        await waitFor(() => expect(nameInput()).toHaveValue('abc'));
+
+        expect(errorsMatching(CONTROLLED_INPUT)).toEqual([]);
+    });
+
+    it('registers fields without updating the form owner during their render', async () => {
+        renderWithProviders(<TestForm TextField={namedTextField('MountTextField')}
+                                      ArrayField={namedArrayField('MountArrayField')}/>);
+        fireEvent.change(nameInput(), {target: {value: 'abc'}});
+        await waitFor(() => expect(saveButton()).toBeEnabled());
+
+        expect(errorsMatching(UPDATE_WHILE_RENDERING)).toEqual([]);
+    });
+
+    it('registers fields without updating the form owner during their render in StrictMode', async () => {
+        renderWithProviders(<React.StrictMode>
+            <TestForm TextField={namedTextField('StrictTextField')}
+                      ArrayField={namedArrayField('StrictArrayField')}/>
+        </React.StrictMode>);
+        await waitFor(() => expect(saveButton()).toBeDisabled());
+        fireEvent.change(nameInput(), {target: {value: 'abc'}});
+        await waitFor(() => expect(saveButton()).toBeEnabled());
+
+        expect(errorsMatching(UPDATE_WHILE_RENDERING)).toEqual([]);
+    });
+
+    it('is not ready while a required field is empty and ready once it is filled', async () => {
+        renderWithProviders(<TestForm/>);
+        await waitFor(() => expect(saveButton()).toBeDisabled());
+
+        fireEvent.change(nameInput(), {target: {value: 'abc'}});
+        await waitFor(() => expect(saveButton()).toBeEnabled());
+
+        fireEvent.change(nameInput(), {target: {value: ''}});
+        await waitFor(() => expect(saveButton()).toBeDisabled());
+    });
+
+    it('submits null for an untouched field and an empty array for an untouched array field', async () => {
+        const submitter = jest.fn();
+        renderWithProviders(<TestForm submitter={submitter}/>);
+        fireEvent.change(nameInput(), {target: {value: 'abc'}});
+        await waitFor(() => expect(saveButton()).toBeEnabled());
+
+        await act(async () => {
+            fireEvent.click(saveButton());
+        });
+
+        expect(submitter).toHaveBeenCalledTimes(1);
+        expect(submitter).toHaveBeenCalledWith({name: 'abc', note: null, tags: []});
+    });
+
+    it('gives an array field an empty array on its first render', () => {
+        const values = [];
+
+        function RecordingField({form}) {
+            const [inputProps] = form.getCustomProps({name: 'tags', type: 'array'});
+            values.push(inputProps.value);
+            return null;
+        }
+
+        renderWithProviders(<TestForm ArrayField={RecordingField}/>);
+
+        expect(values[0]).toEqual([]);
+    });
+
+    it('does not change the defaultFormData object it was given', async () => {
+        const defaultFormData = {name: 'abc', settings: {depth: 1}};
+
+        function NestedField({form}) {
+            const [inputProps] = form.getCustomProps({name: 'title', path: 'settings.title'});
+            return <span>{String(inputProps.value)}</span>;
+        }
+
+        renderWithProviders(<TestForm defaultFormData={defaultFormData}>
+            {form => <NestedField form={form}/>}
+        </TestForm>);
+        await waitFor(() => expect(screen.getByTestId('form-data')).toHaveTextContent(
+            JSON.stringify({name: 'abc', settings: {depth: 1, title: null}, note: null, tags: []})));
+
+        expect(defaultFormData).toEqual({name: 'abc', settings: {depth: 1}});
+    });
+
+    it.each([[null], [0], ['']])(
+        'gives a nested field its default when its parent is %p, and then stops rendering',
+        async (parent) => {
+            // An edited record can carry null where the form's defaults have an object.
+            const defaultFormData = {name: 'abc', settings: parent};
+
+            function NestedField({form}) {
+                const [inputProps] = form.getCustomProps({name: 'title', path: 'settings.title'});
+                return <span>{String(inputProps.value)}</span>;
+            }
+
+            renderWithProviders(<TestForm defaultFormData={defaultFormData}>
+                {form => <NestedField form={form}/>}
+            </TestForm>);
+            await waitFor(() => expect(screen.getByTestId('form-data')).toHaveTextContent(
+                JSON.stringify({name: 'abc', settings: {title: null}, note: null, tags: []})));
+
+            expect(errorsMatching(/Maximum update depth exceeded/)).toEqual([]);
+            expect(defaultFormData).toEqual({name: 'abc', settings: parent});
+        });
+
+    it('requires a field which mounts without the form owner rendering, and updates no owner during its render',
+        async () => {
+            const LateField = namedTextField('LateTextField');
+            renderWithProviders(<TestForm defaultFormData={{name: 'abc'}}>
+                {form => <LateFields form={form} Field={LateField}/>}
+            </TestForm>);
+            await waitFor(() => expect(saveButton()).toBeEnabled());
+
+            await toggleLate();
+            expect(saveButton()).toBeDisabled();
+            expect(screen.getByTestId('form-data')).toHaveTextContent('"extra":null');
+
+            fireEvent.change(screen.getByLabelText(/Extra/), {target: {value: 'more'}});
+            await waitFor(() => expect(saveButton()).toBeEnabled());
+
+            expect(errorsMatching(UPDATE_WHILE_RENDERING)).toEqual([]);
+        });
+
+    it('still requires a field after it unmounts', async () => {
+        renderWithProviders(<TestForm defaultFormData={{name: 'abc'}}>
+            {form => <LateFields form={form} Field={InputForm}/>}
+        </TestForm>);
+        await toggleLate();
+        expect(saveButton()).toBeDisabled();
+
+        await toggleLate();
+
+        expect(screen.queryByLabelText(/Extra/)).not.toBeInTheDocument();
+        expect(saveButton()).toBeDisabled();
     });
 });

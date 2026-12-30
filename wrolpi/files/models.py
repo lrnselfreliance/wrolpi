@@ -88,11 +88,12 @@ class FileGroup(ModelHelper, Base):
         # The expression leads so the index serves only that full scan: led by mimetype, SQLite chose it for mimetype
         # lookups (it has no ANALYZE row), which made the newest-videos page read and sort every video's row.
         Index('file_group_statistics_idx', text('json_array_length(files)'), 'mimetype', 'size'),
-        # Covers reading the published date, size, length, censored, and url of FileGroups looked up by id (a
-        # Channel's statistics, a Video's neighbors, the Video statistics): reading those rows themselves is a
+        # Covers reading the published date, size, length, censored, url, and download date of FileGroups looked up by
+        # id (a Channel's statistics, a Video's neighbors, the Video statistics): reading those rows themselves is a
         # scattered page per FileGroup.  SQLite prefers the rowid, so a query must name this index with INDEXED BY.
         # (url itself, not `url IS NOT NULL`: SQLite does not reliably read an indexed expression from the index.)
-        Index('file_group_published_size_length_idx', 'id', 'published_datetime', 'size', 'length', 'censored', 'url'),
+        Index('file_group_published_size_length_idx', 'id', 'published_datetime', 'size', 'length', 'censored', 'url',
+              'download_datetime'),
         # Covers what a full-text search reads of each match: its mimetype (the Videos search) and its date (the Archives
         # search, whose rank ties fall to the date).  Reading the matched rows themselves is a scattered page per match.
         # Small, unlike the index above, so a cold lookup stays near the last one.  SQLite prefers the rowid, so a query

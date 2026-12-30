@@ -815,6 +815,7 @@ export function CardPoster({to, file, overlay}) {
                 <div className='wrolpi-card-icon'>
                     {imageLabel}
                     <FileIcon file={file}/>
+                    {overlay}
                     <ViewProgress progress={file.progress}/>
                 </div>
             </PreviewLink>
@@ -824,6 +825,7 @@ export function CardPoster({to, file, overlay}) {
                 <div className='wrolpi-card-icon' onClick={() => navigate(to)}>
                     {imageLabel}
                     <FileIcon file={file}/>
+                    {overlay}
                     <ViewProgress progress={file.progress}/>
                 </div>
             </Link>

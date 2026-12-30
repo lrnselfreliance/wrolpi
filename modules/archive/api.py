@@ -162,12 +162,9 @@ async def singlefile_upload_switch_handler(url=None):
         # Get URL from singlefile to determine destination
         url = lib.get_url_from_singlefile(singlefile)
 
-        # Get/create domain collection and get/set its directory
-        destination = None
+        # The Domain is created when the Archive is registered, so a failed conversion leaves no Domain.
         with get_db_session(commit=True) as session:
-            collection = lib.get_or_create_domain_collection(session, url)
-            if collection:
-                destination = collection.get_or_set_directory(session)
+            destination = lib.get_domain_destination(session, url)
 
         archive = await lib.singlefile_to_archive(singlefile, destination=destination)
     except Exception as e:

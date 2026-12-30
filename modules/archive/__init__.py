@@ -33,6 +33,31 @@ logger = logger.getChild(__name__)
 
 __all__ = ['ArchiveDownloader', 'archive_downloader', 'model_archive']
 
+# The limits given to single-file.  A page which never stops requesting, or which waits on a
+# resource that never answers, is saved with what has loaded when a limit is reached.
+#
+# SINGLEFILE_MAX_SECONDS must stay below ArchiveDownloader.timeout: single-file must give up on a
+# page before it is killed, a killed single-file saves nothing.
+# Keep these in sync with docker/archive/main.py.
+#
+# How long single-file waits for the page to load (--browser-load-max-time).
+SINGLEFILE_LOAD_MAX_TIME_MS = 30_000
+# single-file loads the page again after a load timeout, waiting for less each time:
+# networkIdle, networkAlmostIdle, load, DOMContentLoaded (--browser-wait-until-fallback).
+SINGLEFILE_LOAD_ATTEMPTS = 4
+# How long single-file may take to save the loaded page (--browser-capture-max-time).  A page is
+# still using more memory when this is reached, do not wait longer.
+SINGLEFILE_CAPTURE_MAX_TIME_MS = 60_000
+# Starting and closing the browser, and writing the file.
+SINGLEFILE_TEARDOWN_SECONDS = 30
+SINGLEFILE_MAX_SECONDS = (SINGLEFILE_LOAD_ATTEMPTS * SINGLEFILE_LOAD_MAX_TIME_MS
+                          + SINGLEFILE_CAPTURE_MAX_TIME_MS) // 1000 + SINGLEFILE_TEARDOWN_SECONDS
+# How long single-file waits for one resource while saving the page; without it, a resource which
+# never answers uses all of the capture time and nothing is saved.  single-file has no command line
+# option for this, it is read from a settings file (--settings-file).
+SINGLEFILE_NETWORK_TIMEOUT_MS = 10_000
+SINGLEFILE_SETTINGS = {'profiles': {'__Default_Settings__': {'networkTimeout': SINGLEFILE_NETWORK_TIMEOUT_MS}}}
+
 
 @dataclass
 class PreparedArchive:
@@ -77,9 +102,7 @@ class ArchiveDownloader(Downloader, ABC):
         destination = pathlib.Path(settings['destination']) if settings.get('destination') else None
 
         if not destination:
-            collection = lib.get_or_create_domain_collection(session, download.url)
-            if collection:
-                destination = collection.get_or_set_directory(session)
+            destination = lib.get_domain_destination(session, download.url)
 
         return PreparedArchive(url=download.url, destination=destination, settings=settings)
 
@@ -190,12 +213,18 @@ class ArchiveDownloader(Downloader, ABC):
         download = download or Download(url=prepared.url)
 
         async def run_single_file(input_url: str, output_path: pathlib.Path, compress: bool):
+            # The settings file is deleted with the directory of the capture.
+            settings_path = output_path.parent / 'singlefile-settings.json'
+            settings_path.write_text(json.dumps(SINGLEFILE_SETTINGS))
             cmd = ('/usr/bin/nice', '-n15',  # Nice above map importing, but very low priority.
                    *runtime,
                    '--browser-executable-path', str(browser),
                    '--browser-args', browser_args,
                    '--user-agent', user_agent,
                    '--load-deferred-images-dispatch-scroll-event',
+                   '--browser-load-max-time', str(SINGLEFILE_LOAD_MAX_TIME_MS),
+                   '--browser-capture-max-time', str(SINGLEFILE_CAPTURE_MAX_TIME_MS),
+                   '--settings-file', str(settings_path),
                    # Create a compressed (SingleFileZ) self-extracting HTML file.
                    *(('--compress-content',) if compress else ()),
                    input_url,

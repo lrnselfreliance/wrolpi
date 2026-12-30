@@ -335,8 +335,10 @@ class Download(ModelHelper, Base):  # noqa
 
     def started(self):
         """Mark this Download as in progress."""
-        self.attempts += 1
+        self.attempts = (self.attempts or 0) + 1
         self.status = DownloadStatus.pending
+        # A running Download shows no error of an earlier attempt.  (A Download which waits keeps its error.)
+        self.error = None
 
     def complete(self):
         """Mark this Download as successfully downloaded."""
@@ -1569,6 +1571,7 @@ class DownloadManager:
         with session_curs(session) as curs:
             stmt = f'''
                 SELECT
+                    attempts,
                     collection_id,
                     destination,
                     downloader,
@@ -1595,6 +1598,7 @@ class DownloadManager:
 
             stmt = f'''
                 SELECT
+                    attempts,
                     destination,
                     downloader,
                     error,

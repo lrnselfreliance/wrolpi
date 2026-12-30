@@ -983,6 +983,20 @@ def get_or_create_domain_collection(session: Session, url, directory: pathlib.Pa
     return collection
 
 
+def get_domain_destination(session: Session, url) -> pathlib.Path:
+    """The directory an archive of this URL is written to.
+
+    An existing Domain provides its directory.  Without one, this is the directory that the Domain will be given
+    when its first Archive is registered (see `detect_domain_directory`).  A Domain must not be created here: it
+    exists only once it has an Archive.
+    """
+    domain_name = extract_domain(url)
+    collection = session.query(Collection).filter_by(name=domain_name, kind='domain').one_or_none()
+    if collection:
+        return collection.get_or_set_directory(session)
+    return Collection(name=domain_name, kind='domain').format_destination()
+
+
 def domain_download_links(session: Session) -> Dict[int, int]:
     """The Downloads to link to a Domain Collection: {Download id: Collection id}.
 

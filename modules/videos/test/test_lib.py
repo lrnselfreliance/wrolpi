@@ -188,9 +188,9 @@ async def test_get_statistics(test_session, video_factory, channel_factory):
 # reference the index-only queries must agree with.
 REFERENCE_VIDEO_STATISTICS = '''
     SELECT COUNT(v.id) AS "videos",
-           COUNT(v.id) FILTER (WHERE published_datetime >= datetime('now', '-7 days')) AS "week",
-           COUNT(v.id) FILTER (WHERE published_datetime >= datetime('now', '-1 month')) AS "month",
-           COUNT(v.id) FILTER (WHERE published_datetime >= datetime('now', '-1 year')) AS "year",
+           COUNT(v.id) FILTER (WHERE fg.download_datetime >= datetime('now', '-7 days')) AS "week",
+           COUNT(v.id) FILTER (WHERE fg.download_datetime >= datetime('now', '-1 month')) AS "month",
+           COUNT(v.id) FILTER (WHERE fg.download_datetime >= datetime('now', '-1 year')) AS "year",
            COALESCE(SUM(fg.length), 0) AS "sum_duration",
            COALESCE(SUM(fg.size), 0) AS "sum_size",
            COALESCE(MAX(fg.size), 0) AS "max_size",
@@ -202,14 +202,51 @@ REFERENCE_VIDEO_STATISTICS = '''
     FROM video v LEFT JOIN file_group fg ON v.file_group_id = fg.id
 '''
 REFERENCE_MONTHLY_VIDEOS = '''
-    SELECT strftime('%Y-%m-01 00:00:00', fg.published_datetime) AS "month", COUNT(video.id) AS "count",
+    SELECT strftime('%Y-%m-01 00:00:00', fg.download_datetime) AS "month", COUNT(video.id) AS "count",
            SUM(fg.size) AS "size"
     FROM video LEFT JOIN file_group fg ON video.file_group_id = fg.id
-    WHERE fg.published_datetime IS NOT NULL
-      AND fg.published_datetime >= datetime('now', 'start of month', '-24 months')
-      AND fg.published_datetime < datetime('now', 'start of month')
+    WHERE fg.download_datetime IS NOT NULL
+      AND fg.download_datetime >= datetime('now', 'start of month', '-24 months')
+      AND fg.download_datetime < datetime('now', 'start of month')
     GROUP BY 1 ORDER BY 1
 '''
+
+
+@pytest.mark.asyncio
+async def test_get_statistics_counts_downloads_by_download_date(test_session, video_factory):
+    """"Downloads Past Week/Month/Year" and the monthly downloads count a Video by when it was downloaded, never by
+    when it was published.  A Video without a download date is in none of them."""
+    now_ = now()
+    # Published years ago, downloaded just now.
+    old_video = video_factory()
+    old_video.file_group.published_datetime = now_ - timedelta(days=5 * 365)
+    old_video.file_group.download_datetime = now_
+    # Published just now, never downloaded (a file imported from disk).
+    imported = video_factory()
+    imported.file_group.published_datetime = now_
+    imported.file_group.download_datetime = None
+    # Published years ago, downloaded in the middle of last month.
+    last_month = (now_.replace(day=1) - timedelta(days=1)).replace(day=15)
+    last_month_video = video_factory()
+    last_month_video.file_group.published_datetime = now_ - timedelta(days=5 * 365)
+    last_month_video.file_group.download_datetime = last_month
+    last_month_video.file_group.size = 123
+    test_session.commit()
+
+    statistics = (await get_statistics(test_session))['statistics']
+    videos = statistics['videos']
+    assert videos['videos'] == 3
+    # `last_month_video` is 15 to 46 days old: within the year, outside the week.
+    assert videos['week'] == 1
+    assert videos['month'] in (1, 2)
+    assert videos['year'] == 2
+
+    # The monthly series ends before the current month, so it holds only `last_month_video`.
+    monthly = statistics['historical']['monthly_videos']
+    assert [(i['month'].strftime('%Y-%m'), i['count'], i['size']) for i in monthly] \
+           == [(last_month.strftime('%Y-%m'), 1, 123)]
+    assert statistics['historical']['average_count'] == 1
+    assert statistics['historical']['average_size'] == 123
 
 
 @pytest.mark.asyncio
@@ -219,7 +256,7 @@ async def test_get_statistics_read_only_indexes(test_session, video_factory, cha
     channel = channel_factory()
     now_ = now()
     videos = [
-        # (published, size, length, censored, url, have_comments, comments_failed)
+        # (downloaded, size, length, censored, url, have_comments, comments_failed)
         (now_ - timedelta(days=2), 100, 10, False, 'https://example.com/1', True, False),
         (now_ - timedelta(days=20), 300, 30, False, 'https://example.com/2', False, False),
         (now_ - timedelta(days=60), 200, 20, True, 'https://example.com/3', False, False),
@@ -228,9 +265,11 @@ async def test_get_statistics_read_only_indexes(test_session, video_factory, cha
         (now_ - timedelta(days=1500), 90, 9, False, 'https://example.com/6', False, False),
         (None, 10, 1, False, 'https://example.com/7', False, False),
     ]
-    for published, size, length, censored, url, have_comments, comments_failed in videos:
+    for downloaded, size, length, censored, url, have_comments, comments_failed in videos:
         video = video_factory(channel_id=channel.id)
-        video.file_group.published_datetime = published
+        # Published long before any period, so only the download date can place a Video in one.
+        video.file_group.published_datetime = now_ - timedelta(days=3000)
+        video.file_group.download_datetime = downloaded
         video.file_group.size = size
         video.file_group.length = length
         video.file_group.censored = censored

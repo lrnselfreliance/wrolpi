@@ -1676,7 +1676,7 @@ def test_search_archives_reads_no_file_group_rows(test_session, archive_factory,
     connection.execute("DELETE FROM sqlite_stat1 WHERE tbl IN ('file_group', 'archive')")
     connection.executemany('INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES (?, ?, ?)', [
         ('file_group', 'file_group_mimetype_idx', '240000 667'),
-        ('file_group', 'file_group_published_size_length_idx', '240000 1 1 1 1 1 1'),
+        ('file_group', 'file_group_published_size_length_idx', '240000 1 1 1 1 1 1 1'),
         ('file_group', 'file_group_id_mimetype_date_idx', '240000 1 1 1'),
         ('archive', 'sqlite_autoindex_archive_1', '130000 1'),
     ])

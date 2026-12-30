@@ -6,6 +6,7 @@ import pytest
 
 from modules.archive import lib, Archive
 from modules.archive.lib import UploadedArchive
+from wrolpi.collections import Collection
 from wrolpi.common import get_relative_to_media_directory
 from wrolpi.conftest import production_like_sessions
 from wrolpi.db import get_db_session
@@ -719,3 +720,35 @@ async def test_get_archive_records_view_after_a_concurrent_write(test_session, a
 
     test_session.rollback()  # End the test's own read snapshot to see the request's commit.
     assert test_session.query(FileGroup).filter_by(id=file_group_id).one().viewed is not None
+
+
+@pytest.mark.asyncio
+async def test_archive_upload_failure_leaves_no_domain(test_session, async_client, singlefile_contents_factory,
+                                                       make_multipart_form, await_switches, test_directory):
+    """An upload for a new host is converted in the directory its Domain will use, and leaves no Domain when the
+    conversion fails."""
+    destinations = []
+
+    async def failing_singlefile_to_archive(singlefile, destination=None):
+        destinations.append(destination)
+        raise RuntimeError('conversion failed')
+
+    singlefile_contents = singlefile_contents_factory(title='fails', url='https://example.com/fails')
+    forms = [
+        dict(name='url', value='https://example.com/fails'),
+        dict(name='singlefile_contents', value=singlefile_contents, filename='singlefile_contents'),
+    ]
+    body = make_multipart_form(forms)
+    headers = {'Content-Type': 'multipart/form-data; boundary=-----------------------------sanic'}
+
+    with patch('modules.archive.lib.singlefile_to_archive', side_effect=failing_singlefile_to_archive):
+        request, response = await async_client.post('/api/archive/upload', content=body, headers=headers)
+        assert response.status_code == HTTPStatus.OK
+        try:
+            await await_switches()
+        except RuntimeError:
+            pass
+
+    assert destinations == [test_directory / 'archive/example.com']
+    test_session.expire_all()
+    assert test_session.query(Collection).filter_by(kind='domain').count() == 0

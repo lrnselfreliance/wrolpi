@@ -25,7 +25,7 @@ from wrolpi.collections import Collection
 from wrolpi.common import get_wrolpi_config
 from wrolpi.db import get_db_session
 from wrolpi.files.lib import count_file_groups
-from wrolpi.files.models import FileGroup
+from wrolpi.files.models import Directory, FileGroup
 from wrolpi.test.common import skip_ci
 
 
@@ -231,6 +231,51 @@ async def test_fills_contents_with_refresh(async_client, test_session, archive_f
     assert archive1.file_group.title == 'my archive'
     assert archive2.file_group.title == 'other archive'
     assert archive3.file_group.title == 'last title'  # from singlefile HTML
+
+
+@pytest.mark.asyncio
+async def test_delete_last_archive_removes_empty_domain_directory(async_client, test_session, archive_factory):
+    """Deleting the last Archive of a Domain deletes the Domain, and the directory the Domain leaves empty."""
+    archive1 = archive_factory('example.com', 'https://example.com/1')
+    archive2 = archive_factory('example.com', 'https://example.com/2')
+    test_session.commit()
+    domain_directory = archive1.collection.directory
+    assert domain_directory.is_dir()
+    test_session.add(Directory(path=domain_directory, name=domain_directory.name))
+    test_session.commit()
+
+    # The Domain still has an Archive, so its directory is kept.
+    archive1.delete()
+    test_session.commit()
+    assert test_session.query(Collection).filter_by(kind='domain').count() == 1
+    assert domain_directory.is_dir()
+    assert test_session.query(Directory).filter_by(path=domain_directory).count() == 1
+
+    archive2.delete()
+    test_session.commit()
+    assert test_session.query(Collection).filter_by(kind='domain').count() == 0
+    assert not domain_directory.exists()
+    assert test_session.query(Directory).filter_by(path=domain_directory).count() == 0
+    # Only the Domain's directory is removed.
+    assert domain_directory.parent.is_dir()
+
+
+@pytest.mark.asyncio
+async def test_delete_last_archive_keeps_domain_directory_with_files(async_client, test_session, archive_factory):
+    """The directory of a deleted Domain is kept when it still has a file which is not an Archive's."""
+    archive = archive_factory('example.com', 'https://example.com/1')
+    test_session.commit()
+    domain_directory = archive.collection.directory
+    other = domain_directory / 'notes.txt'
+    other.write_text('keep me')
+    test_session.add(Directory(path=domain_directory, name=domain_directory.name))
+    test_session.commit()
+
+    archive.delete()
+    test_session.commit()
+    assert test_session.query(Collection).filter_by(kind='domain').count() == 0
+    assert other.read_text() == 'keep me'
+    assert test_session.query(Directory).filter_by(path=domain_directory).count() == 1
 
 
 @pytest.mark.asyncio

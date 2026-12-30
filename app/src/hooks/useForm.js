@@ -28,9 +28,20 @@ export function useForm({
     const [error, setError] = React.useState(null);
 
     const [errors, setErrors] = React.useState({});
-    const [validators, setValidators] = React.useState({});
     const [validValues, setValidValues] = React.useState({});
     const [requires, setRequires] = React.useState({});
+
+    /*
+     * Fields register themselves by calling getCustomProps (or getInputProps/getSelectionProps)
+     * while they render, and a component may not set another component's state while it
+     * renders.  So registering only writes to these refs, which is the same no matter how many
+     * times a render runs; what a field registered reaches this form's state after the render,
+     * in flushRegistrations.
+     */
+    // Validators are only read when a value changes, never to render, so they are not state.
+    const validatorsRef = React.useRef({});
+    // Required paths and default values which are not in `requires`/`formData` yet.
+    const pendingRef = React.useRef({requires: [], defaults: {}, scheduled: false});
 
     const memoizedFormData = React.useMemo(() => formData, [formData]);
     const memoizedErrors = React.useMemo(() => errors, [errors]);
@@ -106,6 +117,60 @@ export function useForm({
         }
     }, [dirty, onDirty]);
 
+    const flushRegistrations = () => {
+        const pending = pendingRef.current;
+        const {requires: pendingRequires, defaults: pendingDefaults} = pending;
+        pendingRef.current = {requires: [], defaults: {}, scheduled: pending.scheduled};
+
+        // The updaters return the previous state when there is nothing to add, so flushing
+        // again does not render again.
+        if (pendingRequires.length > 0) {
+            setRequires(prev => {
+                const missing = pendingRequires.filter(i => !(i in prev));
+                if (missing.length === 0) {
+                    return prev;
+                }
+                const next = {...prev};
+                missing.forEach(i => next[i] = false);
+                return next;
+            });
+        }
+        const defaultPaths = Object.keys(pendingDefaults);
+        if (defaultPaths.length > 0) {
+            setFormData(prev => {
+                let next = prev;
+                defaultPaths.forEach(path => {
+                    if (_.get(next, path) === undefined) {
+                        // Copy only along the path, the previous state must not change.
+                        next = _.setWith(_.clone(next), path, pendingDefaults[path], _.clone);
+                    }
+                });
+                return next;
+            });
+        }
+    };
+
+    // Fields rendered along with this form's owner have registered by the time its layout
+    // effects run, so what they need is in state before the browser paints.
+    React.useLayoutEffect(() => {
+        flushRegistrations();
+    });
+
+    // A field can also render without this form's owner rendering (it mounts later, behind
+    // state of its own), then no effect of the owner runs.  A microtask runs once the render
+    // which registered the field has returned.
+    const scheduleFlush = () => {
+        const pending = pendingRef.current;
+        if (pending.scheduled) {
+            return;
+        }
+        pending.scheduled = true;
+        queueMicrotask(() => {
+            pendingRef.current.scheduled = false;
+            flushRegistrations();
+        });
+    };
+
     const patchFormData = (newFormData) => {
         newFormData = {...formData, ...newFormData};
         // console.debug('useForm.patchFormData', newFormData);
@@ -170,7 +235,7 @@ export function useForm({
 
     // Using useCallback with dependencies to ensure the debounce function doesn't change on every render
     const debouncedValidate = React.useCallback(_.debounce((path, value) => {
-        const validator = validators[path];
+        const validator = validatorsRef.current[path];
         let error = null;
         if (validator) {
             try {
@@ -189,7 +254,7 @@ export function useForm({
                 return newErrors;
             }
         });
-    }, 300), [validators]);
+    }, 300), []);
 
     const handleInputEvent = (e) => {
         // Mantine inputs (NumberInput, etc.) hand back a value rather than a DOM event, so callers
@@ -217,14 +282,25 @@ export function useForm({
     }
 
     const addValidator = (path, validator) => {
-        if (path && !!validator && !(path in validators)) {
-            setValidators({...validators, [path]: validator});
+        // The first validator registered for a path is the one used.
+        if (path && !!validator && !(path in validatorsRef.current)) {
+            validatorsRef.current[path] = validator;
         }
     }
 
     const addRequires = (name) => {
-        if (name && !(name in requires)) {
-            setRequires({...requires, [name]: false});
+        const pending = pendingRef.current;
+        if (name && !(name in requires) && !pending.requires.includes(name)) {
+            pending.requires.push(name);
+            scheduleFlush();
+        }
+    }
+
+    const addDefault = (path, value) => {
+        const pending = pendingRef.current;
+        if (!(path in pending.defaults)) {
+            pending.defaults[path] = value;
+            scheduleFlush();
         }
     }
 
@@ -240,9 +316,12 @@ export function useForm({
         if (required) {
             addRequires(path);
         }
-        const value = _.get(formData, path); // Get a path, separated by .'s
+        let value = _.get(formData, path); // Get a path, separated by .'s
         if (value === undefined) {
-            patchFormData(_.set(formData, path, type === 'array' ? [] : null));
+            // A path without a value is given one: an untouched field is submitted as null (or
+            // as an empty array), and the field renders with that value from the start.
+            value = type === 'array' ? [] : null;
+            addDefault(path, value);
         }
         // Allow bypass of `handleInputEvent` which only handles an input event.
         const localSetValue = newValue => {
@@ -408,11 +487,14 @@ export function InputForm({
             }
         </label>
         <div className='wrolpi-form-field' data-error={inputProps.error ? true : undefined}>
+            {/* An untouched field's value is null in the form data, which an <input> would take
+                as uncontrolled; it is shown as the empty string. */}
             <input
                 id={`${name}_input`}
                 placeholder={placeholder}
                 {...extraInputProps}
                 {...inputProps}
+                value={inputProps.value ?? ''}
             />
         </div>
         {messageElm}
@@ -516,6 +598,7 @@ export function UrlsTextarea({name = 'urls', required, form}) {
             autosize
             minRows={3}
             {...inputProps}
+            value={inputProps.value ?? ''}
         />
     );
 }

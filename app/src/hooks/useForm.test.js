@@ -1424,6 +1424,27 @@ describe('useForm with rendered fields', () => {
         expect(defaultFormData).toEqual({name: 'abc', settings: {depth: 1}});
     });
 
+    it.each([[null], [0], ['']])(
+        'gives a nested field its default when its parent is %p, and then stops rendering',
+        async (parent) => {
+            // An edited record can carry null where the form's defaults have an object.
+            const defaultFormData = {name: 'abc', settings: parent};
+
+            function NestedField({form}) {
+                const [inputProps] = form.getCustomProps({name: 'title', path: 'settings.title'});
+                return <span>{String(inputProps.value)}</span>;
+            }
+
+            renderWithProviders(<TestForm defaultFormData={defaultFormData}>
+                {form => <NestedField form={form}/>}
+            </TestForm>);
+            await waitFor(() => expect(screen.getByTestId('form-data')).toHaveTextContent(
+                JSON.stringify({name: 'abc', settings: {title: null}, note: null, tags: []})));
+
+            expect(errorsMatching(/Maximum update depth exceeded/)).toEqual([]);
+            expect(defaultFormData).toEqual({name: 'abc', settings: parent});
+        });
+
     it('requires a field which mounts without the form owner rendering, and updates no owner during its render',
         async () => {
             const LateField = namedTextField('LateTextField');

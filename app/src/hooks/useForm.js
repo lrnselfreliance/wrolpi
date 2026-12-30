@@ -137,12 +137,19 @@ export function useForm({
         }
         const defaultPaths = Object.keys(pendingDefaults);
         if (defaultPaths.length > 0) {
+            // Copy only along the path, the previous state must not change.  A parent which is not
+            // an object (null, a number, a string) is replaced with a new object, as `_.set` does.
+            const cloneParent = value => _.isObject(value) ? _.clone(value) : undefined;
             setFormData(prev => {
                 let next = prev;
                 defaultPaths.forEach(path => {
                     if (_.get(next, path) === undefined) {
-                        // Copy only along the path, the previous state must not change.
-                        next = _.setWith(_.clone(next), path, pendingDefaults[path], _.clone);
+                        const written = _.setWith(_.clone(next), path, pendingDefaults[path], cloneParent);
+                        // Only a state which has the path is new; the field asks for its default
+                        // on every render until the path exists.
+                        if (_.get(written, path) !== undefined) {
+                            next = written;
+                        }
                     }
                 });
                 return next;

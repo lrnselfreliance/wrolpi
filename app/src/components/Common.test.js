@@ -287,6 +287,26 @@ describe('DirectorySearch', () => {
             expect(mockOnSelect).toHaveBeenCalledWith('typed/path');
         });
 
+        it('does not call onSelect while typing by default', async () => {
+            render(<DirectorySearch onSelect={mockOnSelect} value=""/>);
+
+            const input = screen.getByPlaceholderText(/search directory names/i);
+            await userEvent.type(input, 'v');
+
+            expect(mockSetDirectoryName).toHaveBeenCalledWith('v');
+            expect(mockOnSelect).not.toHaveBeenCalled();
+        });
+
+        it('calls onSelect with the typed value when commitOnChange is set', async () => {
+            render(<DirectorySearch onSelect={mockOnSelect} value="" commitOnChange/>);
+
+            const input = screen.getByPlaceholderText(/search directory names/i);
+            await userEvent.type(input, 'v');
+
+            expect(mockOnSelect).toHaveBeenCalledTimes(1);
+            expect(mockOnSelect).toHaveBeenCalledWith('v');
+        });
+
         it('does not call onSelect on blur if value unchanged', async () => {
             setMockHookState({
                 ...mockSearchResults,

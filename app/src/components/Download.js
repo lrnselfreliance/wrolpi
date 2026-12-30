@@ -213,6 +213,7 @@ export function DestinationForm({
                                     name = 'destination',
                                     path = 'destination',
                                     required = false,
+                                    commitOnChange = false,
                                 }) {
     const [inputProps] = form.getCustomProps({name, path, required});
     const {disabled, value, onChange} = inputProps;
@@ -225,6 +226,7 @@ export function DestinationForm({
             value={value}
             onSelect={onChange}
             disabled={disabled}
+            commitOnChange={commitOnChange}
             id='destination_search_form'
         />
     </div>

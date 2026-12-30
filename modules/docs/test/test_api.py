@@ -6,6 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from modules.docs.models import Doc
+from modules.docs.test.test_lib import _make_doc_with_sections
 from wrolpi.conftest import production_like_sessions
 from wrolpi.db import get_db_session
 from wrolpi.files.models import FileGroup
@@ -337,3 +338,145 @@ async def test_get_doc_records_view_after_a_concurrent_write(async_client, test_
 
     test_session.rollback()  # End the test's own read snapshot to see the request's commit.
     assert test_session.query(FileGroup).filter_by(id=file_group_id).one().viewed is not None
+
+
+def _epub_with_chapters(test_session, test_directory):
+    return _make_doc_with_sections(test_session, test_directory, 'chapters.epub', 'application/epub+zip', [
+        (0, 'Introduction', 'preface about gardening'),
+        (1, 'Chapter 1', 'a tale of mullein and a dog'),
+        (2, 'Chapter 2', 'pottery, and mullein again; mullein once more'),
+    ])
+
+
+@pytest.mark.asyncio
+async def test_doc_sections_outline(async_client, test_session, test_directory):
+    """The outline lists every section of a Doc in order with its size, but not its text."""
+    fg, _ = _epub_with_chapters(test_session, test_directory)
+
+    request, response = await async_client.get(f'/api/docs/{fg.id}/sections')
+    assert response.status_code == HTTPStatus.OK, response.json
+    assert response.json['sections'] == [
+        dict(ordinal=0, label='Introduction', kind='epub_spine', size=len('preface about gardening')),
+        dict(ordinal=1, label='Chapter 1', kind='epub_spine', size=len('a tale of mullein and a dog')),
+        dict(ordinal=2, label='Chapter 2', kind='epub_spine',
+             size=len('pottery, and mullein again; mullein once more')),
+    ]
+    assert response.json['total_size'] == sum(i['size'] for i in response.json['sections'])
+
+    # Reading the outline is not viewing the Doc.
+    test_session.expire_all()
+    assert test_session.query(FileGroup).filter_by(id=fg.id).one().viewed is None
+
+    request, response = await async_client.get('/api/docs/123456/sections')
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+
+
+@pytest.mark.asyncio
+async def test_doc_sections_read(async_client, test_session, test_directory):
+    """Sections are read whole, starting at an ordinal, as many as fit in `max_size` characters."""
+    fg, _ = _make_doc_with_sections(test_session, test_directory, 'pages.pdf', 'application/pdf', [
+        (1, 'Page 1', 'a' * 10),
+        (2, 'Page 2', 'b' * 10),
+        # Page 3 had no text, so it has no section.
+        (4, 'Page 4', 'c' * 10),
+        (5, 'Page 5', 'd' * 10),
+    ])
+
+    async def read(ordinal, **params):
+        request_, response_ = await async_client.get(f'/api/docs/{fg.id}/sections/{ordinal}', params=params)
+        assert response_.status_code == HTTPStatus.OK, response_.json
+        return [(i['ordinal'], i['content']) for i in response_.json['sections']], response_.json['next_ordinal']
+
+    # Everything fits in the default size.
+    assert await read(1) == ([(1, 'a' * 10), (2, 'b' * 10), (4, 'c' * 10), (5, 'd' * 10)], None)
+    # Only whole sections are returned; the next ordinal continues the read.
+    assert await read(1, max_size=25) == ([(1, 'a' * 10), (2, 'b' * 10)], 4)
+    assert await read(4, max_size=25) == ([(4, 'c' * 10), (5, 'd' * 10)], None)
+    # One section is returned even when it is larger than the size.
+    assert await read(2, max_size=1) == ([(2, 'b' * 10)], 4)
+    # A missing ordinal starts at the next section.
+    assert await read(3, max_size=1) == ([(4, 'c' * 10)], 5)
+    # Past the end.
+    assert await read(6) == ([], None)
+
+    request, response = await async_client.get(f'/api/docs/{fg.id}/sections/1')
+    assert response.json['sections'][0] == dict(ordinal=1, label='Page 1', kind='pdf_page', size=10,
+                                                content='a' * 10)
+
+    request, response = await async_client.get(f'/api/docs/{fg.id}/sections/1?max_size=lots')
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    request, response = await async_client.get('/api/docs/123456/sections/1')
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+
+
+@pytest.mark.asyncio
+async def test_doc_sections_of_a_doc_without_sections(async_client, test_session, test_directory):
+    """A Doc which was not split into sections (a DOCX) is read as one section of its indexed text."""
+    fg, _ = _make_doc_with_sections(
+        test_session, test_directory, 'letter.docx',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document', [])
+    fg.d_text = 'the text\nof the letter'
+    test_session.commit()
+
+    request, response = await async_client.get(f'/api/docs/{fg.id}/sections')
+    assert response.status_code == HTTPStatus.OK, response.json
+    assert response.json['sections'] == [dict(ordinal=0, label=None, kind='text', size=22)]
+    assert response.json['total_size'] == 22
+
+    request, response = await async_client.get(f'/api/docs/{fg.id}/sections/0')
+    assert response.json['sections'] == [dict(ordinal=0, label=None, kind='text', size=22,
+                                              content='the text\nof the letter')]
+    assert response.json['next_ordinal'] is None
+    request, response = await async_client.get(f'/api/docs/{fg.id}/sections/1')
+    assert response.json['sections'] == []
+
+    # A Doc with no text at all has no sections.
+    fg.d_text = None
+    test_session.commit()
+    request, response = await async_client.get(f'/api/docs/{fg.id}/sections')
+    assert response.json == dict(sections=[], total_size=0)
+    request, response = await async_client.get(f'/api/docs/{fg.id}/sections/0')
+    assert response.json == dict(sections=[], next_ordinal=None)
+
+
+@pytest.mark.asyncio
+async def test_doc_sections_search(async_client, test_session, test_directory):
+    """A search within a Doc returns only that Doc's matching sections, the best match first."""
+    fg, _ = _epub_with_chapters(test_session, test_directory)
+    # Another Doc matches the same word; its sections are not returned.
+    other, _ = _make_doc_with_sections(test_session, test_directory, 'other.pdf', 'application/pdf', [
+        (1, 'Page 1', 'mullein mullein mullein mullein'),
+    ])
+
+    async def search(file_group_id=fg.id, **body):
+        request_, response_ = await async_client.post(f'/api/docs/{file_group_id}/sections/search',
+                                                      content=json.dumps(body))
+        assert response_.status_code == HTTPStatus.OK, response_.json
+        return response_.json
+
+    result = await search(search_str='mullein')
+    assert [(i['ordinal'], i['label'], i['kind']) for i in result['sections']] == [
+        (2, 'Chapter 2', 'epub_spine'), (1, 'Chapter 1', 'epub_spine')]
+    assert result['totals'] == dict(sections=2)
+    assert '[[WROLPI_HL]]mullein[[/WROLPI_HL]]' in result['sections'][0]['snippet']
+    assert 'content' not in result['sections'][0]
+
+    # Results are paged.
+    result = await search(search_str='mullein', limit=1, offset=1)
+    assert [i['ordinal'] for i in result['sections']] == [1]
+    assert result['totals'] == dict(sections=2)
+
+    # Search is websearch-style, like the other searches.
+    assert [i['ordinal'] for i in (await search(search_str='mullein -dog'))['sections']] == [2]
+    assert [i['ordinal'] for i in (await search(search_str='"about gardening"'))['sections']] == [0]
+
+    assert await search(search_str='nothing') == dict(sections=[], totals=dict(sections=0))
+    # Only punctuation is nothing to search for.
+    assert await search(search_str='--') == dict(sections=[], totals=dict(sections=0))
+    assert [i['ordinal'] for i in (await search(other.id, search_str='mullein'))['sections']] == [1]
+
+    request, response = await async_client.post('/api/docs/123456/sections/search',
+                                                content=json.dumps(dict(search_str='mullein')))
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    request, response = await async_client.post(f'/api/docs/{fg.id}/sections/search', content=json.dumps(dict()))
+    assert response.status_code == HTTPStatus.BAD_REQUEST

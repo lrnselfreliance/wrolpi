@@ -4,7 +4,7 @@ import path from 'path';
 import {act, render, screen, waitFor} from '../test-utils';
 import userEvent from '@testing-library/user-event';
 import {
-    CardLink, contrastingColor, contrastRatio, DirectorySearch, ExternalCardLink, HelpHeader,
+    CardLink, CardPoster, contrastingColor, contrastRatio, DirectorySearch, ExternalCardLink, HelpHeader,
     InfoHeader, loadRole,
     PageContainer,
     SearchResultsInput, TAG_TEXT_DARK, TAG_TEXT_LIGHT,
@@ -728,6 +728,27 @@ describe('card links', () => {
         expect(link).toHaveClass('card-link');
         expect(link).toHaveClass('no-link-underscore');
         expect(link).toHaveClass('card-title-ellipsis');
+    });
+});
+
+describe('CardPoster overlay', () => {
+    /*
+     * The overlay is the caller's corner chrome (a video's duration).  It belongs to the
+     * card, not to the poster image, so a file with no poster must show it as well.
+     */
+    const file = {id: 1, tags: [], primary_path: 'videos/no poster.mp4', mimetype: 'video/mp4'};
+    const overlay = <div className='duration-overlay'>1:35</div>;
+
+    it.each([
+        ['links into the app', {to: '/videos/video/1'}],
+        ['previews the file', {}],
+    ])('shows the overlay on the file icon when the card %s', (_name, props) => {
+        render(<CardPoster file={file} overlay={overlay} {...props}/>);
+
+        expect(screen.queryByAltText('poster')).not.toBeInTheDocument();
+        const badge = screen.getByText('1:35');
+        // Pinned to the icon: `.wrolpi-card-icon` is the positioned box the badge sits in.
+        expect(badge.closest('.wrolpi-card-icon')).not.toBeNull();
     });
 });
 

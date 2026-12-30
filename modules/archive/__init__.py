@@ -102,9 +102,7 @@ class ArchiveDownloader(Downloader, ABC):
         destination = pathlib.Path(settings['destination']) if settings.get('destination') else None
 
         if not destination:
-            collection = lib.get_or_create_domain_collection(session, download.url)
-            if collection:
-                destination = collection.get_or_set_directory(session)
+            destination = lib.get_domain_destination(session, download.url)
 
         return PreparedArchive(url=download.url, destination=destination, settings=settings)
 

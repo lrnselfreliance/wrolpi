@@ -1172,10 +1172,11 @@ async def get_statistics(session: Session):
                      SELECT
                          -- total videos
                          COUNT(v.id)                                                                        AS "videos",
-                         -- total videos downloaded over the past week/month/year
-                         COUNT(v.id) FILTER (WHERE fg.published_datetime >= datetime('now', '-7 days'))  AS "week",
-                         COUNT(v.id) FILTER (WHERE fg.published_datetime >= datetime('now', '-1 month')) AS "month",
-                         COUNT(v.id) FILTER (WHERE fg.published_datetime >= datetime('now', '-1 year'))  AS "year",
+                         -- total videos downloaded over the past week/month/year; a Video without a download date
+                         -- is in none of them.
+                         COUNT(v.id) FILTER (WHERE fg.download_datetime >= datetime('now', '-7 days'))  AS "week",
+                         COUNT(v.id) FILTER (WHERE fg.download_datetime >= datetime('now', '-1 month')) AS "month",
+                         COUNT(v.id) FILTER (WHERE fg.download_datetime >= datetime('now', '-1 year'))  AS "year",
                          -- sum of all video lengths in seconds
                          COALESCE(SUM(fg.length), 0)                                                  AS "sum_duration",
                          -- sum of all video file sizes
@@ -1199,15 +1200,15 @@ async def get_statistics(session: Session):
         # (Not parameterized, so `%` needs no escaping.)  Like the old Postgres query, months
         # without any videos are absent from the results.
         curs.execute('''
-                     SELECT strftime('%Y-%m-01 00:00:00', fg.published_datetime) AS "month",
-                            COUNT(video.id)                                      AS "count",
-                            SUM(fg.size)                                         AS "size"
+                     SELECT strftime('%Y-%m-01 00:00:00', fg.download_datetime) AS "month",
+                            COUNT(video.id)                                     AS "count",
+                            SUM(fg.size)                                        AS "size"
                      FROM video INDEXED BY video_statistics_idx
                               LEFT JOIN file_group fg INDEXED BY file_group_published_size_length_idx
                                         ON video.file_group_id = fg.id
-                     WHERE fg.published_datetime IS NOT NULL
-                       AND fg.published_datetime >= datetime('now', 'start of month', '-24 months')
-                       AND fg.published_datetime < datetime('now', 'start of month')
+                     WHERE fg.download_datetime IS NOT NULL
+                       AND fg.download_datetime >= datetime('now', 'start of month', '-24 months')
+                       AND fg.download_datetime < datetime('now', 'start of month')
                      GROUP BY 1
                      ORDER BY 1
                      ''')

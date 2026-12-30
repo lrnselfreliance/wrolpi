@@ -256,7 +256,7 @@ def list_directories_contents(session: Session, directories_: List[str]) -> Dict
     # Convert all directories to pathlib.Path.
     directories = {media_directory / i for i in directories_}
     if invalid_directories := [i for i in directories if not i.is_dir()]:
-        raise FileNotFoundError(f'Invalid directories: {invalid_directories}')
+        raise UnknownDirectory(f'Invalid directories: {invalid_directories}')
 
     # Get all unique parents for each directory, but not if they are above the media directory.
     parents = {j for i in directories for j in i.parents if j not in media_directory.parents}

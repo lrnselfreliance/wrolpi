@@ -4,6 +4,7 @@ from http import HTTPStatus
 import pytest
 from sqlalchemy import text as sa_text
 
+from modules.archive.models import Archive
 from wrolpi.collections.models import Collection
 
 
@@ -405,6 +406,37 @@ class TestCollectionDeletion:
 
         # Verify archives still exist in total
         assert test_session.query(Archive).count() == 2
+
+    @pytest.mark.asyncio
+    async def test_delete_domain_collection_clears_archive_data_domain(
+            self, async_client, test_session, archive_factory
+    ):
+        """An Archive orphaned by deleting its Domain no longer reports that Domain in its data; an Archive of
+        another Domain keeps its own."""
+        archive = archive_factory(domain='example.com', title='One', url='https://example.com/1')
+        other = archive_factory(domain='other.org', title='Two', url='https://other.org/2')
+        test_session.commit()
+        archive_id, other_id, collection_id = archive.id, other.id, archive.collection_id
+        expected_data = dict(archive.file_group.data, domain=None)
+        assert archive.file_group.data['domain'] == 'example.com'
+
+        request, response = await async_client.delete(f'/api/collections/{collection_id}')
+        assert response.status_code == HTTPStatus.NO_CONTENT
+
+        test_session.expire_all()
+        archive = Archive.find_by_id(test_session, archive_id)
+        assert archive.collection_id is None
+        # Only the domain changes; the Archive's file names are kept.
+        assert archive.file_group.data == expected_data
+        assert expected_data['singlefile_path']
+
+        request, response = await async_client.get(f'/api/archive/{archive_id}')
+        assert response.status_code == HTTPStatus.OK
+        assert response.json['file_group']['data']['domain'] is None
+
+        other = Archive.find_by_id(test_session, other_id)
+        assert other.collection_id is not None
+        assert other.file_group.data['domain'] == 'other.org'
 
     @pytest.mark.asyncio
     async def test_delete_unknown_collection(

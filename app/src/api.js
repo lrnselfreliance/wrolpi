@@ -695,21 +695,6 @@ export async function getArchiveStatistics() {
     return response
 }
 
-export async function updateVideoDownloaderSettings(settings) {
-    const response = await apiPut(`${API_URI}/videos/settings`, settings);
-    if (response.status === 200) {
-        return await response.json();
-    } else {
-        const message = await getErrorMessage(response, 'Failed to save settings.');
-        toast({
-            type: 'error',
-            title: 'Saving Settings Failed',
-            description: message,
-            time: 5000,
-        });
-    }
-}
-
 export async function validateRegex(regex) {
     const response = await apiPost(`${API_URI}/valid_regex`, {regex});
     try {

@@ -235,21 +235,47 @@ async def search_files(
         data = await api_post('/api/files/search', json=_clean(dict(common, headline=True)))
 
     file_groups = data.get('file_groups') or []
+    for fg in file_groups:
+        _remember_kind(fg.get('id'), render.file_group_kind(fg))
     total = (data.get('totals') or {}).get('file_groups')
     return render.render_file_groups(file_groups, total, searched=bool(query))
 
 
+KINDS = ('video', 'archive', 'doc')
+KNOWN_KINDS_MAX = 10_000
+# The kind of each item this server has shown.  An item is asked for on the route of its kind first: a WROLPi logs
+# an error for every ID asked of a route of another kind.
+_known_kinds: dict[int, str] = {}
+
+
+def _remember_kind(file_group_id: int | None, kind: str | None):
+    if file_group_id is None or kind not in KINDS:
+        return
+    _known_kinds.pop(file_group_id, None)
+    _known_kinds[file_group_id] = kind
+    while len(_known_kinds) > KNOWN_KINDS_MAX:
+        del _known_kinds[next(iter(_known_kinds))]
+
+
+def _kinds_to_try(file_group_id: int) -> list[str]:
+    """Every kind, the kind this item was last seen as first (it is only a guess: IDs can be reused)."""
+    known = _known_kinds.get(file_group_id)
+    return [known] + [i for i in KINDS if i != known] if known else list(KINDS)
+
+
 async def _get_detail(file_group_id: int, kind: str | None = None) -> tuple[str | None, dict | None, dict]:
-    """Fetch the detail of one item, trying video, archive, then doc.  Returns (kind, file_group, data)."""
+    """Fetch the detail of one item, trying its known kind first, then the others.  Returns (kind, file_group,
+    data)."""
     routes = {
         'video': f'/api/videos/{file_group_id}',
         'archive': f'/api/archive/{file_group_id}',
         'doc': f'/api/docs/{file_group_id}',
     }
-    kinds = [kind] if kind in routes else list(routes)
+    kinds = [kind] if kind in routes else _kinds_to_try(file_group_id)
     for k in kinds:
         data = await _get_or_none(routes[k], params={'skip_viewed': 'true'})
         if data and data.get('file_group'):
+            _remember_kind(file_group_id, k)
             return k, data['file_group'], data
     return None, None, {}
 
@@ -308,37 +334,55 @@ async def read_content(file_group_id: int, part: str = 'text', offset: int = 0, 
     if query or section is not None:
         return await _read_doc(file_group_id, section, offset, query)
 
-    captions = await _get_or_none(f'/api/videos/{file_group_id}/captions')
-    if captions is not None:
-        text = render.format_caption_chunks(captions.get('captions'))
-        if text:
-            return page_text(text, offset)
-        return f'Video {file_group_id} has no captions. Try get_file for its details, or part="comments".'
-
-    archive = await _get_or_none(f'/api/archive/{file_group_id}')
-    if archive and archive.get('file_group'):
-        fg = archive['file_group']
-        text = await _read_archive_text(fg)
-        if text:
-            return page_text(text, offset)
-        return f'Archived page {file_group_id} has no readable text.'
-
-    outline = await _get_or_none(f'/api/docs/{file_group_id}/sections')
-    if outline is not None:
-        sections = outline.get('sections') or []
-        if not sections:
-            return (f'Document {file_group_id} has no readable text: it may be scanned images, or too large for'
-                    f' the WROLPi to have indexed. Use get_file for its details and LINK.')
-        if len(sections) == 1:
-            # The one section is the document, so an offset into it is an offset into the document.
-            return await _read_doc(file_group_id, sections[0]['ordinal'], offset)
-        # An offset counts within a section, so without a section there is nothing for it to continue.
-        if (outline.get('total_size') or 0) > render.MAX_CONTENT_CHARS:
-            return render.render_doc_outline(file_group_id, outline)
-        return await _read_doc(file_group_id, sections[0]['ordinal'])
+    readers = dict(video=_read_video_text, archive=_read_archive_page, doc=_read_doc_text)
+    for kind in _kinds_to_try(file_group_id):
+        text = await readers[kind](file_group_id, offset)
+        if text is not None:
+            _remember_kind(file_group_id, kind)
+            return text
 
     return (f'No text available for item {file_group_id}: only videos with captions, archived pages and'
             f' documents can be read. Use get_file for its details and LINK.')
+
+
+async def _read_video_text(file_group_id: int, offset: int) -> str | None:
+    """The captions of a video, or None when the item is not a video."""
+    captions = await _get_or_none(f'/api/videos/{file_group_id}/captions')
+    if captions is None:
+        return None
+    text = render.format_caption_chunks(captions.get('captions'))
+    if text:
+        return page_text(text, offset)
+    return f'Video {file_group_id} has no captions. Try get_file for its details, or part="comments".'
+
+
+async def _read_archive_page(file_group_id: int, offset: int) -> str | None:
+    """The text of an archived page, or None when the item is not an archive."""
+    archive = await _get_or_none(f'/api/archive/{file_group_id}')
+    if not archive or not archive.get('file_group'):
+        return None
+    text = await _read_archive_text(archive['file_group'])
+    if text:
+        return page_text(text, offset)
+    return f'Archived page {file_group_id} has no readable text.'
+
+
+async def _read_doc_text(file_group_id: int, offset: int) -> str | None:
+    """A short document whole or the outline of a long one, or None when the item is not a document."""
+    outline = await _get_or_none(f'/api/docs/{file_group_id}/sections')
+    if outline is None:
+        return None
+    sections = outline.get('sections') or []
+    if not sections:
+        return (f'Document {file_group_id} has no readable text: it may be scanned images, or too large for'
+                f' the WROLPi to have indexed. Use get_file for its details and LINK.')
+    if len(sections) == 1:
+        # The one section is the document, so an offset into it is an offset into the document.
+        return await _read_doc(file_group_id, sections[0]['ordinal'], offset)
+    # An offset counts within a section, so without a section there is nothing for it to continue.
+    if (outline.get('total_size') or 0) > render.MAX_CONTENT_CHARS:
+        return render.render_doc_outline(file_group_id, outline)
+    return await _read_doc(file_group_id, sections[0]['ordinal'])
 
 
 DOC_SEARCH_LIMIT = 20
@@ -346,7 +390,7 @@ DOC_SEARCH_LIMIT = 20
 
 async def _read_doc(file_group_id: int, section: int | None, offset: int = 0, query: str | None = None) -> str:
     """Read a document from a section, or search inside it."""
-    not_a_doc = (f'No document has ID {file_group_id}: section and query are only for documents (PDF, EPUB).'
+    not_a_doc = (f'No document has ID {file_group_id}: section and query are only for documents.'
                  f' Use search_files to find IDs.')
     # A WROLPi answers 400 for an ID which is not a document; 404 means it does not have these routes.
     no_routes = (f'This WROLPi does not serve the text of documents (it needs an upgrade). Use get_file for the'

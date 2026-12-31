@@ -1,6 +1,6 @@
 [project]
 name = "wrolpi-mcp"
-version = "0.5.0"
+version = "0.5.1"
 description = "MCP server that lets an LLM search and read a WROLPi's offline library."
 readme = "README.md"
 license = "GPL-3.0-or-later"

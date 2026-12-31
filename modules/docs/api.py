@@ -100,7 +100,7 @@ async def read_doc_sections_(request: Request, file_group_id: int, ordinal: int)
 
 @docs_bp.post('/<file_group_id:int>/sections/search')
 @openapi.definition(
-    summary='Search the text of one doc for its matching sections',
+    summary='Search the text of one doc for its matching sections, and the passages of each which match',
     body=schema.DocSectionSearchRequest,
 )
 @openapi.response(HTTPStatus.OK, schema.DocSectionSearchResponse)
@@ -114,5 +114,6 @@ async def search_doc_sections_(request: Request, file_group_id: int, body: schem
         body.search_str,
         limit=doc_limit_limiter(body.limit),
         offset=max(body.offset or 0, 0),
+        matches_limit=body.matches_limit,
     )
     return json_response(dict(sections=sections, totals=dict(sections=total)))

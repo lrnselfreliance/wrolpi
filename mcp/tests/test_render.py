@@ -80,11 +80,47 @@ def test_render_file_groups_hint():
 
 def test_page_text():
     text = 'a' * 120
-    assert render.page_text(text, 0, max_chars=50).startswith('a' * 50 + '\n\n[Truncated')
-    assert 'offset=50' in render.page_text(text, 0, max_chars=50)
+    # Where to continue is said before the window too: a client may cut the end of a long result.
+    window = render.page_text(text, 0, max_chars=50)
+    assert window.startswith('[Showing characters 0-50 of 120. Continue with offset=50.]\n\n'
+                             + 'a' * 50 + '\n\n[Truncated')
+    assert window.endswith('Call again with offset=50 to continue.]')
     assert render.page_text(text, 100, max_chars=50) == 'a' * 20
+    assert render.page_text(text, 0, max_chars=500) == text
     assert render.page_text(text, 500).startswith('[No more content')
     assert render.page_text('', 0) == ''
+
+
+def test_window_chars():
+    assert render.window_chars() == render.window_chars(None) == render.window_chars(0) == render.MAX_CONTENT_CHARS
+    assert render.window_chars(12_000) == 12_000
+    assert render.window_chars(5) == render.MIN_WINDOW_CHARS
+    assert render.window_chars(10 ** 9) == render.MAX_WINDOW_CHARS
+
+
+def test_render_doc_search_passages():
+    """Each matching section lists its passages with the offset a read starts from, a little before the match."""
+    data = {'totals': {'sections': 2}, 'sections': [
+        {'ordinal': 4, 'label': 'Chapter 4', 'kind': 'epub_spine', 'snippet': 'x', 'match_count': 7, 'matches': [
+            {'offset': 90_000, 'snippet': '…the [[WROLPI_HL]]fire[[/WROLPI_HL]]\nservice   responds…'},
+            {'offset': 120, 'snippet': 'A [[WROLPI_HL]]fire[[/WROLPI_HL]] is…'},
+            {'offset': 5_000, 'snippet': 'one'}, {'offset': 6_000, 'snippet': 'two'},
+        ]},
+        {'ordinal': 9, 'label': None, 'kind': 'epub_spine', 'snippet': 'x', 'match_count': 1, 'matches': [
+            {'offset': 700, 'snippet': 'a [[WROLPI_HL]]fire[[/WROLPI_HL]]'}]},
+    ]}
+    text = render.render_doc_search(33, 'fire', data)
+    assert '- section=4 (Chapter 4): 7 matching passages, the best 3' in text
+    assert f'  - offset={90_000 - render.MATCH_READ_BEFORE}: …the **fire** service responds…' in text
+    assert '  - offset=0: A **fire** is…' in text
+    assert 'two' not in text
+    assert '- section=9: 1 matching passage\n  - offset=400: a **fire**' in text
+    assert 'read_content(file_group_id=33, section=<number>, offset=<offset>)' in text
+
+    # A document which is one section shows every passage it was given.
+    data = {'totals': {'sections': 1}, 'sections': [data['sections'][0]]}
+    text = render.render_doc_search(33, 'fire', data)
+    assert '- section=4 (Chapter 4): 7 matching passages, the best 4' in text and 'two' in text
 
 
 def test_html_to_text():

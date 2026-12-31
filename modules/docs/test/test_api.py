@@ -499,6 +499,71 @@ async def test_doc_sections_search(async_client, test_session, test_directory):
 
 
 @pytest.mark.asyncio
+async def test_doc_sections_search_matches(async_client, test_session, test_directory):
+    """A search within a Doc gives every passage of a section which matches, and where each is, so a book which is
+    one long section can be searched and read around a match."""
+    filler = 'Nothing of note is said in this sentence. ' * 40
+    content = (f'{filler}Mullein grows in dry soil. {filler}Dry the leaves of mullein for a tea. {filler}'
+               f'A tea is steeped for ten minutes. {filler}The mullein is in flower by July.')
+    fg, _ = _make_doc_with_sections(test_session, test_directory, 'one.epub', 'application/epub+zip', [
+        (0, None, 'Cover'),
+        (1, 'All of it', content),
+    ])
+
+    async def search(**body):
+        request_, response_ = await async_client.post(f'/api/docs/{fg.id}/sections/search',
+                                                      content=json.dumps(body))
+        assert response_.status_code == HTTPStatus.OK, response_.json
+        return response_.json
+
+    result = await search(search_str='mullein')
+    section, = result['sections']
+    assert (section['ordinal'], section['match_count']) == (1, 3)
+    # The passages are in reading order, and each offset is where the matched word is in the text of the section.
+    offsets = [i['offset'] for i in section['matches']]
+    assert offsets == sorted(offsets) and len(offsets) == 3
+    assert [content[i:i + 7].lower() for i in offsets] == ['mullein'] * 3
+    assert '[[WROLPI_HL]]Mullein[[/WROLPI_HL]] grows in dry soil.' in section['matches'][0]['snippet']
+    assert section['matches'][0]['snippet'].startswith('…') and section['matches'][0]['snippet'].endswith('…')
+    assert 'ten minutes' not in ''.join(i['snippet'] for i in section['matches'])
+    assert section['snippet'] == section['matches'][0]['snippet']
+
+    # The passage which has every word of the search is first.
+    result = await search(search_str='mullein tea')
+    section, = result['sections']
+    assert section['match_count'] == 4
+    assert content[section['matches'][0]['offset']:].startswith('mullein for a tea.')
+    assert '[[WROLPI_HL]]mullein[[/WROLPI_HL]] for a [[WROLPI_HL]]tea[[/WROLPI_HL]]' in section['matches'][0]['snippet']
+
+    # A phrase is one match.
+    result = await search(search_str='"dry soil"')
+    match, = result['sections'][0]['matches']
+    assert content[match['offset']:].startswith('dry soil')
+    assert '[[WROLPI_HL]]dry soil[[/WROLPI_HL]]' in match['snippet']
+
+    # The passages returned of a section are limited; the count is of all of them.
+    result = await search(search_str='mullein', matches_limit=1)
+    assert len(result['sections'][0]['matches']) == 1
+    assert result['sections'][0]['match_count'] == 3
+
+
+@pytest.mark.asyncio
+async def test_doc_text_section_search_matches(async_client, test_session, test_directory):
+    """The one `text` section of a Doc without sections gives its matching passages too."""
+    fg, _ = _make_doc_with_sections(test_session, test_directory, 'letter.docx', 'application/msword', [])
+    filler = 'Nothing of note is said here. ' * 30
+    fg.d_text = f'A letter about mullein. {filler}More about mullein.'
+    test_session.commit()
+
+    request, response = await async_client.post(f'/api/docs/{fg.id}/sections/search',
+                                                content=json.dumps(dict(search_str='mullein')))
+    assert response.status_code == HTTPStatus.OK, response.json
+    section, = response.json['sections']
+    assert (section['ordinal'], section['kind'], section['match_count']) == (0, 'text', 2)
+    assert [fg.d_text[i['offset']:i['offset'] + 7] for i in section['matches']] == ['mullein', 'mullein']
+
+
+@pytest.mark.asyncio
 async def test_doc_sections_size_matches_content(async_client, test_session, test_directory):
     """The size the outline gives for a section is the length of the text a read returns, even if the extracted
     text had a NUL character."""

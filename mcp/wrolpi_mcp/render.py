@@ -4,16 +4,19 @@ Results are flat and short: an ID, a WROLPi link, and only the fields a model ne
 or cite an item.  Links are absolute (prefixed with the WROLPi base URL) so the model can hand
 them straight to the user."""
 from contextvars import ContextVar
-from typing import Optional
+from typing import List, Optional
 from urllib.parse import quote
 
 from bs4 import BeautifulSoup
 
-from wrolpi_mcp.config import API_BASE_URL, LINK_URL
+from wrolpi_mcp.config import API_BASE_URL, LINK_URL, MAX_CONTENT_CHARS
 
-# Big content (captions, page text, zim entries, plain files) is returned at most this many
-# characters at a time; the reading tools take an offset to continue.
-MAX_CONTENT_CHARS = 50_000
+# Big content (captions, page text, zim entries, plain files) is returned at most MAX_CONTENT_CHARS characters at
+# a time; the reading tools take an offset to continue.  A call can ask for a window of another size.
+MIN_WINDOW_CHARS = 1_000
+MAX_WINDOW_CHARS = 200_000
+# A read around a match of a search starts this many characters before it.
+MATCH_READ_BEFORE = 300
 # Description length in a detail result; descriptions in listings are shorter.
 DETAIL_DESCRIPTION_LENGTH = 1_000
 LISTING_DESCRIPTION_LENGTH = 300
@@ -60,16 +63,26 @@ def truncate(text: Optional[str], length: int) -> Optional[str]:
     return text if len(text) <= length else text[:length] + '…'
 
 
+def window_chars(max_chars: Optional[int] = None) -> int:
+    """The size of the window a call reads: what it asked for within the limits, or the default."""
+    if not max_chars:
+        return MAX_CONTENT_CHARS
+    return max(MIN_WINDOW_CHARS, min(int(max_chars), MAX_WINDOW_CHARS))
+
+
 def page_text(text: Optional[str], offset: int = 0, max_chars: int = MAX_CONTENT_CHARS) -> str:
-    """Return one window of big text with an explicit continuation hint (never silent truncation)."""
+    """Return one window of big text with an explicit continuation hint (never silent truncation).
+
+    The hint is before the window too: a client which cuts a long result short cuts its end."""
     text = text or ''
     offset = max(int(offset or 0), 0)
     if offset >= len(text) and offset:
         return f'[No more content; the text is {len(text):,} characters long]'
     window = text[offset:offset + max_chars]
     if offset + max_chars < len(text):
-        window += (f'\n\n[Truncated: showing characters {offset:,}-{offset + max_chars:,} of {len(text):,}.'
-                   f' Call again with offset={offset + max_chars} to continue.]')
+        where = f'characters {offset:,}-{offset + max_chars:,} of {len(text):,}'
+        window = (f'[Showing {where}. Continue with offset={offset + max_chars}.]\n\n{window}\n\n'
+                  f'[Truncated: showing {where}. Call again with offset={offset + max_chars} to continue.]')
     return window
 
 
@@ -444,9 +457,14 @@ def render_doc_sections(file_group_id: int, data: dict, offset: int = 0,
         if not offset and (header := _section_header(first)):
             parts.insert(0, header)
         text = '\n'.join(parts)
-        if offset + max_chars < len(content):
-            return (f'{text}\n\n[Truncated: characters {offset:,}-{offset + max_chars:,} of the {len(content):,} of'
-                    f' section {ordinal}. Continue with {call}{ordinal}, offset={offset + max_chars}).]')
+        end = min(offset + max_chars, len(content))
+        # Where this window is comes first: a client which cuts a long result short cuts its end.
+        where = f'characters {offset:,}-{end:,} of the {len(content):,} of section {ordinal}'
+        if end < len(content):
+            more = f'Continue with {call}{ordinal}, offset={end}).'
+            return f'[Showing {where}. {more}]\n\n{text}\n\n[Truncated: {where}. {more}]'
+        if offset:
+            text = f'[Showing {where}.]\n\n{text}'
         if after:
             return f'{text}\n\n[End of section {ordinal}. {after}]'
         return f'{text}\n\n[End of the document.]'
@@ -467,20 +485,47 @@ def render_doc_sections(file_group_id: int, data: dict, offset: int = 0,
     if after:
         noun = 'Page' if _is_pdf(sections) else 'Section'
         read = _ranges([i['ordinal'] for i in sections]) if len(sections) > 1 else sections[0]['ordinal']
-        parts.append(f'[{noun}{"s" if len(sections) > 1 else ""} {read}. {after}]')
+        where = f'[{noun}{"s" if len(sections) > 1 else ""} {read}. {after}]'
+        # How to continue comes first too: a client which cuts a long result short cuts its end.
+        parts.insert(0, where)
+        parts.append(where)
     else:
         parts.append('[End of the document.]')
     return '\n\n'.join(parts)
 
 
-def format_section_match(match: dict) -> str:
-    """One section which matched a search: where it is, and the words around the match."""
-    snippet = match.get('snippet') or ''
+def _plain_snippet(snippet: Optional[str]) -> str:
+    snippet = snippet or ''
     for marker in SEARCH_HIGHLIGHT:
         snippet = snippet.replace(marker, '**')
-    snippet = ' '.join(snippet.split())
+    return ' '.join(snippet.split())
+
+
+def format_section_match(match: dict) -> str:
+    """One section which matched a search: where it is, and the words around the match."""
     label = f' ({match["label"]})' if match.get('label') else ''
-    return f'section={match.get("ordinal")}{label}: {snippet}'
+    return f'section={match.get("ordinal")}{label}: {_plain_snippet(match.get("snippet"))}'
+
+
+def format_section_passages(match: dict, shown: Optional[int] = None) -> List[str]:
+    """One section which matched a search inside a document: where it is, then its matching passages, each with
+    the offset to read it from."""
+    passages = (match.get('matches') or [])[:shown]
+    if not passages:
+        # A WROLPi which gives only the best snippet of a section.
+        return [f'- {format_section_match(match)}']
+    label = f' ({match["label"]})' if match.get('label') else ''
+    count = match.get('match_count') or len(passages)
+    lines = [f'- section={match.get("ordinal")}{label}: {count} matching passage{"s" if count != 1 else ""}'
+             f'{f", the best {len(passages)}" if count > len(passages) else ""}']
+    for passage in passages:
+        offset = max((passage.get('offset') or 0) - MATCH_READ_BEFORE, 0)
+        lines.append(f'  - offset={offset}: {_plain_snippet(passage.get("snippet"))}')
+    return lines
+
+
+# The passages shown of each section when several sections match.
+DOC_SEARCH_PASSAGES = 3
 
 
 def render_doc_search(file_group_id: int, query: str, data: dict) -> str:
@@ -489,6 +534,13 @@ def render_doc_search(file_group_id: int, query: str, data: dict) -> str:
         return f'No section of document {file_group_id} matches "{query}". Try fewer or different words.'
     total = (data.get('totals') or {}).get('sections') or len(matches)
     parts = [f'{len(matches)} of {total} matching sections of document {file_group_id}, the best first:']
-    parts.extend(f'- {format_section_match(i)}' for i in matches)
-    parts.append(f'Read one with read_content(file_group_id={file_group_id}, section=<number>).')
+    # A document which is one section has all its matches there.
+    shown = None if len(matches) == 1 else DOC_SEARCH_PASSAGES
+    for match in matches:
+        parts.extend(format_section_passages(match, shown))
+    if any(i.get('matches') for i in matches):
+        parts.append(f'Read around a passage with read_content(file_group_id={file_group_id}, section=<number>,'
+                     f' offset=<offset>).  Narrow the search with more words or a "quoted phrase".')
+    else:
+        parts.append(f'Read one with read_content(file_group_id={file_group_id}, section=<number>).')
     return '\n'.join(parts)

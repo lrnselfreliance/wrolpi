@@ -92,12 +92,14 @@ Videos can be captioned as they are downloaded. Two settings control this; see
 
 ## How Fast Is It?
 
-It depends on the Worker's hardware. As a guide, with the large-v3-turbo model:
+It depends on the Worker's hardware, and on the model. As a guide, with the model recommended for each:
 
-| Worker | A one hour video takes about |
-|---|---|
-| An older gaming GPU (GTX 980 Ti) | 7 minutes |
-| A CPU with 8 cores | 75 minutes |
+| Worker | Model | A one hour video takes about |
+|---|---|---|
+| An older gaming GPU (GTX 980 Ti) | large-v3-turbo | 7 minutes |
+| A desktop CPU with 8 threads | small | 12 to 35 minutes, depending on its age |
+
+A CPU is much slower with the large models: large-v3-turbo takes longer than the video itself.
 
 ## Which Graphics Cards Work?
 

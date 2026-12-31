@@ -1,3 +1,5 @@
+import pytest
+
 from wrolpi_mcp import render
 from wrolpi_mcp.config import API_BASE_URL
 
@@ -116,3 +118,11 @@ def test_format_size():
     assert render.format_size(None) == '0 B'
     assert render.format_size(2 * 1024 ** 2) == '2.0 MB'
     assert render.format_size(3 * 1024 ** 3) == '3.00 GB'
+
+
+def test_encode_media_path_refuses_dot_segments():
+    assert render.encode_media_path('a b/c#d.txt') == 'a%20b/c%23d.txt'
+    assert render.encode_media_path('..hidden/a..b/...') == '..hidden/a..b/...'
+    for path in ('..', 'a/../b', './a', 'a/.', '../../api/settings'):
+        with pytest.raises(render.PathError):
+            render.encode_media_path(path)

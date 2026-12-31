@@ -710,7 +710,7 @@ export function CaptionsModal({open, onClose, fileGroupId, hasCaptions = false, 
         }
     };
 
-    return <Modal open={open} onClose={onClose} closeIcon size='small'>
+    return <Modal open={open} onClose={onClose} closeIcon size='large'>
         <Modal.Header>Generate Captions</Modal.Header>
         <Modal.Content>
             <Stack gap='md'>

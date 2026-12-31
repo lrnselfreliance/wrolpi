@@ -22,9 +22,18 @@ DOWNLOAD_ERROR_LENGTH = 300
 MAP_LINK_ZOOM = 12
 
 
+class PathError(ValueError):
+    """A path which would not stay under the route it is appended to."""
+
+
 def encode_media_path(path: str) -> str:
-    """URL-encode a media-relative path one segment at a time (slashes stay)."""
-    return '/'.join(quote(i, safe='') for i in str(path).split('/'))
+    """URL-encode a media-relative path one segment at a time (slashes stay).
+
+    A "." or ".." segment is refused: an HTTP client collapses them, so the request would go to another route."""
+    segments = str(path).split('/')
+    if any(i in ('.', '..') for i in segments):
+        raise PathError(f'A path cannot contain a "." or ".." part: {path}')
+    return '/'.join(quote(i, safe='') for i in segments)
 
 
 # The WROLPi base URL as the client of the current HTTP request sees it (set by wrolpi_mcp.http); unset over

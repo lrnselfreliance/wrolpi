@@ -688,3 +688,17 @@ async def test_upgrade_wrolpi_rejects_bad_branch(api, branch):
     else:
         # Empty means the current branch.
         assert json.loads(start.calls.last.request.content) == {'params': {'branch': 'master'}}
+
+
+async def test_paths_cannot_leave_their_route(api):
+    """A "." or ".." segment is refused before any request: the HTTP client would collapse it, and the request
+    would reach a route other than the one the tool reads."""
+    # Dots inside a name are part of the name.
+    text_route(api, '/api/zim/5/entry/A/St..%20Louis%20v1.2', '<p>fine</p>')
+    assert 'fine' in await server.get_zim_entry(5, 'A/St.. Louis v1.2')
+
+    everything = api.route().mock(return_value=Response(200, text='reached'))
+    for entry_path in ('../../../settings', 'A/../../../../settings', './A', 'A/..'):
+        text = await server.get_zim_entry(5, entry_path)
+        assert 'cannot contain' in text and 'reached' not in text, entry_path
+    assert not everything.called

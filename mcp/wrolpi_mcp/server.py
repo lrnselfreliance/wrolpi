@@ -92,6 +92,8 @@ def _describe_failure(e: Exception) -> str | None:
     if isinstance(e, httpx.HTTPError):
         return (f'Could not reach the WROLPi at {API_BASE_URL} ({type(e).__name__}: {e}). '
                 'Check WROLPI_API_URL (the same address the browser uses) and that the WROLPi is on.')
+    if isinstance(e, render.PathError):
+        return f'{e}. Use the path exactly as a search or listing gave it.'
     if isinstance(e, json.JSONDecodeError):
         return (f'The WROLPi at {API_BASE_URL} answered with something other than JSON, usually its fallback '
                 'page while the API is down or restarting. Try again in a minute.')

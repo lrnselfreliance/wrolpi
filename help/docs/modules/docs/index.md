@@ -62,6 +62,21 @@ When indexes for a document are generated, they are searched in the following or
 2. Author
 3. Document contents
 
+### Deep Search
+
+The default search matches titles, authors and file names. Turn on **deep search** to also search the contents
+of your documents.
+
+* A deep search finds a document by any word in it, however far into the document the word is.
+* Put words in quotes to find them next to each other: `"root cellar"`. On the Docs page, a quoted phrase is found
+  anywhere in a PDF or eBook. The search of all files only finds a quoted phrase near the start of a long
+  document.
+* Each result links to the page or chapter which matches best.
+
+Documents added before this was supported are indexed in the background, starting the next time files are
+refreshed, uploaded or downloaded after an upgrade. This can take many minutes on a large library; until it
+finishes, a deep search only finds words near the start of those documents.
+
 ## Cover Images
 
 The Docs module automatically extracts or detects cover images:

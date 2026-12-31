@@ -373,6 +373,38 @@ def _doc_browse_sql(order_by: str) -> Optional[str]:
         ORDER BY {order} LIMIT :limit OFFSET :offset'''
 
 
+def _docs_match_sql(search_str: str, match: str, deep: bool) -> tuple[str, dict]:
+    """The SELECT of the FileGroups (id, ts_rank) which match a Docs search, and its parameters.
+
+    A long Doc is indexed as the start of its text and then only the words of the rest (see `missing_words`), so
+    the FileGroup index cannot find a phrase past that start.  A deep search for phrases also takes the Docs which
+    have every word of the search and have each phrase in a section."""
+    sql = 'SELECT rowid AS id, -rank AS ts_rank FROM file_group_fts WHERE file_group_fts MATCH :fts_match'
+    params = dict(fts_match=match)
+    phrase_search = fts.phrase_search(search_str) if deep else None
+    if not phrase_search:
+        return sql, params
+
+    # `+rowid`: without it FTS5 looks up each id on its own, which is far slower than checking the ids of the
+    # matches against the (once computed) lists.
+    with_phrases = []
+    for number, phrase in enumerate(phrase_search.phrases):
+        params[f'fts_phrase_{number}'] = phrase
+        with_phrases.append(f'''
+            SELECT d.file_group_id FROM doc_section_fts
+            JOIN doc_section ds INDEXED BY doc_section_id_doc_id_idx ON ds.id = doc_section_fts.rowid
+            JOIN doc d ON d.id = ds.doc_id
+            WHERE doc_section_fts MATCH :fts_phrase_{number}''')
+    params['fts_words'] = phrase_search.words
+    sql = f'''{sql}
+        UNION ALL
+        SELECT rowid AS id, -rank AS ts_rank FROM file_group_fts
+        WHERE file_group_fts MATCH :fts_words
+          AND +rowid IN ({" INTERSECT ".join(with_phrases)})
+          AND +rowid NOT IN (SELECT rowid FROM file_group_fts WHERE file_group_fts MATCH :fts_match)'''
+    return sql, params
+
+
 def _search_docs(session: Session, search_str=None, author=None, subject=None, language=None, mimetype=None,
                  limit=20, offset=0, order_by=None, tag_names=None, deep=False, any_tag=False):
     """Search Docs.  Without `order_by`, the most relevant Docs are first when searching, otherwise the newest."""
@@ -393,9 +425,9 @@ def _search_docs(session: Session, search_str=None, author=None, subject=None, l
 
     fts_sq = None
     if match is not None:
-        fts_sq = text('SELECT rowid AS id, -rank AS ts_rank'
-                      ' FROM file_group_fts WHERE file_group_fts MATCH :fts_match') \
-            .bindparams(fts_match=match) \
+        fts_sql, fts_params = _docs_match_sql(search_str, match, deep)
+        fts_sq = text(fts_sql) \
+            .bindparams(**fts_params) \
             .columns(column('id', Integer), column('ts_rank', Float)) \
             .alias('fts')
         query = query.join(fts_sq, fts_sq.c.id == FileGroup.id)
@@ -534,6 +566,61 @@ def _fetch_section_hints(session, file_group_ids, search_str):
             'snippet': row.snippet,
         }
     return hints
+
+
+# A word as the FTS5 unicode61 tokenizer splits text: a run of letters and digits.
+DOC_WORD = re.compile(r'[^\W_]+')
+# The most characters of missing words indexed for one Doc.
+DOC_MISSING_WORDS_MAX_SIZE = 200_000
+# Longer runs are not words anyone searches for (hashes, encoded data).
+DOC_WORD_MAX_LENGTH = 40
+
+
+def missing_words(text_: str, contents) -> str:
+    """Every word of `contents` (the text of each section of a Doc) which `text_` does not have, once each.
+
+    Only the start of a long Doc is indexed as text.  With these words after it, a search finds the Doc by any
+    word it has, however far into it.  They are sorted: words which only happen to follow each other in the Doc
+    would otherwise be next to each other here too, and match as a phrase the Doc does not have."""
+    have = {i.lower() for i in DOC_WORD.findall(text_ or '')}
+    missing, size = set(), 0
+    for content in contents:
+        for word in DOC_WORD.findall((content or '').lower()):
+            if word in have or word in missing or len(word) > DOC_WORD_MAX_LENGTH:
+                continue
+            if size + len(word) + 1 > DOC_MISSING_WORDS_MAX_SIZE:
+                return ' '.join(sorted(missing))
+            missing.add(word)
+            size += len(word) + 1
+    return ' '.join(sorted(missing))
+
+
+def text_with_missing_words(text_: str, contents) -> str:
+    """The text a Doc is indexed with: its text, then the words of its sections which that text lacks."""
+    text_ = text_ or ''
+    words = missing_words(text_, contents)
+    return f'{text_}\n{words}' if text_ and words else text_ or words
+
+
+def index_missing_words(session: Session, doc_id: int):
+    """Index the words of a Doc's sections which its indexed text lacks, for a Doc modeled before those words were
+    indexed.  Its sections are read from the database: the file is not extracted again."""
+    row = session.execute(text('''
+        SELECT fg.id AS file_group_id, fg.d_text AS d_text
+        FROM doc d JOIN file_group fg ON fg.id = d.file_group_id
+        WHERE d.id = :doc_id AND d.text_size IS NULL
+    '''), dict(doc_id=doc_id)).one_or_none()
+    if row is None:
+        return
+    text_ = row.d_text or ''
+    contents = session.execute(text('SELECT content FROM doc_section WHERE doc_id = :doc_id ORDER BY ordinal'),
+                               dict(doc_id=doc_id))
+    indexed = text_with_missing_words(text_, (i.content for i in contents))
+    if indexed != text_:
+        session.execute(text('UPDATE file_group SET d_text = :d_text WHERE id = :id'),
+                        dict(d_text=indexed, id=row.file_group_id))
+    session.execute(text('UPDATE doc SET text_size = :text_size WHERE id = :doc_id'),
+                    dict(text_size=len(text_), doc_id=doc_id))
 
 
 # The most characters of sections returned by one read when the request does not say.

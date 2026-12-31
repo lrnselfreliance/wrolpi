@@ -7,7 +7,7 @@ from sqlalchemy import Column, Integer, String, Boolean, Date, ForeignKey, BigIn
 from sqlalchemy.orm import Mapped, relationship, Session, deferred, undefer, joinedload, selectinload
 
 from modules.videos.errors import UnknownVideo, UnknownChannel
-from wrolpi.captions import read_captions, read_captions_with_timestamps
+from wrolpi.captions import read_captions, read_captions_with_timestamps, read_generated_note
 from wrolpi.common import loaded, Base, ModelHelper, logger, get_media_directory, get_relative_to_media_directory, \
     background_task
 from wrolpi.db import get_db_curs, get_db_session, session_curs, serializer
@@ -297,6 +297,7 @@ class Video(ModelHelper, Base):
             'info_json_path': self.info_json_path.name if self.info_json_path else None,
             'poster_path': self.poster_path.name if self.poster_path else None,
             'caption_paths': [p.name for p in self.caption_paths] if self.caption_paths else [],
+            'generated_captions': self.get_generated_captions(),
         }
 
     @staticmethod
@@ -363,6 +364,19 @@ class Video(ModelHelper, Base):
     @property
     def caption_paths(self) -> List[pathlib.Path]:
         return [i['path'] for i in self.caption_files]
+
+    def get_generated_captions(self) -> Optional[dict]:
+        """The {language, model} of captions WROLPi generated for this Video; None when its captions were downloaded.
+
+        Recorded in the `wrolpi` section of the info json, and in a comment at the top of the caption file (all a
+        Video without an info json has)."""
+        generated = ((self.get_info_json() or dict()).get('wrolpi') or dict()).get('generated_captions')
+        if isinstance(generated, dict):
+            return generated
+        for path in self.caption_paths:
+            if path.suffix == '.vtt' and (generated := read_generated_note(path)):
+                return generated
+        return None
 
     def get_caption_text(self) -> Optional[str]:
         """Search the FileGroup's files for a caption file.  Return the captions from only the best caption file."""

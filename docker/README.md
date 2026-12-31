@@ -25,6 +25,7 @@ Browse to https://localhost:8443
 | **app**        | (via web)                | React frontend              |
 | **controller** | 8080                     | System management (FastAPI) |
 | **archive**    | 8083                     | SingleFile/Readability      |
+| **worker**     | 8090                     | Whisper; off until started  |
 | **zim**        | (via web:8085)           | Kiwix                       |
 | **help**       | (via web:8086)           | MkDocs documentation        |
 | **map**        | (via web:8084)           | OpenStreetMap tile server   |

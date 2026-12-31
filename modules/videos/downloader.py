@@ -37,6 +37,7 @@ from wrolpi.files.lib import glob_shared_stem, split_path_stem_and_suffix, sha25
 from wrolpi.files.models import FileGroup
 from wrolpi.files.worker import file_worker
 from wrolpi.vars import PYTEST, YTDLP_CACHE_DIR
+from wrolpi.worker_client import error_message
 from .channel.lib import create_channel, get_channel
 from .common import get_no_channel_directory, update_view_counts_and_censored, \
     ffmpeg_video_complete, get_or_create_ffprobe_json
@@ -49,6 +50,8 @@ from .models import Video, Channel
 from .normalize_video_url import normalize_video_url
 from .schema import ChannelPostRequest
 from .trim import reapply_trims
+from .whisper import generate_captions_file, generated_captions_exist, has_captions, GeneratedCaptions, \
+    GENERATED_CAPTIONS_KEY
 from .transcode import codecs_match, get_transcode_target, transcode_video_file, \
     transcode_can_satisfy_codecs, TRANSCODE_VIDEO_TARGETS, TRANSCODE_AUDIO_TARGETS
 from .video.lib import download_video_info_json
@@ -271,6 +274,49 @@ async def enforce_codecs(video_path: pathlib.Path, video_paths: List[pathlib.Pat
     logger.warning(f'{video_path} does not match preferred codecs'
                    f' (video={video_codecs}, audio={audio_codecs}); keeping it as downloaded')
     return video_path, video_paths
+
+
+class MissingCaptionsError(Exception):
+    """Captions are required, and the video has none.  Trying again later may find some."""
+
+
+async def ensure_captions(video_path: pathlib.Path, video_paths: List[pathlib.Path],
+                          effective: dict) -> Tuple[List[pathlib.Path], Optional[GeneratedCaptions]]:
+    """Apply `generate_captions` and `require_captions` to a video that was just downloaded.
+
+    A video without a caption file is transcribed by the Worker when `generate_captions`.  A video that still
+    has no captions fails its download when `require_captions`; otherwise it is kept without them.
+
+    Runs before the Video record is created and holds no DB session, as the Worker may take a long time.
+
+    @return: the video's files with any caption file that was written, and the captions that were generated.
+    @raise MissingCaptionsError: captions are required, and may exist on a later try.
+    @raise UnrecoverableDownloadError: captions are required, and the video has no speech to transcribe."""
+    generate = effective.get('generate_captions', False)
+    require = effective.get('require_captions', False)
+    if not (generate or require) or has_captions(video_paths):
+        return video_paths, None
+
+    reason = 'No captions were downloaded'
+    if generate:
+        try:
+            captions = await generate_captions_file(video_path)
+        except Exception as e:
+            # Not CancelledError: a cancelled download must stop.
+            logger.warning(f'Failed to generate captions for {video_path}', exc_info=e)
+            reason = f'No captions were downloaded, and generating them failed: {error_message(e)}'
+        else:
+            if captions:
+                return [*video_paths, captions.path], captions
+            if require:
+                raise UnrecoverableDownloadError(
+                    f'No captions were downloaded, and the Worker heard no speech in {video_path.name}')
+            logger.warning(f'The Worker heard no speech in {video_path}; keeping it without captions')
+            return video_paths, None
+
+    if require:
+        raise MissingCaptionsError(reason)
+    return video_paths, None
 
 
 def get_youtube_video_id(url: str) -> Optional[str]:
@@ -1232,6 +1278,18 @@ class VideoDownloader(Downloader, ABC):
                         except Exception:
                             logger.warning(f'Failed to center YouTube captions in {path}', exc_info=True)
 
+            try:
+                video_paths, captions = await ensure_captions(video_path, video_paths, effective)
+            except MissingCaptionsError as e:
+                return DownloadResult(success=False, error=str(e), location=location)
+            # Which captions were generated is recorded in the info json's wrolpi section, which finalize restores.
+            wrolpi = dict(prepared.wrolpi or dict())
+            if captions:
+                wrolpi.update(captions.wrolpi_json())
+            elif not generated_captions_exist(video_path, wrolpi, video_paths):
+                # Captions generated for an earlier download of this video are gone.
+                wrolpi.pop(GENERATED_CAPTIONS_KEY, None)
+
             # Hash the (large) files here; finalize holds the DB session.  The sums are kept in the info json, so
             # without one there is nothing to hash for.
             sha256 = dict()
@@ -1249,7 +1307,7 @@ class VideoDownloader(Downloader, ABC):
                 tag_names=prepared.tag_names,
                 settings=settings,
                 location=location,
-                wrolpi=prepared.wrolpi,
+                wrolpi=wrolpi,
                 sha256=sha256,
             )
 

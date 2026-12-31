@@ -91,6 +91,7 @@ EXCLUDED = {
     '/api/archive/upload': 'upload endpoint',
     '/api/upgrade/check': 'contacts the git remote',
     '/api/sync/test': 'contacts the primary WROLPi',
+    '/api/worker/status': 'contacts the Worker',
     '/api/speedtest/download': 'throughput test, slow by design',
     '/api/speedtest/ping': 'latency test',
     '/api/db/schema': 'opt-in, forbidden by default',

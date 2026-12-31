@@ -2,6 +2,7 @@ import React from 'react';
 import {act, fireEvent, screen, waitFor, within} from '@testing-library/react';
 import {renderWithProviders} from '../test-utils';
 import {
+    CaptionsModal,
     audioCodecOptionsFor, chooseCodecs, containerFor, currentCodecs, currentContainer, defaultTrimMode, describeTrim,
     EditVideoModal, formatPlayTime, JobProgress, MINIMUM_TRIM_SECONDS, preferredTarget, TranscodeModal, TRIM_END, TRIM_START, TrimModal,
     useJob, VideoEditMenu, videoCodecOptionsFor,
@@ -15,6 +16,7 @@ jest.mock('../api', () => ({
     cancelJob: jest.fn(),
     fetchTrimKeyframe: jest.fn(),
     fetchVideoDownloadDefaults: jest.fn(),
+    generateVideoCaptions: jest.fn(),
     getJob: jest.fn(),
     transcodeVideo: jest.fn(),
     trimVideo: jest.fn(),
@@ -22,7 +24,8 @@ jest.mock('../api', () => ({
 }));
 
 import {
-    cancelJob, fetchTrimKeyframe, fetchVideoDownloadDefaults, getJob, transcodeVideo, trimVideo, updateVideo,
+    cancelJob, fetchTrimKeyframe, fetchVideoDownloadDefaults, generateVideoCaptions, getJob, transcodeVideo,
+    trimVideo, updateVideo,
 } from '../api';
 
 // The ui index re-exports `toast` from here; a spy lets tests see what the page tells the user.
@@ -933,5 +936,83 @@ describe('VideoEditMenu Trim', () => {
 
         await waitFor(() => expect(onTranscodeComplete).toHaveBeenCalled(), {timeout: 5000});
         expect(toast).toHaveBeenCalledWith(expect.objectContaining({title: 'Trim complete'}));
+    });
+});
+
+describe('Generate Captions', () => {
+    beforeEach(() => {
+        jest.clearAllMocks();
+        generateVideoCaptions.mockResolvedValue('generate_video_captions-abc');
+    });
+
+    const withWorker = {settings: {settings: {worker_url: 'http://192.0.2.5:8090'}}};
+    const captionsJob = {
+        id: 'generate_video_captions-abc', status: 'running', progress: 40, error: null, cancel_requested: false,
+        log: ['The Worker is transcribing'], description: 'Generate captions for movie.webm',
+    };
+
+    test('is not offered without a Worker', async () => {
+        renderWithProviders(<VideoEditMenu videoFile={videoFile} video={video} onRefresh={jest.fn()}/>);
+        fireEvent.click(screen.getByRole('button', {name: /Edit/}));
+        await screen.findByRole('menuitem', {name: /Transcode/});
+        expect(screen.queryByRole('menuitem', {name: /Captions/})).not.toBeInTheDocument();
+    });
+
+    test('is offered with a Worker, and queues the Job', async () => {
+        getJob.mockResolvedValue(captionsJob);
+        renderWithProviders(<VideoEditMenu videoFile={videoFile} video={video} onRefresh={jest.fn()}/>, withWorker);
+        fireEvent.click(screen.getByRole('button', {name: /Edit/}));
+        fireEvent.click(await screen.findByRole('menuitem', {name: /Generate Captions/}));
+
+        fireEvent.change(await screen.findByLabelText(/Language/), {target: {value: ' EN'}});
+        fireEvent.click(screen.getByRole('button', {name: 'Generate'}));
+        await waitFor(() => expect(generateVideoCaptions).toHaveBeenCalledWith(7, {language: 'en'}));
+        // The form gives way to the Job.
+        expect(await screen.findByText('The Worker is transcribing')).toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: 'Generate'})).not.toBeInTheDocument();
+    });
+
+    test('the language is optional', async () => {
+        const onQueued = jest.fn();
+        renderWithProviders(<CaptionsModal open onClose={jest.fn()} fileGroupId={7} onQueued={onQueued}/>);
+        fireEvent.click(screen.getByRole('button', {name: 'Generate'}));
+        await waitFor(() => expect(generateVideoCaptions).toHaveBeenCalledWith(7, {language: null}));
+        await waitFor(() => expect(onQueued).toHaveBeenCalledWith('generate_video_captions-abc'));
+    });
+
+    test('a video with captions keeps them', () => {
+        renderWithProviders(<CaptionsModal open onClose={jest.fn()} fileGroupId={7} hasCaptions
+                                           onQueued={jest.fn()}/>);
+        expect(screen.getByText(/already has captions/)).toBeInTheDocument();
+        expect(screen.getByRole('button', {name: 'Generate'})).toBeDisabled();
+    });
+
+    test('WROL Mode disables generating', () => {
+        renderWithProviders(<CaptionsModal open onClose={jest.fn()} fileGroupId={7} onQueued={jest.fn()}/>,
+            wrolMode);
+        expect(screen.getByText(/WROL Mode is enabled/)).toBeInTheDocument();
+        expect(screen.getByRole('button', {name: 'Generate'})).toBeDisabled();
+    });
+
+    test('a failed request keeps the form', async () => {
+        generateVideoCaptions.mockRejectedValue(new Error('No Worker is configured'));
+        const onQueued = jest.fn();
+        jest.spyOn(console, 'error').mockImplementation(() => {});
+        renderWithProviders(<CaptionsModal open onClose={jest.fn()} fileGroupId={7} onQueued={onQueued}/>);
+        fireEvent.click(screen.getByRole('button', {name: 'Generate'}));
+        await waitFor(() => expect(screen.getByRole('button', {name: 'Generate'})).not.toBeDisabled());
+        expect(onQueued).not.toHaveBeenCalled();
+        console.error.mockRestore();
+    });
+
+    test('a failure does not speak of an original file: none was changed', async () => {
+        getJob.mockResolvedValue({...captionsJob, status: 'failed', error: 'The Worker heard no speech'});
+        renderWithProviders(<VideoEditMenu videoFile={videoFile} video={video} onRefresh={jest.fn()}
+                                           initialJobId='generate_video_captions-abc' initialJobKind='captions'/>,
+            withWorker);
+        await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({title: 'Captions failed'})));
+        const description = toast.mock.calls.find(i => i[0].title === 'Captions failed')[0].description;
+        expect(description).toContain('The Worker heard no speech');
+        expect(description).not.toContain('original file');
     });
 });

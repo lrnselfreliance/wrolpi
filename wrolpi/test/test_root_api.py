@@ -1110,3 +1110,33 @@ async def test_download_and_tag_writes_wait_for_a_concurrent_writer(async_client
 def test_startup_required_route_exists():
     """Startup refuses to run when this route is missing, so it must name a registered route."""
     assert REQUIRED_ROUTE in api_app.router.routes_all
+
+
+@pytest.mark.asyncio
+async def test_settings_partial_update_keeps_special_directories(async_client, test_wrolpi_config):
+    """A request that changes one setting leaves the special directories as they are: only a directory sent
+    empty is restored to its default."""
+    custom = {
+        'archive_destination': 'my archives',
+        'videos_destination': 'my videos/%(channel_name)s',
+        'map_destination': 'my map',
+        'zims_destination': 'my zims',
+        'playlists_destination': 'my playlists',
+    }
+    request, response = await async_client.patch('/api/settings', content=json.dumps(custom))
+    assert response.status_code == HTTPStatus.NO_CONTENT
+
+    # The Worker section of Settings saves only its own setting.
+    for data in ({'worker_url': 'http://worker.test:8090'}, {'worker_url': ''}, {'download_on_startup': False}):
+        request, response = await async_client.patch('/api/settings', content=json.dumps(data))
+        assert response.status_code == HTTPStatus.NO_CONTENT, response.json
+        config = get_wrolpi_config()
+        assert {k: getattr(config, k) for k in custom} == custom, f'{data} changed the special directories'
+
+    # A directory sent empty is restored to its default; the others stay.
+    request, response = await async_client.patch('/api/settings', content=json.dumps({'videos_destination': ''}))
+    assert response.status_code == HTTPStatus.NO_CONTENT
+    config = get_wrolpi_config()
+    assert config.videos_destination == 'videos/%(channel_tag)s/%(channel_name)s'
+    assert config.archive_destination == 'my archives' and config.zims_destination == 'my zims'
+    assert config.map_destination == 'my map' and config.playlists_destination == 'my playlists'

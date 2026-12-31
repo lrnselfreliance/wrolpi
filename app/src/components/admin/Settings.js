@@ -14,6 +14,7 @@ import {
 } from "../Common";
 import {useConfigs, useDockerized} from "../../hooks/customHooks";
 import {ConfigsTable} from "./Configs";
+import {WorkerSection} from "./WorkerSection";
 import {navColorHexMap} from "../Vars";
 import {Link} from "react-router";
 import {
@@ -994,6 +995,8 @@ export function SettingsPage() {
         <ThemeSegment/>
 
         {configsSegment}
+
+        <WorkerSection/>
 
         <UpgradeSegment/>
 

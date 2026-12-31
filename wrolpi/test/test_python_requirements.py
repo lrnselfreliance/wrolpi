@@ -15,6 +15,8 @@ REQUIREMENTS = [
     PROJECT_DIR / 'requirements.txt',
     PROJECT_DIR / 'controller/requirements.txt',
     PROJECT_DIR / 'docker/archive/requirements.txt',
+    PROJECT_DIR / 'docker/worker/requirements.txt',
+    PROJECT_DIR / 'docker/worker/legacy/requirements.txt',
 ]
 FLOATING = {'yt-dlp', 'yt-dlp-ejs'}
 
@@ -97,6 +99,7 @@ def test_pip_is_not_upgraded_unpinned():
     'docker/api/Dockerfile',
     'docker/controller/Dockerfile',
     'docker/archive/Dockerfile',
+    'docker/worker/Dockerfile',
     '.github/workflows/backend.yml',
     '.github/workflows/controller-tests.yml',
 ])

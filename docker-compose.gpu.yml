@@ -1,0 +1,14 @@
+# Gives the Worker this computer's NVIDIA GPUs.  The computer needs NVIDIA's driver and nvidia-container-toolkit.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+#
+# Kept out of docker-compose.yml: Docker refuses to start a service that asks for a GPU where there is none.
+services:
+  worker:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [ gpu ]

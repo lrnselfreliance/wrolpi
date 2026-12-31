@@ -326,7 +326,7 @@ function RecurringDownloadRow({download, fetchDownloads, onDelete}) {
         />;
     }
 
-    const editModal = <Modal size='large' closeIcon
+    const editModal = <Modal size='huge' closeIcon
                              open={editModalOpen}
                              onClose={handleEditClose}
     >
@@ -492,7 +492,7 @@ function OnceDownloadRow({download, fetchDownloads, isSelected, onSelect}) {
 
     if (downloader === Downloaders.Video) {
         editModal = (
-            <Modal size='large'
+            <Modal size='huge'
                 closeIcon
                 open={editModalOpen}
                 onClose={handleEditClose}

@@ -1452,6 +1452,7 @@ class WROLPiConfigValidator:
     timezone: str = None
     version: int = None
     videos_destination: str = None
+    worker_url: str = None
     wrol_mode: bool = None
     zims_destination: str = None
     ignored_directories: list[str] = field(default_factory=list)
@@ -1794,6 +1795,8 @@ class WROLPiConfig(ConfigFile):
         timezone=None,
         version=0,
         videos_destination='videos/%(channel_tag)s/%(channel_name)s',
+        # The WROLPi Worker (worker/) that runs heavy jobs for this WROLPi, e.g. http://192.0.2.5:8090.  None: no Worker.
+        worker_url=None,
         wrol_mode=False,
         zims_destination='zims',
     )
@@ -2108,6 +2111,14 @@ class WROLPiConfig(ConfigFile):
     @map_destination.setter
     def map_destination(self, value: str):
         self.update({'map_destination': value})
+
+    @property
+    def worker_url(self) -> Optional[str]:
+        return self._config.get('worker_url') or None
+
+    @worker_url.setter
+    def worker_url(self, value: Optional[str]):
+        self.update({'worker_url': value or None})
 
     @property
     def zims_destination(self) -> str:

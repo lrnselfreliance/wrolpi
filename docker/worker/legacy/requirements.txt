@@ -1,0 +1,8 @@
+# The Worker's "legacy" stack: CTranslate2 3 with CUDA 11, the last with code for GPUs older than the RTX 20 series
+# (down to the GTX 780).  Never bump these: newer releases drop those GPUs.  See worker/hardware.py.
+faster-whisper==0.10.1
+ctranslate2==3.24.0
+# CTranslate2 3 was built for NumPy 1.
+numpy<2
+nvidia-cublas-cu11==11.11.3.6
+nvidia-cudnn-cu11==8.9.6.50

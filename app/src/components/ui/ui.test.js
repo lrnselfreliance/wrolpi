@@ -1699,7 +1699,7 @@ describe('modal sizes', () => {
             .map(m => [m[1], m[2]]));
 
         expect(pairs).toEqual({
-            mini: 'xs', tiny: 'sm', small: 'md', large: 'lg', fullscreen: '100%',
+            mini: 'xs', tiny: 'sm', small: 'md', large: 'lg', huge: 'xl', fullscreen: '100%',
         });
     });
 
@@ -1755,7 +1755,7 @@ describe('modal sizes', () => {
          * modals that declare a size, and the twelve it missed included Confirm's `size='sm'`
          * in this very library -- the one offender it was written to catch.
          */
-        const known = new Set(['mini', 'tiny', 'small', 'large', 'fullscreen']);
+        const known = new Set(['mini', 'tiny', 'small', 'large', 'huge', 'fullscreen']);
 
         /** The opening tag starting at `start`, honouring braces in prop expressions. */
         const openingTag = (source, start) => {

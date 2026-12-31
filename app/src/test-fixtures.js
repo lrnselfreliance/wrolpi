@@ -92,6 +92,7 @@ export const settingsFixture = (overrides = {}) => ({
     timezone: null,
     version: '1.0.0',
     videos_destination: 'videos/%(channel_tag)s/%(channel_name)s',
+    worker_url: null,
     wrol_mode: false,
     zims_destination: 'zims',
     ...overrides,

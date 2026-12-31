@@ -20,3 +20,6 @@ lock requirements.txt 3.13 --no-emit-package yt-dlp --no-emit-package yt-dlp-ejs
 lock controller/requirements.txt 3.13
 # browserless/chrome is Ubuntu 22.04.
 lock docker/archive/requirements.txt 3.10
+# The Worker's image is python:3.12; CTranslate2 3 (the legacy stack) has no wheel for a newer Python.
+lock docker/worker/requirements.txt 3.12
+lock docker/worker/legacy/requirements.txt 3.12 --override docker/worker/legacy/overrides.txt

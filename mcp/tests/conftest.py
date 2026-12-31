@@ -4,6 +4,7 @@ import pytest
 import respx
 from httpx import Response
 
+from wrolpi_mcp import server
 from wrolpi_mcp.config import API_BASE_URL
 
 VIDEO_FG = {
@@ -46,6 +47,7 @@ OTHER_REPO = {
 @pytest.fixture
 def api():
     """A respx router bound to the configured WROLPi URL.  Tests add routes to it."""
+    server._known_kinds.clear()  # What an earlier test was shown says nothing about this test's WROLPi.
     with respx.mock(base_url=API_BASE_URL, assert_all_called=False) as router:
         yield router
 

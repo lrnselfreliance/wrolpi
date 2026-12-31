@@ -188,6 +188,40 @@ async def test_read_content_short_doc(api):
     assert read.calls.last.request.url.params['max_size'] == str(server.render.MAX_CONTENT_CHARS)
 
 
+async def test_read_content_asks_only_the_route_of_a_known_kind(api):
+    """An item this server has shown is read on the route of its kind: a WROLPi logs an error for an ID asked of
+    the route of another kind."""
+    videos = api.get(url__regex=r'/api/videos/\d+(/captions)?$').mock(return_value=Response(404, json={}))
+    archives = api.get(url__regex=r'/api/archive/\d+$').mock(return_value=Response(404, json={}))
+    json_route(api, 'POST', '/api/files/search', {'file_groups': [DOC_FG], 'totals': {'file_groups': 1}})
+    pages = [_section(1, 'First page.')]
+    json_route(api, 'GET', '/api/docs/33/sections', _outline(*pages))
+    json_route(api, 'GET', '/api/docs/33/sections/1', {'sections': pages, 'next_ordinal': None})
+    json_route(api, 'GET', '/api/docs/33', {'file_group': DOC_FG, 'doc': {}})
+
+    await server.search_files(query='water')
+    assert 'First page.' in await server.read_content(33)
+    assert 'Water Storage Guide' in await server.get_file(33)
+    assert not videos.called and not archives.called
+
+    # An item which was not shown is found by trying each kind, and then remembered.
+    json_route(api, 'GET', '/api/docs/34/sections', _outline(*pages))
+    json_route(api, 'GET', '/api/docs/34/sections/1', {'sections': pages, 'next_ordinal': None})
+    assert 'First page.' in await server.read_content(34)
+    assert videos.call_count == 1 and archives.call_count == 1
+    assert 'First page.' in await server.read_content(34)
+    assert videos.call_count == 1 and archives.call_count == 1
+
+
+async def test_read_content_known_kind_is_only_a_guess(api):
+    """An ID can be another item later (a WROLPi's database was replaced): the other kinds are still tried."""
+    server._remember_kind(11, 'doc')
+    api.get('/api/docs/11/sections').mock(return_value=Response(400, json={}))
+    json_route(api, 'GET', '/api/videos/11/captions', {'captions': [{'start': 0, 'text': 'hello there'}]})
+    assert 'hello there' in await server.read_content(11)
+    assert server._known_kinds[11] == 'video'
+
+
 async def test_read_content_long_doc_outline(api):
     """A long document is not read by the first call: its outline says what there is to read, and how."""
     _not_video_or_archive(api, 44)
@@ -325,7 +359,8 @@ async def test_read_content_doc_query(api):
     assert 'No section of document 33 matches' in text and 'can be searched' not in text
 
     api.post('/api/docs/99/sections/search').mock(return_value=Response(400, json={}))
-    assert 'No document has ID 99' in await server.read_content(99, query='water')
+    text = await server.read_content(99, query='water')
+    assert 'No document has ID 99' in text and 'PDF' not in text
 
     api.post('/api/docs/98/sections/search').mock(return_value=Response(404, json={}))
     assert 'does not serve the text of documents' in await server.read_content(98, query='water')

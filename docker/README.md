@@ -7,7 +7,6 @@ Development and testing environment using Docker containers.
 ```bash
 git clone https://github.com/lrnselfreliance/wrolpi.git
 cd wrolpi
-git submodule update --init
 docker-compose build --parallel
 docker volume create --name=openstreetmap-data
 docker volume create --name=openstreetmap-rendered-tiles

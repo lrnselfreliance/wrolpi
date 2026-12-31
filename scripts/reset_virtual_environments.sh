@@ -52,7 +52,7 @@ echo "Resetting /opt/wrolpi-help/venv..."
 rm -rf /opt/wrolpi-help/venv
 python3 -m venv /opt/wrolpi-help/venv
 /opt/wrolpi-help/venv/bin/pip3 install --upgrade pip
-/opt/wrolpi-help/venv/bin/pip3 install -r /opt/wrolpi-help/requirements.txt
+/opt/wrolpi-help/venv/bin/pip3 install -r /opt/wrolpi/help/requirements.txt
 
 # Reset MCP venv
 echo "Resetting /opt/wrolpi-mcp/venv..."

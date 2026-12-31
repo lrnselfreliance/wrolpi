@@ -149,7 +149,7 @@ export function WorkerSection() {
                 The Worker has not downloaded its recommended model ({recommended}).  Captions cannot be generated
                 until it has.
             </Message>}
-            {status?.ready && <div>
+            {status?.ready && <Stack gap='xs'>
                 <Text fw={600} size='sm'>Whisper models</Text>
                 {Object.keys(models).map(model => <Group key={model} justify='space-between' wrap='nowrap'
                                                         data-testid={`worker-model-${model}`}>
@@ -166,7 +166,7 @@ export function WorkerSection() {
                             Download
                         </Button>}
                 </Group>)}
-            </div>}
+            </Stack>}
         </Stack>}
     </Panel>;
 }

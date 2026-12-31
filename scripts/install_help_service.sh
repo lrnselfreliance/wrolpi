@@ -28,4 +28,9 @@ python3 -m venv /opt/wrolpi-help/venv
 
 # Install the systemd service.
 cp /opt/wrolpi/etc/raspberrypios/wrolpi-help.service /etc/systemd/system/
+# systemd must load the unit before anything restarts the service: the unit it had may serve the directory which was
+# emptied above.
+systemctl daemon-reload || :
 systemctl enable wrolpi-help.service
+# A running server must serve the new directory.  Only if running: a stopped server stays stopped.
+systemctl try-restart wrolpi-help.service || :

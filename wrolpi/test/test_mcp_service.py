@@ -52,6 +52,10 @@ def test_help_served_from_this_repo():
     script = read('scripts/install_help_service.sh')
     assert 'git clone' not in script and '/opt/wrolpi/help/requirements.txt' in script
     assert 'WorkingDirectory=/opt/wrolpi/help/' in read('etc/raspberrypios/wrolpi-help.service')
+    # The unit is loaded and a running server restarted by the installer itself: until then systemd would start
+    # the old unit in the directory the installer emptied.
+    assert script.index('wrolpi-help.service /etc/systemd/system/') < script.index('daemon-reload') \
+           < script.index('try-restart wrolpi-help.service')
     assert 'COPY help /opt/wrolpi-help' in read('docker/help/Dockerfile')
     compose = yaml.safe_load(read('docker-compose.yml'))
     assert './help:/opt/wrolpi-help' in compose['services']['help']['volumes']

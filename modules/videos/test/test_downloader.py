@@ -2438,24 +2438,24 @@ async def test_ensure_captions(test_directory, video_file):
 
     with mock.patch('modules.videos.downloader.generate_captions_file') as mock_generate:
         # Neither setting: nothing is done.
-        assert await ensure_captions(video_file, [video_file], {}) == [video_file]
+        assert await ensure_captions(video_file, [video_file], {}) == ([video_file], None)
         # Captions were downloaded: nothing is generated, and nothing fails.
         both = {'generate_captions': True, 'require_captions': True}
         for name in ('video.en.vtt', 'video.srt'):
             paths = [video_file, test_directory / name]
-            assert await ensure_captions(video_file, paths, both) == paths
+            assert await ensure_captions(video_file, paths, both) == (paths, None)
         mock_generate.assert_not_called()
 
         # Missing captions are generated; the caption file becomes one of the video's files.
         mock_generate.return_value = generated
         assert await ensure_captions(video_file, [video_file], {'generate_captions': True}) \
-               == [video_file, caption_path]
-        assert await ensure_captions(video_file, [video_file], both) == [video_file, caption_path]
+               == ([video_file, caption_path], generated)
+        assert await ensure_captions(video_file, [video_file], both) == ([video_file, caption_path], generated)
         mock_generate.assert_called_with(video_file)
 
         # Generation fails: the video is kept without captions, unless they are required.
         mock_generate.side_effect = WorkerNotConfigured()
-        assert await ensure_captions(video_file, [video_file], {'generate_captions': True}) == [video_file]
+        assert await ensure_captions(video_file, [video_file], {'generate_captions': True}) == ([video_file], None)
         with pytest.raises(MissingCaptionsError) as e:
             await ensure_captions(video_file, [video_file], both)
         assert 'No Worker is configured' in str(e.value)
@@ -2463,7 +2463,7 @@ async def test_ensure_captions(test_directory, video_file):
         # No speech: trying again cannot help, so requiring captions fails the download for good.
         mock_generate.side_effect = None
         mock_generate.return_value = None
-        assert await ensure_captions(video_file, [video_file], {'generate_captions': True}) == [video_file]
+        assert await ensure_captions(video_file, [video_file], {'generate_captions': True}) == ([video_file], None)
         with pytest.raises(UnrecoverableDownloadError):
             await ensure_captions(video_file, [video_file], both)
 
@@ -2494,6 +2494,8 @@ async def test_video_download_generates_captions(test_session, test_directory, m
     video_path = simple_channel.directory / 'a video.mp4'
     shutil.copy(PROJECT_DIR / 'test/big_buck_bunny_720p_1mb.mp4', video_path)
     caption_path = video_path.with_suffix('.en.vtt')
+    info_json_path = video_path.with_suffix('.info.json')
+    info_json_path.write_text(json.dumps(example_video_json))
 
     async def generate_captions_file(path):
         assert path == video_path
@@ -2515,6 +2517,25 @@ async def test_video_download_generates_captions(test_session, test_directory, m
     video = test_session.query(Video).one()
     assert video.caption_paths == [caption_path]
     assert 'the rabbit wakes' in video.file_group.d_text
+    # The captions are recorded as generated, in the info json and for queries.
+    generated = dict(language='en', model='tiny')
+    assert json.loads(video.info_json_path.read_text())['wrolpi']['generated_captions'] == generated
+    assert video.file_group.data['generated_captions'] == generated
+
+
+def test_generated_captions_exist(test_directory):
+    """A re-download keeps the record of generated captions only while their file is one of the video's."""
+    from modules.videos.whisper import generated_captions_exist
+
+    video_path = test_directory / 'a video.mp4'
+    wrolpi = {'generated_captions': {'language': 'en', 'model': 'tiny'}}
+    assert generated_captions_exist(video_path, wrolpi, [video_path, test_directory / 'a video.en.vtt'])
+    # The generated file was deleted, or replaced by captions in another language.
+    assert not generated_captions_exist(video_path, wrolpi, [video_path])
+    assert not generated_captions_exist(video_path, wrolpi, [video_path, test_directory / 'a video.es.vtt'])
+    # Nothing was generated, or the section is not what WROLPi writes.
+    assert not generated_captions_exist(video_path, {}, [video_path, test_directory / 'a video.en.vtt'])
+    assert not generated_captions_exist(video_path, {'generated_captions': True}, [video_path])
 
 
 @pytest.mark.asyncio

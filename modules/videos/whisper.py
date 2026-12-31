@@ -40,11 +40,14 @@ def _get_extract_lock() -> asyncio.Lock:
     return _extract_lock
 
 
+def caption_language(language: Optional[str]) -> str:
+    """The language code used in a caption file's name; `und` (undetermined) when Whisper reported none."""
+    return language if LANGUAGE_PATTERN.fullmatch(language or '') else 'und'
+
+
 def caption_path_for(video_path: pathlib.Path, language: str) -> pathlib.Path:
     """Where a Video's captions in `language` are written: beside it, named as yt-dlp names them."""
-    if not LANGUAGE_PATTERN.fullmatch(language or ''):
-        language = 'und'
-    return video_path.with_name(f'{video_path.stem}.{language}.vtt')
+    return video_path.with_name(f'{video_path.stem}.{caption_language(language)}.vtt')
 
 
 async def extract_audio(video_path: pathlib.Path, audio_path: pathlib.Path):
@@ -62,10 +65,27 @@ async def extract_audio(video_path: pathlib.Path, audio_path: pathlib.Path):
         raise RuntimeError(f'Could not extract the audio of {video_path.name}')
 
 
+# The key in the `wrolpi` section of a Video's info json which says its captions were generated here, not downloaded.
+GENERATED_CAPTIONS_KEY = 'generated_captions'
+
+
 class GeneratedCaptions(NamedTuple):
     path: pathlib.Path
     language: Optional[str]
     model: Optional[str]
+
+    def wrolpi_json(self) -> dict:
+        """What the `wrolpi` section of the Video's info json records of these captions.  The language names the
+        file (`<video>.<language>.vtt`), and still does after the Video is renamed."""
+        return {GENERATED_CAPTIONS_KEY: {'language': caption_language(self.language), 'model': self.model}}
+
+
+def generated_captions_exist(video_path: pathlib.Path, wrolpi: dict, paths: Iterable[pathlib.Path]) -> bool:
+    """True when the generated captions a `wrolpi` section records are among a Video's files."""
+    generated = wrolpi.get(GENERATED_CAPTIONS_KEY)
+    if not isinstance(generated, dict):
+        return False
+    return caption_path_for(video_path, generated.get('language')) in set(paths)
 
 
 def has_captions(paths: Iterable[pathlib.Path]) -> bool:
@@ -96,9 +116,26 @@ async def generate_captions_file(video_path: pathlib.Path, language: Optional[st
     if caption_path.exists():
         # Written while the Worker was transcribing (a download finished, a file was uploaded).
         raise RuntimeError(f'{caption_path.name} already exists')
-    caption_path.write_text(segments_to_vtt(result['segments']), encoding='utf-8')
+    vtt = segments_to_vtt(result['segments'], model=result.get('model') or 'unknown',
+                          language=caption_language(result.get('language')))
+    caption_path.write_text(vtt, encoding='utf-8')
     logger.info(f'Wrote {caption_path.name} ({len(result["segments"])} captions, model {result.get("model")})')
     return GeneratedCaptions(caption_path, result.get('language'), result.get('model'))
+
+
+def _record_generated_captions(file_group_id: int, captions: GeneratedCaptions):
+    """Record a Video's new captions as generated, and mark the Video to be modeled again.
+
+    Its own function: no reference to the FileGroup may outlive the session, or the refresh that follows could be
+    handed this (stale) object instead of reading the Video's new files."""
+    from modules.videos.models import Video
+
+    with get_db_session(commit=True) as session:
+        file_group = Video.find_by_file_group_id(session, file_group_id).file_group
+        # Kept in the info json (when the Video has one), so it is known after the database is rebuilt.
+        file_group.update_wrolpi_json(captions.wrolpi_json())
+        # The Video has text it did not have: the modeler must read its captions when the refresh finds the file.
+        file_group.indexed = False
 
 
 @register_job('generate_video_captions', waits=True)
@@ -140,9 +177,7 @@ async def generate_video_captions_job(file_group_id: int, language: Optional[str
     if not captions:
         raise RuntimeError(f'The Worker heard no speech in {video_path.name}')
 
-    # The Video has text it did not have: the modeler must read its captions when the refresh finds the file.
-    with get_db_session(commit=True) as session:
-        Video.find_by_file_group_id(session, file_group_id).file_group.indexed = False
+    _record_generated_captions(file_group_id, captions)
 
     refresh_id = file_worker.queue_refresh([captions.path], send_events=False)
     await file_worker.wait_for_job(refresh_id)

@@ -1,4 +1,4 @@
-import {centerAutoCaptions, versionedMediaUrl} from './VideoPlayer';
+import {centerAutoCaptions, isGeneratedCaption, versionedMediaUrl} from './VideoPlayer';
 
 // Build a fake TextTrack whose cues mimic what the browser parses from a .vtt file.
 const makeTrack = (cues) => ({cues});
@@ -80,5 +80,24 @@ describe('versionedMediaUrl', () => {
 
     test('without a modification time it is the plain URL', () => {
         expect(versionedMediaUrl('videos/x.mp4', null)).toBe('/media/videos/x.mp4');
+    });
+});
+
+describe('isGeneratedCaption', () => {
+    const generated = {language: 'en', model: 'large-v3-turbo'};
+
+    test('the caption file in the generated language is the generated one', () => {
+        expect(isGeneratedCaption('videos/A Video.en.vtt', generated)).toBe(true);
+    });
+
+    test('captions in another language or format were downloaded', () => {
+        expect(isGeneratedCaption('videos/A Video.es.vtt', generated)).toBe(false);
+        expect(isGeneratedCaption('videos/A Video.en.srt', generated)).toBe(false);
+    });
+
+    test('nothing is generated for a Video whose captions were all downloaded', () => {
+        expect(isGeneratedCaption('videos/A Video.en.vtt', null)).toBe(false);
+        expect(isGeneratedCaption('videos/A Video.en.vtt', undefined)).toBe(false);
+        expect(isGeneratedCaption('videos/A Video.en.vtt', {})).toBe(false);
     });
 });

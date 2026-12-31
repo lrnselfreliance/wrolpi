@@ -48,6 +48,9 @@ class Doc(ModelHelper, Base):
     page_count = Column(Integer)
     subject = Column(String)
     description = Column(Text)
+    # The length of the Doc's text at the start of `file_group.d_text`; the words after it are the rest of the Doc's
+    # vocabulary (see `modules.docs.lib.missing_words`).  NULL until those words have been indexed.
+    text_size = Column(Integer)
 
     file_group_id = Column(BigInteger, ForeignKey('file_group.id', ondelete='CASCADE'), nullable=False, unique=True)
     file_group: Mapped[FileGroup] = relationship('FileGroup')
@@ -142,6 +145,8 @@ class DocSection(ModelHelper, Base):
     __tablename__ = 'doc_section'
     __table_args__ = (
         Index('doc_section_doc_id_idx', 'doc_id', 'ordinal'),
+        # The Doc of a section without reading its row: a search of `doc_section_fts` knows only section ids.
+        Index('doc_section_id_doc_id_idx', 'id', 'doc_id'),
     )
 
     # SQLite requires exactly "INTEGER PRIMARY KEY" for the rowid alias (FTS5 content_rowid).

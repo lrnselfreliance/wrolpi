@@ -1,7 +1,9 @@
+import asyncio
 import logging
 from typing import Callable
 
 from sqlalchemy import and_, or_
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from wrolpi.common import register_modeler, register_refresh_cleanup, \
@@ -10,10 +12,12 @@ from wrolpi.db import get_db_session
 from wrolpi.files.indexers import Indexer
 from wrolpi.files.modeler import run_modeler_loop, skip_clause
 from wrolpi.files.models import FileGroup
+from wrolpi.jobs import PENDING, RUNNING, enqueue_job, get_current_job, get_jobs, register_job
 from wrolpi.vars import FILE_MAX_TEXT_SIZE
 from .extractors import extract_metadata
 from .lib import get_or_create_subject_collection, get_or_create_author_collection, is_valid_author, split_authors, \
-    normalize_author, normalize_subject, split_subjects, is_valid_subject, discover_calibre_cover
+    normalize_author, normalize_subject, split_subjects, is_valid_subject, discover_calibre_cover, \
+    text_with_missing_words, index_missing_words
 from .models import Doc, DocSection, DOC_MIMETYPES, COMIC_BOOK_SUFFIXES, EPUB_MIMETYPE, MOBI_MIMETYPE
 
 logger = logging.getLogger(__name__)
@@ -77,6 +81,66 @@ async def doc_modeler(progress_callback: Callable[[int], None] = None):
         lock_retries=DOC_LOCK_RETRIES,
         progress_callback=progress_callback,
     )
+    enqueue_missing_words_job()
+
+
+MISSING_WORDS_JOB = 'doc_missing_words'
+MISSING_WORDS_BATCH = 20
+
+
+def _docs_without_missing_words(session: Session):
+    return session.query(Doc.id).filter(Doc.text_size.is_(None))
+
+
+def enqueue_missing_words_job():
+    """Queue the Job which indexes the missing words of the Docs modeled before those words were indexed, unless
+    no Doc needs it or the Job is already queued.  It is a Job because it can take many minutes on a large
+    library, and whatever ran the modelers (an upload, a download) must not wait for it."""
+    with get_db_session() as session:
+        if _docs_without_missing_words(session).first() is None:
+            return
+    if any(i['name'] == MISSING_WORDS_JOB and i['status'] in (PENDING, RUNNING) for i in get_jobs()):
+        return
+    enqueue_job(MISSING_WORDS_JOB, description='Index every word of the documents, for deep search')
+
+
+@register_job(MISSING_WORDS_JOB)
+async def doc_missing_words_job():
+    """Index the missing words of every Doc which does not have them yet.  Each Doc is its own short transaction,
+    and is marked when done, so a Job which is cancelled or cut off by a restart continues where it stopped."""
+    job = get_current_job()
+    with get_db_session() as session:
+        total = _docs_without_missing_words(session).count()
+    done, skip_ids = 0, set()
+    while True:
+        with get_db_session() as session:
+            query = skip_clause(_docs_without_missing_words(session), Doc.id, skip_ids)
+            doc_ids = [i for i, in query.limit(MISSING_WORDS_BATCH)]
+        if not doc_ids:
+            break
+        for doc_id in doc_ids:
+            if job and job.cancel_requested():
+                return
+            for attempt in range(DOC_LOCK_RETRIES):
+                try:
+                    await asyncio.to_thread(_index_missing_words, doc_id)
+                    break
+                except OperationalError as e:
+                    if 'locked' in str(e).lower() and attempt < DOC_LOCK_RETRIES - 1:
+                        await asyncio.sleep(0.2 * (attempt + 1))
+                        continue
+                    logger.error(f'{MISSING_WORDS_JOB}: database error for doc_id={doc_id}', exc_info=e)
+                    skip_ids.add(doc_id)
+                    break
+            done += 1
+        if job and total:
+            job.set_progress(min(100, done * 100 / total))
+    logger.info(f'{MISSING_WORDS_JOB}: indexed the words of {done - len(skip_ids)} Docs')
+
+
+def _index_missing_words(doc_id: int):
+    with get_db_session(commit=True) as session:
+        index_missing_words(session, doc_id)
 
 
 def _model_doc(file_group: FileGroup, session: Session) -> Doc:
@@ -92,10 +156,16 @@ def _model_doc(file_group: FileGroup, session: Session) -> Doc:
         file_group.title = file_group.a_text = metadata.title
     if metadata.author:
         file_group.author = file_group.b_text = metadata.author
+    text = ''
     if metadata.text:
         text = truncate_object_bytes(metadata.text, FILE_MAX_TEXT_SIZE)
         text = split_lines_by_length(text)
-        file_group.d_text = text
+    # Only the start of a long Doc is indexed as text; the rest of its words follow it, so a deep search finds
+    # the Doc by any word in it.
+    indexed_text = text_with_missing_words(text, (i.content for i in metadata.sections))
+    if indexed_text:
+        file_group.d_text = indexed_text
+    doc.text_size = len(text)
 
     # Set c_text to filename for search.
     file_title = Indexer.get_title(file_group.primary_path)

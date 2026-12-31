@@ -207,39 +207,8 @@ def translate_websearch(search_str: Optional[str], columns: Optional[Tuple[str, 
     >>> translate_websearch('the cat') == translate_websearch('cat')
     True
     """
-    if not search_str or not search_str.strip():
-        return None
-
-    # Lex into items: quoted phrases (optionally negated) or bare tokens.
-    items = []  # (negated: bool, runs: List[List[str]])
-    for token in _ITEM_RE.findall(search_str):
-        negated = token.startswith('-')
-        if negated:
-            token = token[1:]
-        words = _WORD_RE.findall(token)
-        if token.startswith('"') or (not negated and token.lower() == 'or'):
-            # A quoted phrase keeps its stopwords; a bare OR is an operator, handled below.
-            runs = [words] if words else []
-        else:
-            runs = _drop_stopwords(words)
-        if not runs:
-            continue  # pure punctuation, or only stopwords
-        items.append((negated, runs))
-
-    if not items:
-        return None
-
-    # Split on OR (websearch: a bare, un-negated, unquoted "or"; we accept any lone "or" token).
-    groups: List[List[Tuple[bool, List[List[str]]]]] = [[]]
-    for negated, runs in items:
-        if not negated and len(runs) == 1 and [word.lower() for word in runs[0]] == ['or']:
-            if groups[-1]:
-                groups.append([])
-            continue
-        groups[-1].append((negated, runs))
-
     rendered_groups = []
-    for group in groups:
+    for group in _websearch_groups(search_str):
         positives = [_render_runs(runs) for negated, runs in group if not negated]
         negatives = [_render_runs(runs) for negated, runs in group if negated]
         if not positives:
@@ -258,6 +227,72 @@ def translate_websearch(search_str: Optional[str], columns: Optional[Tuple[str, 
     if columns:
         result = '{' + ' '.join(columns) + '} : (' + result + ')'
     return result
+
+
+def _websearch_groups(search_str: Optional[str]) -> List[List[Tuple[bool, List[List[str]]]]]:
+    """Lex a websearch-style query into its OR-separated groups.  A group is a list of items; an item is
+    (negated, runs), each run a list of adjacent words (see `_drop_stopwords`)."""
+    if not search_str or not search_str.strip():
+        return []
+
+    # Lex into items: quoted phrases (optionally negated) or bare tokens.
+    items = []  # (negated: bool, runs: List[List[str]])
+    for token in _ITEM_RE.findall(search_str):
+        negated = token.startswith('-')
+        if negated:
+            token = token[1:]
+        words = _WORD_RE.findall(token)
+        if token.startswith('"') or (not negated and token.lower() == 'or'):
+            # A quoted phrase keeps its stopwords; a bare OR is an operator, handled below.
+            runs = [words] if words else []
+        else:
+            runs = _drop_stopwords(words)
+        if not runs:
+            continue  # pure punctuation, or only stopwords
+        items.append((negated, runs))
+
+    if not items:
+        return []
+
+    # Split on OR (websearch: a bare, un-negated, unquoted "or"; we accept any lone "or" token).
+    groups: List[List[Tuple[bool, List[List[str]]]]] = [[]]
+    for negated, runs in items:
+        if not negated and len(runs) == 1 and [word.lower() for word in runs[0]] == ['or']:
+            if groups[-1]:
+                groups.append([])
+            continue
+        groups[-1].append((negated, runs))
+
+    return [group for group in groups if group]
+
+
+@dataclasses.dataclass
+class PhraseSearch:
+    """A search which is only words and phrases, with at least one phrase."""
+    words: str  # FTS5 match of every word of the search, wherever it is: the phrases are broken up.
+    phrases: List[str]  # FTS5 match of each phrase.
+
+
+def phrase_search(search_str: Optional[str]) -> Optional[PhraseSearch]:
+    """The words and the phrases of a search, for an index which has the words of a text but not their order.
+
+    None when the search has no phrase, or has an OR or an exclusion: only a search which is every word AND every
+    phrase can be answered as "has all the words, and has each phrase".
+
+    >>> phrase_search('"root cellar" potatoes')
+    PhraseSearch(words='"root" AND "cellar" AND "potatoes"', phrases=['"root cellar"'])
+    >>> phrase_search('root cellar') is None
+    True
+    """
+    groups = _websearch_groups(search_str)
+    if len(groups) != 1 or any(negated for negated, runs in groups[0]):
+        return None
+    runs = [run for negated, item_runs in groups[0] for run in item_runs]
+    phrases = [_render_phrase(run) for run in runs if len(run) > 1]
+    if not phrases:
+        return None
+    words = ' AND '.join(_render_phrase([word]) for run in runs for word in run)
+    return PhraseSearch(words=words, phrases=phrases)
 
 
 @dataclasses.dataclass

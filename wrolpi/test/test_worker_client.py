@@ -141,13 +141,15 @@ async def test_worker_status_api_shows_only_a_workers_status(async_client, worke
     async def http(method, url, *args):
         return 200, dict(ready=True, engine=dict(device='cpu', stack='current', compute_type='int8', reason=None,
                                                  gpu=None, secret='engine'),
-                         models=dict(small=True, medium='yes'), queued=None, password='hunter2')
+                         models=dict(small=True, medium='yes'), queued=None, password='hunter2',
+                         downloads=dict(small=dict(status='failed', error='No Internet', secret='x'), base='no'))
 
     monkeypatch.setattr(worker_client, '_http', http)
     request, response = await async_client.get('/api/worker/status')
     assert response.json['status'] == dict(
         ready=True, engine=dict(device='cpu', stack='current', compute_type='int8', reason=None, gpu=None),
-        recommended_model=None, models=dict(small=True, medium=False), running=None, queued=0)
+        recommended_model=None, models=dict(small=True, medium=False), running=None, queued=0,
+        downloads=dict(small=dict(status='failed', error='No Internet')))
 
 
 async def test_worker_url_edited_by_hand(async_client, test_wrolpi_config, audio):
@@ -359,3 +361,35 @@ async def test_requests_name_this_wrolpi(async_client, test_wrolpi_config):
     # The same name each time, and one the Worker accepts.
     assert seen == [worker_client.CLIENT_ID] * 2
     assert re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', worker_client.CLIENT_ID)
+
+
+async def test_transcribe_waits_for_a_worker_that_is_starting(worker_service, audio, monkeypatch):
+    """A Worker that is still testing its GPU cannot choose a model yet: the job is sent again until it can."""
+    worker, whisper = worker_service
+    engine, worker.engine = worker.engine, None
+    http = worker_client._http
+    answers = []
+
+    async def counting_http(method, url, *args):
+        status, body = await http(method, url, *args)
+        if method == 'POST':
+            answers.append(status)
+            if len(answers) == 3:
+                worker.engine = engine  # The test finished.
+        return status, body
+
+    monkeypatch.setattr(worker_client, '_http', counting_http)
+    whisper.release.set()
+    # No model is named, as when a Video's captions are generated.  The engine recommends large-v3-turbo,
+    # which this Worker does not have: that refusal is what shows the fourth request got past "starting".
+    with pytest.raises(WorkerError, match='large-v3-turbo model has not been downloaded'):
+        await asyncio.wait_for(worker_client.transcribe(audio), 10)
+    assert answers == [503, 503, 503, 409]
+
+
+async def test_transcribe_gives_up_on_a_worker_that_never_starts(worker_service, audio, monkeypatch):
+    worker, _ = worker_service
+    worker.engine = None
+    monkeypatch.setattr(worker_client, 'UNREACHABLE_TIMEOUT', 0.1)
+    with pytest.raises(WorkerUnreachable, match='starting'):
+        await asyncio.wait_for(worker_client.transcribe(audio), 10)

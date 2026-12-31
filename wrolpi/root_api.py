@@ -265,19 +265,20 @@ async def update_settings(_: Request, body: schema.SettingsRequest):
     if not new_config:
         raise InvalidConfig()
 
+    # A special directory that is not in the request is left as it is; one sent empty is restored to its default.
     if body.archive_destination and pathlib.Path(body.archive_destination).is_absolute():
         raise InvalidConfig('Archive directory must be relative to media directory')
-    elif not body.archive_destination:
+    elif body.archive_destination == '':
         new_config['archive_destination'] = wrolpi_config.default_config['archive_destination']
 
     if body.videos_destination and pathlib.Path(body.videos_destination).is_absolute():
         raise InvalidConfig('Videos directory must be relative to media directory')
-    elif not body.videos_destination:
+    elif body.videos_destination == '':
         new_config['videos_destination'] = wrolpi_config.default_config['videos_destination']
 
     if body.map_destination and pathlib.Path(body.map_destination).is_absolute():
         raise InvalidConfig('Map directory must be relative to media directory')
-    elif not body.map_destination:
+    elif body.map_destination == '':
         new_config['map_destination'] = wrolpi_config.default_config['map_destination']
 
     if body.zims_destination and pathlib.Path(body.zims_destination).is_absolute():
@@ -285,7 +286,7 @@ async def update_settings(_: Request, body: schema.SettingsRequest):
     elif body.zims_destination and '..' in pathlib.Path(body.zims_destination).parts:
         # Kiwix serves and rebuilds library.xml in this directory; traversal must not escape media.
         raise InvalidConfig('Zims directory must not contain ".."')
-    elif not body.zims_destination:
+    elif body.zims_destination == '':
         new_config['zims_destination'] = wrolpi_config.default_config['zims_destination']
 
     if body.playlists_destination:
@@ -302,7 +303,7 @@ async def update_settings(_: Request, body: schema.SettingsRequest):
         )
         if error := validate_playlists_destination(body.playlists_destination, effective):
             raise InvalidConfig(error)
-    else:
+    elif body.playlists_destination == '':
         new_config['playlists_destination'] = wrolpi_config.default_config['playlists_destination']
 
     # The Settings page may not send `repos_destination`; only validate it when it is provided.

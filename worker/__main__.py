@@ -17,12 +17,15 @@ logger = logging.getLogger(__name__)
 def is_enabled(controller_config: Optional[Path]) -> bool:
     """True when the Controller's config says the Worker was turned on (see controller/lib/worker.py).
 
-    With no config to read (the Worker is run by hand, not by WROLPi's docker-compose.yml) it is always on."""
+    With no config to read (the Worker is run by hand, not by WROLPi's docker-compose.yml) it is always on.  A
+    config that does not exist yet is a Worker that was never turned on.
+
+    @raise OSError, yaml.YAMLError: the config exists and cannot be read; the Worker may well have been turned on."""
     if not controller_config:
         return True
     try:
         config = yaml.safe_load(controller_config.read_text())
-    except (OSError, yaml.YAMLError):
+    except FileNotFoundError:
         return False
     worker = config.get('worker') if isinstance(config, dict) else None
     return isinstance(worker, dict) and worker.get('enabled') is True
@@ -41,7 +44,13 @@ def main():
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s')
-    if not is_enabled(args.controller_config):
+    try:
+        enabled = is_enabled(args.controller_config)
+    except (OSError, yaml.YAMLError) as e:
+        # Not "off": the Controller may have turned the Worker on in a file this user cannot read.
+        logger.error(f'Cannot read {args.controller_config}, so cannot tell if the Worker is turned on: {e}')
+        sys.exit(1)
+    if not enabled:
         logger.info('The Worker is off.  Start it in the Services list of the Controller page.')
         sys.exit(0)
     with tempfile.TemporaryDirectory(prefix='wrolpi-worker-') as work_directory:

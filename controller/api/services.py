@@ -101,9 +101,10 @@ async def service_start(name: str) -> ServiceActionResponse:
 async def service_stop(name: str) -> ServiceActionResponse:
     """Stop a service."""
     if is_docker_mode():
-        if name == WORKER_SERVICE:
-            _set_worker_enabled(False)
         result = stop_container(name)
+        if name == WORKER_SERVICE and result.get("success"):
+            # Only once it has stopped: a Worker that is still running must stay recorded as turned on.
+            _set_worker_enabled(False)
     else:
         result = stop_service(name)
 

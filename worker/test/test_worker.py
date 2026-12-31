@@ -6,9 +6,10 @@ import time
 import uuid
 
 import pytest
+import yaml
 
 from worker import hardware, jobs as worker_jobs
-from worker.__main__ import is_enabled
+from worker.__main__ import is_enabled, main
 from worker.hardware import CURRENT, LEGACY, Engine, Gpu, Stack
 from worker.jobs import CANCELLED, DONE, FAILED, QUEUED, RUNNING, JobQueue, job_id
 from worker.models import MODELS, choose_compute_type, is_downloaded, model_directory
@@ -457,6 +458,7 @@ async def test_status(app, worker, tmp_path):
         models={i: i == 'small' for i in MODELS},
         running=None,
         queued=0,
+        downloads={},
     )
 
 
@@ -627,7 +629,6 @@ open(options['--output'], 'w').write(json.dumps(dict(options=options, audio=audi
     ('hotspot:\n  ssid: WROLPi\n', False),
     ('{}\n', False),
     ('', False),
-    ('worker: [enabled\n', False),  # Not YAML.
 ])
 def test_is_enabled(tmp_path, config, enabled):
     """The Worker runs only when controller.yaml says it was turned on (controller/lib/worker.py)."""
@@ -637,7 +638,7 @@ def test_is_enabled(tmp_path, config, enabled):
 
 
 def test_is_enabled_without_the_controllers_config(tmp_path):
-    # A config that should be there and is not (the drive is not mounted): off.
+    # A config that is not there yet: the Worker was never turned on.
     assert is_enabled(tmp_path / 'controller.yaml') is False
     # Run by hand, with no Controller: always on.
     assert is_enabled(None) is True
@@ -741,3 +742,115 @@ async def test_whisper_jobs_take_turns_by_client(app, worker, runner, tmp_path):
     jobs = worker.queue.jobs
     assert jobs[unnamed['id']].client == jobs[invalid['id']].client
     assert jobs[invalid['id']].client not in ('', 'not a name!', 'alpha', 'beta')
+
+
+def test_unreadable_config_is_not_a_worker_that_is_off(tmp_path, monkeypatch, caplog):
+    """A config that is there and cannot be read may say the Worker is on.  The Worker says what is wrong and fails,
+    rather than telling its maintainer to turn on what they already turned on."""
+    path = tmp_path / 'controller.yaml'
+    path.write_text('worker: [enabled\n')  # Not YAML.
+    with pytest.raises(yaml.YAMLError):
+        is_enabled(path)
+    directory = tmp_path / 'directory.yaml'
+    directory.mkdir()
+    with pytest.raises(OSError):
+        is_enabled(directory)
+
+    monkeypatch.setattr('sys.argv', ['worker', '--controller-config', str(path)])
+    with caplog.at_level('INFO'), pytest.raises(SystemExit) as e:
+        main()
+    assert e.value.code == 1
+    assert 'Cannot read' in caplog.text and 'The Worker is off' not in caplog.text
+
+    # A config that was read, and does not turn the Worker on: off, and not a failure.
+    path.write_text('worker:\n  enabled: false\n')
+    caplog.clear()
+    with caplog.at_level('INFO'), pytest.raises(SystemExit) as e:
+        main()
+    assert e.value.code == 0 and 'The Worker is off' in caplog.text
+
+
+async def test_cancel_only_stops_a_job_no_client_wants(queue, runner):
+    """A job two clients share is stopped when both have cancelled it, not when the first does."""
+    job = await queue.submit('whisper', dict(model='small'), b'audio', client='a')
+    assert await queue.submit('whisper', dict(model='small'), b'audio', client='b') is job
+    task = asyncio.ensure_future(queue.run_next())
+    await asyncio.sleep(0.01)
+    assert job.status == RUNNING
+
+    await queue.cancel(job, client='a')
+    assert job.status == RUNNING and job.clients == {'b'}
+    # A client that never asked for it cannot stop it either.
+    await queue.cancel(job, client='stranger')
+    assert job.status == RUNNING
+
+    await queue.cancel(job, client='b')
+    assert job.status == CANCELLED
+    await task
+
+
+async def test_cancel_queued_job_shared_by_clients(queue, runner):
+    job = await queue.submit('whisper', dict(model='small'), b'audio', client='a')
+    await queue.submit('whisper', dict(model='small'), b'audio', client='b')
+    await queue.cancel(job, client='b')
+    assert job.status == QUEUED
+    await queue.cancel(job, client='a')
+    assert job.status == CANCELLED
+    # Sent again after it was cancelled: a new job, wanted only by the client that sent it.
+    again = await queue.submit('whisper', dict(model='small'), b'audio', client='c')
+    assert again is not job and again.clients == {'c'}
+
+
+async def test_cancel_api_is_for_the_client_that_asks(app, worker, runner, tmp_path):
+    download(tmp_path / 'models', 'small')
+    _, first = await app.asgi_client.post('/jobs/whisper?model=small', content=b'audio',
+                                          headers={'X-WROLPi-Client': 'alpha'})
+    _, second = await app.asgi_client.post('/jobs/whisper?model=small', content=b'audio',
+                                           headers={'X-WROLPi-Client': 'beta'})
+    assert first.json['id'] == second.json['id']
+    job_id_ = first.json['id']
+
+    _, resp = await app.asgi_client.delete(f'/jobs/{job_id_}', headers={'X-WROLPi-Client': 'alpha'})
+    assert resp.status == 200 and resp.json['status'] == 'queued'
+    _, resp = await app.asgi_client.delete(f'/jobs/{job_id_}', headers={'X-WROLPi-Client': 'beta'})
+    assert resp.json['status'] == 'cancelled'
+
+
+async def test_whisper_without_a_model_while_starting(worker, tmp_path):
+    """A job that names no model needs the engine to choose one.  While the engine is still being chosen the
+    client is told to come back, rather than held past the time a request may take."""
+    app = create_app(worker, name=f'worker_{uuid.uuid4().hex}')
+    worker.start = worker.stop = lambda: asyncio.sleep(0)
+    download(tmp_path / 'models', 'small')
+    download(tmp_path / 'models', 'large-v3-turbo')
+
+    assert worker.engine is None
+    _, resp = await app.asgi_client.post('/jobs/whisper', content=b'audio')
+    assert resp.status == 503 and 'starting' in resp.json['error']
+    assert not worker.queue.jobs
+    # A job that names its model does not need the engine to be queued.
+    _, resp = await app.asgi_client.post('/jobs/whisper?model=small', content=b'audio')
+    assert resp.status == 200 and resp.json['params']['model'] == 'small'
+
+    # Once the engine is chosen, the job gets the model recommended for it.
+    worker._engine_task = asyncio.ensure_future(worker._choose_engine())
+    await worker.get_engine()
+    _, resp = await app.asgi_client.post('/jobs/whisper', content=b'audio')
+    assert resp.status == 200 and resp.json['params']['model'] == 'large-v3-turbo'
+
+
+async def test_status_reports_model_downloads(app, worker, runner):
+    """A download that is waiting, running, or failed is in the status, so a WROLPi can show it; one that is done
+    is not (the model is then in `models`)."""
+    assert worker.status()['downloads'] == {}
+    job = await worker.queue.submit('download', dict(model='small'))
+    assert worker.status()['downloads'] == {'small': dict(status='queued', error=None)}
+
+    await worker.queue._finish(job, 'failed', error='No Internet')
+    assert worker.status()['downloads'] == {'small': dict(status='failed', error='No Internet')}
+
+    # Tried again: the new try is what is reported.
+    job = await worker.queue.submit('download', dict(model='small'))
+    assert worker.status()['downloads'] == {'small': dict(status='queued', error=None)}
+    await worker.queue._finish(job, 'done', result=dict(model='small'))
+    assert worker.status()['downloads'] == {}

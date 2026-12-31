@@ -59,6 +59,11 @@ class WorkerUnreachable(WorkerError):
     summary = 'The Worker cannot be reached.'
 
 
+class WorkerStarting(WorkerUnreachable):
+    code = 'WORKER_STARTING'
+    summary = 'The Worker is starting.'
+
+
 class WorkerJobLost(WorkerError):
     """The Worker does not know the job; it restarted."""
     code = 'WORKER_JOB_LOST'
@@ -107,6 +112,7 @@ def describe_worker_status(status: dict) -> dict:
     if engine:
         engine['gpu'] = _only(engine['gpu'], ('name', 'driver', 'memory_mib', 'compute_capability'))
     models = status.get('models')
+    downloads = status.get('downloads')
     return dict(
         ready=status.get('ready') is True,
         engine=engine,
@@ -114,6 +120,9 @@ def describe_worker_status(status: dict) -> dict:
         models={str(k): v is True for k, v in models.items()} if isinstance(models, dict) else {},
         running=status.get('running'),
         queued=status.get('queued') or 0,
+        # Model downloads that are not finished, or that failed.
+        downloads={str(k): _only(v, ('status', 'error')) for k, v in downloads.items() if isinstance(v, dict)}
+        if isinstance(downloads, dict) else {},
     )
 
 
@@ -145,6 +154,9 @@ async def worker_request(method: str, path: str, params: dict = None, data=None,
         raise WorkerUnreachable(f'Cannot reach the Worker at {url}: {e or type(e).__name__}') from e
     if status == HTTPStatus.NOT_FOUND:
         raise WorkerJobLost()
+    if status == HTTPStatus.SERVICE_UNAVAILABLE:
+        error = body.get('error') if isinstance(body, dict) else None
+        raise WorkerStarting(error or 'The Worker is not ready')
     if status >= 300 or not isinstance(body, dict):
         error = body.get('error') if isinstance(body, dict) else None
         raise WorkerError(error or f'The Worker answered {status}')
@@ -156,9 +168,18 @@ async def get_worker_status() -> dict:
 
 
 async def _send_whisper(audio: pathlib.Path, model: Optional[str], language: Optional[str]) -> dict:
-    with audio.open('rb') as fh:
-        return await worker_request('POST', '/jobs/whisper', params=dict(model=model, language=language), data=fh,
-                                    timeout=UPLOAD_TIMEOUT)
+    """Send the audio as a job.  A Worker that is starting (it is testing its GPU) is asked again until it is
+    ready; one that cannot be reached at all fails at once."""
+    started = time.monotonic()
+    while True:
+        try:
+            with audio.open('rb') as fh:
+                return await worker_request('POST', '/jobs/whisper', params=dict(model=model, language=language),
+                                            data=fh, timeout=UPLOAD_TIMEOUT)
+        except WorkerStarting:
+            if time.monotonic() - started > UNREACHABLE_TIMEOUT:
+                raise
+            await asyncio.sleep(RETRY_SLEEP)
 
 
 async def cancel_worker_job(job_id: str):

@@ -22,7 +22,7 @@ from sanic import Request, Sanic, response
 
 from worker import hardware
 from worker.hardware import Engine
-from worker.jobs import Job, JobQueue
+from worker.jobs import DONE, Job, JobQueue
 from worker.models import MODELS, is_downloaded
 
 logger = logging.getLogger(__name__)
@@ -76,7 +76,17 @@ class Worker:
             models={i: is_downloaded(self.models, i) for i in MODELS},
             running=self.queue.running.id if self.queue.running else None,
             queued=len(self.queue.queued),
+            downloads=self.downloads(),
         )
+
+    def downloads(self) -> dict:
+        """The model downloads that are not finished, or that failed: {model: {status, error}}.  A model that was
+        downloaded is in `models`."""
+        downloads = dict()
+        for job in self.queue.jobs.values():  # Oldest first: a later try of a model replaces the earlier.
+            if job.kind == 'download':
+                downloads[job.params['model']] = dict(status=job.status, error=job.error)
+        return {k: v for k, v in downloads.items() if v['status'] != DONE}
 
     # Runners.
 
@@ -174,7 +184,13 @@ def create_app(worker: Worker, name: str = 'wrolpi_worker') -> Sanic:
     async def whisper(request: Request):
         if not request.body:
             return error('The body must be the audio to transcribe.')
-        model = request.args.get('model') or hardware.recommended_model(await worker.get_engine())
+        model = request.args.get('model')
+        if not model:
+            if not worker.engine:
+                # Choosing the engine (testing the GPU) can take longer than a request may wait.  The client
+                # tries again.
+                return error('The Worker is starting: it is testing its GPU.', HTTPStatus.SERVICE_UNAVAILABLE)
+            model = hardware.recommended_model(worker.engine)
         if model not in MODELS:
             return error(f'Unknown model: {model}.  The models are: {", ".join(MODELS)}')
         if not is_downloaded(worker.models, model):
@@ -204,11 +220,12 @@ def create_app(worker: Worker, name: str = 'wrolpi_worker') -> Sanic:
         return response.json(worker.queue.describe(job))
 
     @app.delete('/jobs/<job_id>')
-    async def cancel_job(_: Request, job_id: str):
+    async def cancel_job(request: Request, job_id: str):
         job = worker.queue.get(job_id)
         if not job:
             return error('No such job.', HTTPStatus.NOT_FOUND)
-        await worker.queue.cancel(job)
+        # Only for the client that asks: the same job may be another client's too.
+        await worker.queue.cancel(job, client=client_of(request))
         return response.json(worker.queue.describe(job))
 
     return app

@@ -98,6 +98,49 @@ describe('WorkerSection', () => {
         await waitFor(() => expect(downloadWorkerModel).toHaveBeenCalledWith('large-v3-turbo'));
     });
 
+    test('a download the Worker reports keeps its button busy, across a reload of the page', async () => {
+        getWorkerStatus.mockResolvedValue({
+            url: URL, error: null,
+            status: {...ready, downloads: {'large-v3-turbo': {status: 'running', error: null}}},
+        });
+        renderSection({worker_url: URL});
+        const row = await screen.findByTestId('worker-model-large-v3-turbo');
+        expect(within(row).getByRole('button', {name: /Download/})).toBeDisabled();
+        expect(within(row).queryByText(/Download failed/)).not.toBeInTheDocument();
+    });
+
+    test('a download that failed says why, and can be tried again', async () => {
+        getWorkerStatus.mockResolvedValue({
+            url: URL, error: null,
+            status: {...ready, downloads: {'large-v3-turbo': {status: 'failed', error: 'No Internet'}}},
+        });
+        downloadWorkerModel.mockResolvedValue({});
+        renderSection({worker_url: URL});
+        const row = await screen.findByTestId('worker-model-large-v3-turbo');
+        expect(within(row).getByText('Download failed: No Internet')).toBeInTheDocument();
+        const button = within(row).getByRole('button', {name: /Download/});
+        expect(button).not.toBeDisabled();
+
+        // Trying again asks the Worker, then reads its status: the new download is what the button follows.
+        getWorkerStatus.mockResolvedValue({
+            url: URL, error: null,
+            status: {...ready, downloads: {'large-v3-turbo': {status: 'queued', error: null}}},
+        });
+        fireEvent.click(button);
+        await waitFor(() => expect(downloadWorkerModel).toHaveBeenCalledWith('large-v3-turbo'));
+        await waitFor(() => expect(within(row).queryByText(/Download failed/)).not.toBeInTheDocument());
+        expect(within(row).getByRole('button', {name: /Download/})).toBeDisabled();
+    });
+
+    test('a download the Worker refuses leaves its button usable', async () => {
+        downloadWorkerModel.mockRejectedValue(new Error('refused'));
+        renderSection({worker_url: URL});
+        const row = await screen.findByTestId('worker-model-large-v3-turbo');
+        fireEvent.click(within(row).getByRole('button', {name: /Download/}));
+        await waitFor(() => expect(downloadWorkerModel).toHaveBeenCalled());
+        await waitFor(() => expect(within(row).getByRole('button', {name: /Download/})).not.toBeDisabled());
+    });
+
     test('says why a Worker is not using a GPU', async () => {
         getWorkerStatus.mockResolvedValue({url: URL, status: onCpu, error: null});
         renderSection({worker_url: URL});

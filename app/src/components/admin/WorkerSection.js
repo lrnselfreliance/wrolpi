@@ -36,7 +36,7 @@ export function WorkerSection() {
     const [saving, setSaving] = React.useState(false);
     // {url, status, error} from the API; null until the first answer.
     const [worker, setWorker] = React.useState(null);
-    // The models asked to download, until the Worker reports them downloaded.
+    // The models whose download is being asked for.  After that the Worker's status says how each download goes.
     const [downloading, setDownloading] = React.useState([]);
 
     // The saved URL arrives after the first render, and changes when it is saved.
@@ -87,7 +87,12 @@ export function WorkerSection() {
                 type: 'info', title: 'Downloading', time: 5000,
                 description: `The Worker is downloading the ${model} model.  This can take several minutes.`,
             });
+            // The status now has this download: it is what keeps the button busy, and reports a failure.
+            setWorker(await getWorkerStatus());
         } catch (e) {
+            // `downloadWorkerModel` told the user why.
+            console.error(e);
+        } finally {
             setDownloading(i => i.filter(j => j !== model));
         }
     };
@@ -95,6 +100,12 @@ export function WorkerSection() {
     const status = worker?.status;
     const engine = status?.engine;
     const models = status?.models || {};
+    // Downloads the Worker has not finished, or that failed: {model: {status, error}}.
+    const downloads = status?.downloads || {};
+    const isDownloading = (model) => downloading.includes(model)
+        || ['queued', 'running'].includes(downloads[model]?.status);
+    const downloadError = (model) => ['failed', 'cancelled'].includes(downloads[model]?.status)
+        ? (downloads[model].error || 'The download was stopped.') : null;
     const recommended = status?.recommended_model;
 
     let state = null;
@@ -153,14 +164,18 @@ export function WorkerSection() {
                 <Text fw={600} size='sm'>Whisper models</Text>
                 {Object.keys(models).map(model => <Group key={model} justify='space-between' wrap='nowrap'
                                                         data-testid={`worker-model-${model}`}>
-                    <Text size='sm'>{model}{model === recommended ? ' (recommended)' : ''}</Text>
+                    <div>
+                        <Text size='sm'>{model}{model === recommended ? ' (recommended)' : ''}</Text>
+                        {!models[model] && !isDownloading(model) && downloadError(model) &&
+                            <Text size='sm' c='var(--danger)'>Download failed: {downloadError(model)}</Text>}
+                    </div>
                     {models[model]
                         ? <Status kind='complete'>Downloaded</Status>
                         : <Button
                             size='small'
                             icon='download'
-                            loading={downloading.includes(model)}
-                            disabled={downloading.includes(model) || !!wrolModeEnabled}
+                            loading={isDownloading(model)}
+                            disabled={isDownloading(model) || !!wrolModeEnabled}
                             onClick={() => handleDownload(model)}
                         >
                             Download

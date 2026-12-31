@@ -31,8 +31,10 @@ class Job:
 
     def __init__(self, id_: str, kind: str, params: dict, directory: pathlib.Path, client: str = ''):
         self.id = id_
-        # Who asked first; a client that asks for the same job later shares it.
+        # Who asked first: the job runs in this client's turn.
         self.client = client
+        # Everyone who asked for this job and still wants it.  It is only stopped when none are left.
+        self.clients = {client}
         self.kind = kind
         self.params = params
         # The job's input, deleted when the job finishes.
@@ -127,6 +129,7 @@ class JobQueue:
         id_ = job_id(kind, params, data)
         job = self.jobs.get(id_)
         if job and job.status not in (FAILED, CANCELLED):
+            job.clients.add(client)
             return job
         # A job that failed or was cancelled is run again, at the back of the queue.
         self.jobs.pop(id_, None)
@@ -155,9 +158,16 @@ class JobQueue:
         shutil.rmtree(job.directory, ignore_errors=True)
         await self._notify()
 
-    async def cancel(self, job: Job):
+    async def cancel(self, job: Job, client: Optional[str] = None):
+        """Stop a job for `client`.  A job other clients still want keeps running for them; with no `client` it is
+        stopped for everyone."""
         if job.is_finished:
             return
+        if client is not None:
+            job.clients.discard(client)
+            if job.clients:
+                logger.info(f'Client {client or "unknown"} left {job.kind} job {job.id[:12]}; others still want it')
+                return
         if job is self.running and self._task:
             # The runner stops its process; `run_next` marks the job cancelled.
             self._cancelled = job

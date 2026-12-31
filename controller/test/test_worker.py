@@ -96,6 +96,15 @@ class TestWorkerServiceActions:
         assert get_config_value("worker.enabled") is False
         assert "worker" not in (yaml.safe_load(config_path.read_text()) or {})
 
+    def test_failed_stop_leaves_it_enabled(self, actions):
+        """A Worker that could not be stopped is still running: it stays recorded as turned on."""
+        client, _, stop, _ = actions
+        client.post("/api/services/worker/start")
+        stop.return_value = {"success": False, "error": "the container would not stop"}
+        response = client.post("/api/services/worker/stop")
+        assert response.status_code == 500 and "would not stop" in response.text
+        assert get_config_value("worker.enabled") is True
+
     def test_other_services_do_not_change_it(self, actions):
         client, start, stop, _ = actions
         assert client.post("/api/services/api/start").status_code == 200

@@ -51,6 +51,8 @@ class DocSectionSearchRequest:
     search_str: str
     limit: int = 20
     offset: int = 0
+    # The most matching passages returned of each section.
+    matches_limit: int = 3
 
 
 @dataclasses.dataclass

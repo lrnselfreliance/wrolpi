@@ -14,9 +14,9 @@ from wrolpi.files.indexers import Indexer
 from wrolpi.files.models import FileGroup
 from wrolpi.vars import FILE_MAX_PDF_SIZE, FILE_MAX_TEXT_SIZE
 
-# Cap on a single section's stored text to prevent a pathological one-chapter-is-the-whole-book
-# EPUB from producing a huge row.
-SECTION_MAX_TEXT_SIZE = 200_000
+# The most characters of one section which are stored.  A book which is one chapter file is stored whole: the
+# text past this limit can not be read or searched.
+SECTION_MAX_TEXT_SIZE = 5_000_000
 
 try:
     import ebooklib
@@ -208,7 +208,7 @@ def extract_epub(path: pathlib.Path) -> DocMetadata:
     for ordinal, (doc, label) in enumerate(zip(spine_items, labels)):
         section_text = _extract_text_from_html(doc.content)
         text_parts.append(section_text)
-        capped = truncate_object_bytes(section_text, SECTION_MAX_TEXT_SIZE)
+        capped = section_text[:SECTION_MAX_TEXT_SIZE]
         metadata.sections.append(DocSection(
             kind='epub_spine',
             ordinal=ordinal,
@@ -288,7 +288,7 @@ def extract_pdf(path: pathlib.Path) -> DocMetadata:
                             kind='pdf_page',
                             ordinal=page.number + 1,
                             label=f'Page {page.number + 1}',
-                            content=truncate_object_bytes(text, SECTION_MAX_TEXT_SIZE),
+                            content=text[:SECTION_MAX_TEXT_SIZE],
                         ))
                 metadata.text = '\n'.join(
                     truncate_generator_bytes(iter(words), FILE_MAX_TEXT_SIZE))

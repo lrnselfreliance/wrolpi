@@ -308,7 +308,7 @@ async def get_file(file_group_id: int, kind: str | None = None) -> str:
 
 @tool
 async def read_content(file_group_id: int, part: str = 'text', offset: int = 0, section: int | None = None,
-                       query: str | None = None) -> str:
+                       query: str | None = None, max_chars: int | None = None) -> str:
     """Read what an item says: a video's captions, an archived page's text, or the text of a document or
     ebook (part="text"), or a video's comments (part="comments").  Long content is returned in windows;
     continue the way the result tells you.
@@ -323,22 +323,26 @@ async def read_content(file_group_id: int, part: str = 'text', offset: int = 0, 
             (it is ignored without section, unless the document is a single section).
         section: Documents only: where to start reading, a PDF's page number or an EPUB's section number from
             its outline.  That section and as many of the following as fit are returned.
-        query: Documents only: search inside this one document for the sections which match these words.
+        query: Documents only: search inside this one document.  Each matching section lists its matching
+            passages with the offset to read each from (section and offset).
+        max_chars: The most characters of content to return (a smaller window).  Ask for less than the default if
+            results reach you cut short.
     """
     if part not in ('text', 'comments'):
         return 'part must be "text" or "comments".'
 
+    window = render.window_chars(max_chars)
     if part == 'comments':
         data = await _get_or_none(f'/api/videos/{file_group_id}/comments')
         text = render.format_comments((data or {}).get('comments'))
-        return page_text(text, offset) if text else f'No comments available for item {file_group_id}.'
+        return page_text(text, offset, window) if text else f'No comments available for item {file_group_id}.'
 
     if query or section is not None:
-        return await _read_doc(file_group_id, section, offset, query)
+        return await _read_doc(file_group_id, section, offset, query, window)
 
     readers = dict(video=_read_video_text, archive=_read_archive_page, doc=_read_doc_text)
     for kind in _kinds_to_try(file_group_id):
-        text = await readers[kind](file_group_id, offset)
+        text = await readers[kind](file_group_id, offset, window)
         if text is not None:
             _remember_kind(file_group_id, kind)
             return text
@@ -347,29 +351,29 @@ async def read_content(file_group_id: int, part: str = 'text', offset: int = 0, 
             f' documents can be read. Use get_file for its details and LINK.')
 
 
-async def _read_video_text(file_group_id: int, offset: int) -> str | None:
+async def _read_video_text(file_group_id: int, offset: int, window: int) -> str | None:
     """The captions of a video, or None when the item is not a video."""
     captions = await _get_or_none(f'/api/videos/{file_group_id}/captions')
     if captions is None:
         return None
     text = render.format_caption_chunks(captions.get('captions'))
     if text:
-        return page_text(text, offset)
+        return page_text(text, offset, window)
     return f'Video {file_group_id} has no captions. Try get_file for its details, or part="comments".'
 
 
-async def _read_archive_page(file_group_id: int, offset: int) -> str | None:
+async def _read_archive_page(file_group_id: int, offset: int, window: int) -> str | None:
     """The text of an archived page, or None when the item is not an archive."""
     archive = await _get_or_none(f'/api/archive/{file_group_id}')
     if not archive or not archive.get('file_group'):
         return None
     text = await _read_archive_text(archive['file_group'])
     if text:
-        return page_text(text, offset)
+        return page_text(text, offset, window)
     return f'Archived page {file_group_id} has no readable text.'
 
 
-async def _read_doc_text(file_group_id: int, offset: int) -> str | None:
+async def _read_doc_text(file_group_id: int, offset: int, window: int) -> str | None:
     """A short document whole or the outline of a long one, or None when the item is not a document."""
     outline = await _get_or_none(f'/api/docs/{file_group_id}/sections')
     if outline is None:
@@ -380,17 +384,21 @@ async def _read_doc_text(file_group_id: int, offset: int) -> str | None:
                 f' the WROLPi to have indexed. Use get_file for its details and LINK.')
     if len(sections) == 1:
         # The one section is the document, so an offset into it is an offset into the document.
-        return await _read_doc(file_group_id, sections[0]['ordinal'], offset)
+        return await _read_doc(file_group_id, sections[0]['ordinal'], offset, window=window)
     # An offset counts within a section, so without a section there is nothing for it to continue.
-    if (outline.get('total_size') or 0) > render.MAX_CONTENT_CHARS:
+    if (outline.get('total_size') or 0) > window:
         return render.render_doc_outline(file_group_id, outline)
-    return await _read_doc(file_group_id, sections[0]['ordinal'])
+    return await _read_doc(file_group_id, sections[0]['ordinal'], window=window)
 
 
-DOC_SEARCH_LIMIT = 20
+# The sections a search inside a document returns, and the passages of each.  A document which is one section
+# shows all the passages of it which are returned.
+DOC_SEARCH_LIMIT = 10
+DOC_SEARCH_MATCHES_LIMIT = 15
 
 
-async def _read_doc(file_group_id: int, section: int | None, offset: int = 0, query: str | None = None) -> str:
+async def _read_doc(file_group_id: int, section: int | None, offset: int = 0, query: str | None = None,
+                    window: int = render.MAX_CONTENT_CHARS) -> str:
     """Read a document from a section, or search inside it."""
     not_a_doc = (f'No document has ID {file_group_id}: section and query are only for documents.'
                  f' Use search_files to find IDs.')
@@ -401,10 +409,11 @@ async def _read_doc(file_group_id: int, section: int | None, offset: int = 0, qu
     try:
         if query:
             data = await api_post(f'/api/docs/{file_group_id}/sections/search',
-                                  json=dict(search_str=query, limit=DOC_SEARCH_LIMIT))
+                                  json=dict(search_str=query, limit=DOC_SEARCH_LIMIT,
+                                            matches_limit=DOC_SEARCH_MATCHES_LIMIT))
             return render.render_doc_search(file_group_id, query, data)
         # A section is continued alone; otherwise as many whole sections as fit in one window.
-        max_size = 1 if offset else render.MAX_CONTENT_CHARS
+        max_size = 1 if offset else window
         data = await api_get(f'/api/docs/{file_group_id}/sections/{section}', params=dict(max_size=max_size))
     except httpx.HTTPStatusError as e:
         if e.response.status_code == 400:
@@ -415,7 +424,7 @@ async def _read_doc(file_group_id: int, section: int | None, offset: int = 0, qu
     if not data.get('sections'):
         return (f'No section {section} or later in document {file_group_id}. Call read_content without section'
                 f' to see what it has.')
-    return render.render_doc_sections(file_group_id, data, offset)
+    return render.render_doc_sections(file_group_id, data, offset, window)
 
 
 async def _read_archive_text(fg: dict) -> str | None:

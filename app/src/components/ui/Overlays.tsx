@@ -35,6 +35,8 @@ const modalSizes: Record<string, string> = {
     tiny: 'sm',
     small: 'md',
     large: 'lg',
+    // For a form with two columns of labeled toggles, which wrap their labels at `large`.
+    huge: 'xl',
     fullscreen: '100%',
 };
 
@@ -44,7 +46,7 @@ export interface ModalProps extends Omit<React.ComponentProps<typeof MModal>, 'o
     opened?: boolean;
     /** A title given directly, instead of a `Modal.Header` child. */
     title?: React.ReactNode;
-    /** A size name (mini/tiny/small/large/fullscreen) or a Mantine size. */
+    /** A size name (mini/tiny/small/large/huge/fullscreen) or a Mantine size. */
     size?: string | number;
     /** Accepted and ignored: the close button is always shown. */
     closeIcon?: boolean;

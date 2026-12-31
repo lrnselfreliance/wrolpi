@@ -275,7 +275,7 @@ export function Getters() {
 
     let getterModal;
     if (selectedGetter === 'downloads') {
-        getterModal = <Modal size='large' closeIcon
+        getterModal = <Modal size='huge' closeIcon
                              open={true}
                              centered={false}
                              onClose={() => handleSetGetter(null, null)}

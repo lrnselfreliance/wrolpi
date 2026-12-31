@@ -574,14 +574,16 @@ DOC_WORD = re.compile(r'[^\W_]+')
 DOC_MISSING_WORDS_MAX_SIZE = 200_000
 # Longer runs are not words anyone searches for (hashes, encoded data).
 DOC_WORD_MAX_LENGTH = 40
+# Indexed before each missing word.  The index knows words by their position, and punctuation has none: without a
+# word between them, two missing words (or the end of the text and the first missing word) are a phrase to it.
+DOC_MISSING_WORD_SEPARATOR = 'zq'
 
 
 def missing_words(text_: str, contents) -> str:
     """Every word of `contents` (the text of each section of a Doc) which `text_` does not have, once each.
 
     Only the start of a long Doc is indexed as text.  With these words after it, a search finds the Doc by any
-    word it has, however far into it.  They are sorted: words which only happen to follow each other in the Doc
-    would otherwise be next to each other here too, and match as a phrase the Doc does not have."""
+    word it has, however far into it.  Sorted, so the same Doc always gives the same words."""
     have = {i.lower() for i in DOC_WORD.findall(text_ or '')}
     missing, size = set(), 0
     for content in contents:
@@ -596,10 +598,15 @@ def missing_words(text_: str, contents) -> str:
 
 
 def text_with_missing_words(text_: str, contents) -> str:
-    """The text a Doc is indexed with: its text, then the words of its sections which that text lacks."""
+    """The text a Doc is indexed with: its text, then the words of its sections which that text lacks.
+
+    `DOC_MISSING_WORD_SEPARATOR` is before each of those words, so a phrase only matches in the text."""
     text_ = text_ or ''
     words = missing_words(text_, contents)
-    return f'{text_}\n{words}' if text_ and words else text_ or words
+    if not words:
+        return text_
+    words = ' '.join(f'{DOC_MISSING_WORD_SEPARATOR} {i}' for i in words.split(' '))
+    return f'{text_}\n{words}' if text_ else words
 
 
 def index_missing_words(session: Session, doc_id: int):

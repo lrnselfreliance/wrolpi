@@ -10,6 +10,7 @@ from modules.docs.lib import missing_words, text_with_missing_words, _search_doc
 from modules.docs.models import Doc
 from modules.docs.test.test_lib import _make_doc_with_sections
 from wrolpi import fts
+from wrolpi.files.lib import search_files
 from wrolpi.jobs import get_jobs, wait_for_job, COMPLETE
 
 
@@ -26,9 +27,11 @@ def test_missing_words():
     # A long run of letters and digits is not a word.
     assert missing_words('', ['short ' + 'a' * 41]) == 'short'
 
-    assert text_with_missing_words('The quick fox', ['the brown fox']) == 'The quick fox\nbrown'
+    # In the indexed text a separator is before every missing word, so no two of them (and not the end of the text
+    # and the first of them) are next to each other.
+    assert text_with_missing_words('The quick fox', ['the brown fox jumps']) == 'The quick fox\nzq brown zq jumps'
     assert text_with_missing_words('The quick fox', ['quick fox']) == 'The quick fox'
-    assert text_with_missing_words('', ['only sections']) == 'only sections'
+    assert text_with_missing_words('', ['only sections']) == 'zq only zq sections'
     assert text_with_missing_words(None, []) == ''
 
 
@@ -76,8 +79,8 @@ async def test_modeler_indexes_missing_words(async_client, test_session, test_di
         await refresh_files()
 
     doc = test_session.query(Doc).one()
-    assert doc.file_group.d_text == 'Storing food at home.\n' \
-                                    'a cellar cool dry ground grows keeps mullein on potatoes root'
+    assert doc.file_group.d_text == 'Storing food at home.\n' + ' '.join(
+        f'zq {i}' for i in 'a cellar cool dry ground grows keeps mullein on potatoes root'.split())
     assert doc.text_size == len('Storing food at home.')
 
     # A word past the start of the text is found by a deep search, and only by a deep search.
@@ -128,6 +131,34 @@ async def test_deep_search_finds_phrase_past_the_text(async_client, test_session
 
 
 @pytest.mark.asyncio
+async def test_missing_words_are_not_phrases(async_client, test_session, test_directory, refresh_files):
+    """The missing words are indexed one after another, but no search finds them as a phrase: the Doc does not have
+    those phrases."""
+    with _model_long_doc(test_directory, refresh_files):
+        await refresh_files()
+    fg_id = test_session.query(Doc).one().file_group_id
+
+    def docs(search_str):
+        return [i['id'] for i in _search_docs(test_session, search_str=search_str, deep=True)[0]]
+
+    def files(search_str):
+        return [i['id'] for i in search_files(test_session, search_str, 20, 0, deep=True)[0]]
+
+    for search in (docs, files):
+        # Neighbors in the sorted words, and the end of the text with the first of the words.
+        for phrase in ('"cool dry"', '"ground grows"', '"mullein on"', '"a cellar"', '"home a"', '"potatoes root"'):
+            assert search(phrase) == [], phrase
+        # Each of those words is found.
+        assert search('cool dry ground grows mullein potatoes root') == [fg_id]
+        # Excluding a phrase the Doc does not have does not exclude the Doc.
+        assert search('potatoes -"cool dry"') == [fg_id]
+    # A phrase of the text is found by both searches, a phrase past it only by the Docs search.
+    assert docs('"storing food"') == files('"storing food"') == [fg_id]
+    assert docs('"root cellar"') == [fg_id]
+    assert files('"root cellar"') == []
+
+
+@pytest.mark.asyncio
 async def test_missing_words_job(async_client, test_session, test_directory):
     """Docs modeled before the missing words were indexed get them from their stored sections."""
     old, old_doc = _make_doc_with_sections(test_session, test_directory, 'old.pdf', 'application/pdf', [
@@ -149,7 +180,7 @@ async def test_missing_words_job(async_client, test_session, test_directory):
     assert (await wait_for_job(job['id']))['status'] == COMPLETE
 
     test_session.expire_all()
-    assert old.d_text == 'Storing food at home.\na cellar cool keeps potatoes root'
+    assert old.d_text == 'Storing food at home.\nzq a zq cellar zq cool zq keeps zq potatoes zq root'
     assert old_doc.text_size == len('Storing food at home.')
     assert (text_only.d_text, text_only_doc.text_size) == ('Dear reader.', len('Dear reader.'))
     assert (empty.d_text, empty_doc.text_size) == (None, 0)
@@ -159,6 +190,6 @@ async def test_missing_words_job(async_client, test_session, test_directory):
     # Done Docs are not done again: a second run changes nothing and no Job is queued.
     await doc_missing_words_job()
     test_session.expire_all()
-    assert old.d_text == 'Storing food at home.\na cellar cool keeps potatoes root'
+    assert old.d_text == 'Storing food at home.\nzq a zq cellar zq cool zq keeps zq potatoes zq root'
     enqueue_missing_words_job()
     assert len([i for i in get_jobs() if i['name'] == MISSING_WORDS_JOB]) == 1

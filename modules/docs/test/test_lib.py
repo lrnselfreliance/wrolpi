@@ -454,3 +454,22 @@ def test_find_passages_markers_in_text():
     assert total == 1 and matches[0]['offset'] == 4
     assert find_passages('no matches') == ([], 0)
     assert find_passages(None) == ([], 0)
+
+
+def test_find_passages_counts_search_words():
+    """The passage with the most of the words searched for is first.  Another form of a word (a plural) is the
+    same word: two forms of one word are not a better match than two of the words."""
+    def mark(text_):
+        for word in ('Departments', 'departments', 'department', 'fire', 'Fires'):
+            text_ = text_.replace(f' {word}', f' {HIGHLIGHT_START}{word}{HIGHLIGHT_END}')
+        return text_
+
+    filler = 'Nothing of note is said in this sentence. ' * 10
+    highlighted = mark(f'{filler} Departments and divisions of the police department. {filler}'
+                       f' Do this for the local fire departments. {filler} Fires and fire are one word.')
+    matches, total = find_passages(highlighted, words={'fire', 'department'})
+    assert total == 3
+    assert 'local [[WROLPI_HL]]fire[[/WROLPI_HL]] [[WROLPI_HL]]departments[[/WROLPI_HL]]' in matches[0]['snippet']
+    # The others have one of the words each, and are in reading order.
+    assert [i['offset'] for i in matches[1:]] == sorted(i['offset'] for i in matches[1:])
+    assert 'police' in matches[1]['snippet']

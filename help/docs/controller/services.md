@@ -112,6 +112,7 @@ describes each container; a container Caddy serves links to Caddy's port for it.
 | `vpn`        | 8091 | [VPN](../modules/torrents/vpn.md) and [torrents](../modules/torrents/index.md): the qBittorrent WebUI (via Caddy) |
 | `archive`    | 8083 | Archiving (SingleFile and Readability) |
 | `samba`      | 445  | Samba file sharing             |
+| `worker`     | 8090 | [Worker](../system/worker.md): generates captions for this and other WROLPi; off until you start it |
 
 The API database is SQLite at `/media/wrolpi/config/wrolpi.db` (no database container).
 

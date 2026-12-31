@@ -201,6 +201,8 @@ your WROLPi sends heavy jobs to), WROLPi can generate captions by listening to t
 
 > To generate captions for one video, open it, click **Edit**, then **Generate Captions...**.
 
+![The Edit menu of a video, with Generate Captions](video-edit-menu.png)
+
 **Generate Captions...** is only shown when a Worker is set in **Admin**, **Settings**. A video that already has
 captions is refused: captions are never replaced.
 

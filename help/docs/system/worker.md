@@ -76,6 +76,8 @@ A job uses the recommended model.
 > Open the video, click **Edit**, then **Generate Captions...**. Leave **Language** empty to have it detected, or
 > enter a code such as `en`, `es` or `de`, and click **Generate**.
 
+![The Edit menu of a video, with Generate Captions](../modules/videos/video-edit-menu.png)
+
 The window shows the job's progress, and your place in the Worker's queue. You can close it; the job continues, and
 you are notified when it finishes. The captions then appear in the video's **Captions** tab, and what is said in
 the video can be [searched](../modules/videos/index.md#searching).

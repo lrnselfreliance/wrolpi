@@ -269,8 +269,9 @@ async def test_read_content_doc_section(api):
     pages = [_section(7, 'Seven.'), _section(8, 'Eight.')]
     read = json_route(api, 'GET', '/api/docs/33/sections/7', {'sections': pages, 'next_ordinal': 10})
     text = await server.read_content(33, section=7)
-    assert text == ('--- Page 7 ---\nSeven.\n\n--- Page 8 ---\nEight.\n\n'
-                    '[Pages 7-8. Continue with read_content(file_group_id=33, section=10).]')
+    # How to continue is said before the text too: a client may cut the end of a long result.
+    more = '[Pages 7-8. Continue with read_content(file_group_id=33, section=10).]'
+    assert text == f'{more}\n\n--- Page 7 ---\nSeven.\n\n--- Page 8 ---\nEight.\n\n{more}'
     assert read.calls.last.request.url.params['max_size'] == str(server.render.MAX_CONTENT_CHARS)
 
     chapters = [_section(2, 'Two.', 'Chapter 2', 'epub_spine'), _section(3, 'Three.', None, 'epub_spine')]
@@ -302,7 +303,8 @@ async def test_read_content_doc_many_short_sections(api):
     assert '[End of the document.]' not in text
     last = int(text.rsplit('--- Page ', 1)[1].split(' ')[0])
     assert 1 < last < len(pages)
-    assert text.endswith(f'[Pages 1-{last}. Continue with read_content(file_group_id=33, section={last + 1}).]')
+    more = f'[Pages 1-{last}. Continue with read_content(file_group_id=33, section={last + 1}).]'
+    assert text.startswith(more) and text.endswith(more)
 
 
 async def test_read_content_doc_section_larger_than_a_window(api):

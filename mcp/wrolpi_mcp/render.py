@@ -485,7 +485,10 @@ def render_doc_sections(file_group_id: int, data: dict, offset: int = 0,
     if after:
         noun = 'Page' if _is_pdf(sections) else 'Section'
         read = _ranges([i['ordinal'] for i in sections]) if len(sections) > 1 else sections[0]['ordinal']
-        parts.append(f'[{noun}{"s" if len(sections) > 1 else ""} {read}. {after}]')
+        where = f'[{noun}{"s" if len(sections) > 1 else ""} {read}. {after}]'
+        # How to continue comes first too: a client which cuts a long result short cuts its end.
+        parts.insert(0, where)
+        parts.append(where)
     else:
         parts.append('[End of the document.]')
     return '\n\n'.join(parts)

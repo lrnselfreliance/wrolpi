@@ -7,9 +7,9 @@ import asyncio
 import pathlib
 import re
 import tempfile
-from typing import Optional
+from typing import Callable, Iterable, NamedTuple, Optional
 
-from wrolpi import worker_client
+from wrolpi import cmd, worker_client
 from wrolpi.captions import segments_to_vtt
 from wrolpi.cmd import FFMPEG_BIN
 from wrolpi.common import logger, get_relative_to_media_directory, wrol_mode_enabled
@@ -24,6 +24,9 @@ AUDIO_ARGS = ('-vn', '-ac', '1', '-ar', '16000', '-c:a', 'libopus', '-b:a', '24k
 EXTRACT_TIMEOUT = 60 * 60
 # The language codes Whisper reports are two or three letters.
 LANGUAGE_PATTERN = re.compile(r'[a-z]{2,3}')
+
+# The files a Video's captions are read from.
+CAPTION_SUFFIXES = ('.vtt', '.srt')
 
 # Waiting Jobs all run at once; only one of them reads a video at a time.  Jobs run in one process (the perpetual
 # process), so a lock of this process is enough.
@@ -45,14 +48,57 @@ def caption_path_for(video_path: pathlib.Path, language: str) -> pathlib.Path:
 
 
 async def extract_audio(video_path: pathlib.Path, audio_path: pathlib.Path):
-    """Write the Video's audio as Whisper hears it."""
+    """Write the Video's audio as Whisper hears it.  Inside a Job, ffmpeg's output goes to the Job's log."""
     if not FFMPEG_BIN:
         raise RuntimeError('ffmpeg is not installed')
-    cmd = (FFMPEG_BIN, '-nostdin', '-y', '-i', video_path, *AUDIO_ARGS, audio_path)
+    ffmpeg = (FFMPEG_BIN, '-nostdin', '-y', '-i', video_path, *AUDIO_ARGS, audio_path)
+    job = get_current_job()
     async with _get_extract_lock():
-        result = await get_current_job().run_command(cmd, timeout=EXTRACT_TIMEOUT)
+        if job:
+            result = await job.run_command(ffmpeg, timeout=EXTRACT_TIMEOUT)
+        else:
+            result = await cmd.run_command(ffmpeg, timeout=EXTRACT_TIMEOUT, start_new_session=True)
     if result.return_code != 0 or not audio_path.is_file() or not audio_path.stat().st_size:
         raise RuntimeError(f'Could not extract the audio of {video_path.name}')
+
+
+class GeneratedCaptions(NamedTuple):
+    path: pathlib.Path
+    language: Optional[str]
+    model: Optional[str]
+
+
+def has_captions(paths: Iterable[pathlib.Path]) -> bool:
+    """True when one of a Video's files is a caption file."""
+    return any(i.suffix.lower() in CAPTION_SUFFIXES for i in paths)
+
+
+async def generate_captions_file(video_path: pathlib.Path, language: Optional[str] = None,
+                                 on_update: Callable[[dict], None] = None) -> Optional[GeneratedCaptions]:
+    """Have the Worker transcribe a video (or audio) file, and write the captions beside it.
+
+    Only the file is written: the caller indexes it.
+
+    @return: the caption file written, or None when the Worker heard no speech.
+    @raise worker_client.WorkerError: no Worker is configured, it cannot be reached, or it failed.
+    @raise RuntimeError: the audio could not be read, or the caption file already exists."""
+    with tempfile.TemporaryDirectory(prefix='wrolpi-captions-') as directory:
+        audio_path = pathlib.Path(directory) / 'audio.opus'
+        logger.info(f'Extracting the audio of {video_path.name}')
+        await extract_audio(video_path, audio_path)
+        logger.info(f'Sending {audio_path.stat().st_size // 1024} KiB of audio to the Worker')
+        result = await worker_client.transcribe(audio_path, language=language, on_update=on_update)
+
+    if not result.get('segments'):
+        return None
+
+    caption_path = caption_path_for(video_path, result.get('language'))
+    if caption_path.exists():
+        # Written while the Worker was transcribing (a download finished, a file was uploaded).
+        raise RuntimeError(f'{caption_path.name} already exists')
+    caption_path.write_text(segments_to_vtt(result['segments']), encoding='utf-8')
+    logger.info(f'Wrote {caption_path.name} ({len(result["segments"])} captions, model {result.get("model")})')
+    return GeneratedCaptions(caption_path, result.get('language'), result.get('model'))
 
 
 @register_job('generate_video_captions', waits=True)
@@ -90,29 +136,16 @@ async def generate_video_captions_job(file_group_id: int, language: Optional[str
         if status == 'running' and worker_job.get('progress') is not None:
             job.set_progress(worker_job['progress'])
 
-    with tempfile.TemporaryDirectory(prefix='wrolpi-captions-') as directory:
-        audio_path = pathlib.Path(directory) / 'audio.opus'
-        job.log(f'Extracting the audio of {video_path.name}')
-        await extract_audio(video_path, audio_path)
-        job.log(f'Sending {audio_path.stat().st_size // 1024} KiB of audio to the Worker')
-        result = await worker_client.transcribe(audio_path, language=language, on_update=on_update)
-
-    if not result.get('segments'):
+    captions = await generate_captions_file(video_path, language=language, on_update=on_update)
+    if not captions:
         raise RuntimeError(f'The Worker heard no speech in {video_path.name}')
-
-    caption_path = caption_path_for(video_path, result.get('language'))
-    if caption_path.exists():
-        # Written while the Worker was transcribing (a download finished, a file was uploaded).
-        raise RuntimeError(f'{caption_path.name} already exists')
-    caption_path.write_text(segments_to_vtt(result['segments']), encoding='utf-8')
-    job.log(f'Wrote {caption_path.name} ({len(result["segments"])} captions, model {result.get("model")})')
 
     # The Video has text it did not have: the modeler must read its captions when the refresh finds the file.
     with get_db_session(commit=True) as session:
         Video.find_by_file_group_id(session, file_group_id).file_group.indexed = False
 
-    refresh_id = file_worker.queue_refresh([caption_path], send_events=False)
+    refresh_id = file_worker.queue_refresh([captions.path], send_events=False)
     await file_worker.wait_for_job(refresh_id)
 
-    return {'path': str(get_relative_to_media_directory(caption_path)), 'language': result.get('language'),
-            'model': result.get('model')}
+    return {'path': str(get_relative_to_media_directory(captions.path)), 'language': captions.language,
+            'model': captions.model}

@@ -527,6 +527,35 @@ export function CodecSettingsForm({form, codecsPathPrefix = 'settings.'}) {
     </Stack>
 }
 
+/** Toggles for videos that are downloaded without captions. */
+export function CaptionSettingsForm({form, captionsPathPrefix = 'settings.'}) {
+    const [generateProps] = form.getCustomProps({
+        name: 'generate_captions', path: `${captionsPathPrefix}generate_captions`,
+    });
+    const [requireProps] = form.getCustomProps({
+        name: 'require_captions', path: `${captionsPathPrefix}require_captions`,
+    });
+    return <Group grow align='flex-start' wrap='wrap'>
+        <Toggle
+            label='Generate missing captions'
+            icon='closed captioning'
+            checked={!!generateProps.value}
+            disabled={form.disabled}
+            onChange={generateProps.onChange}
+            info='When a video is downloaded without captions, transcribe it with Whisper on the Worker.
+             Requires a Worker (see Settings).'
+        />
+        <Toggle
+            label='Fail download if captions do not exist'
+            icon='closed captioning'
+            checked={!!requireProps.value}
+            disabled={form.disabled}
+            onChange={requireProps.onChange}
+            info='Fail the download when no captions were downloaded and none could be generated.'
+        />
+    </Group>
+}
+
 function VideoDurationLimit({form, name, path, label, helpContent, placeholder, helpPosition}) {
     return <NumberField
         form={form}
@@ -578,6 +607,7 @@ function AdvancedVideoSettings({form, isVideoLevel = false, isConfigLoaded = tru
                 <AudioOnlyToggleLikeVideoSetting form={form} name='writeautomaticsub' path='settings.writeautomaticsub'
                                                  label='Download automatic subtitles' icon='closed captioning'/>
             </Group>
+            <CaptionSettingsForm form={form}/>
             <Group grow align='flex-start' wrap='wrap'>
                 <AudioOnlyToggleLikeVideoSetting form={form} name='writethumbnail' path='settings.writethumbnail'
                                                  label='Download thumbnail' icon='image'/>

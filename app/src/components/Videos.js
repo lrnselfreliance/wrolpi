@@ -64,7 +64,12 @@ import {QueryContext} from "../contexts/contexts";
 import _ from "lodash";
 import {defaultFileOrder, defaultSearchOrder} from "./Vars";
 import {InputForm, ToggleForm, useForm} from "../hooks/useForm";
-import {CodecSettingsForm, VideoFormatSelectorForm, VideoResolutionSelectorForm} from "./Download";
+import {
+    CaptionSettingsForm,
+    CodecSettingsForm,
+    VideoFormatSelectorForm,
+    VideoResolutionSelectorForm
+} from "./Download";
 import {BatchReorganizeModal} from "./collections/BatchReorganizeModal";
 
 export function VideoWrapper() {
@@ -354,6 +359,8 @@ export function VideosSettingsPage() {
         audio_codecs: [],
         transcode: false,
         strict_codecs: false,
+        generate_captions: false,
+        require_captions: false,
     };
 
     const configSubmitter = async () => {
@@ -401,6 +408,7 @@ export function VideosSettingsPage() {
                     <VideoFileNameForm form={configForm}/>
                 </div>
                 <CodecSettingsForm form={configForm} codecsPathPrefix=''/>
+                <CaptionSettingsForm form={configForm} captionsPathPrefix=''/>
                 <div style={settingsGridStyle}>
                     <ToggleForm
                         form={configForm}

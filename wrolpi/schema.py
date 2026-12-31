@@ -348,6 +348,8 @@ class DownloadSettings:
     audio_codecs: Optional[List[str]] = None
     transcode: Optional[bool] = None
     strict_codecs: Optional[bool] = None
+    generate_captions: Optional[bool] = None
+    require_captions: Optional[bool] = None
 
     def __post_init__(self):
         if self.excluded_urls and self.excluded_urls.endswith(','):

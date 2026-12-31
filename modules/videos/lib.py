@@ -738,6 +738,8 @@ class VideoDownloaderConfigValidator:
     audio_codecs: List[str] = field(default_factory=list)
     transcode: bool = False
     strict_codecs: bool = False
+    generate_captions: bool = False
+    require_captions: bool = False
 
     def __post_init__(self):
         allowed_fields = {i.name for i in dataclasses.fields(VideoDownloaderConfigYtDlpOptionsValidator)}
@@ -773,6 +775,8 @@ class VideoDownloaderConfig(ConfigFile):
         audio_codecs=[],
         transcode=False,
         strict_codecs=False,
+        generate_captions=False,
+        require_captions=False,
     )
     validator = VideoDownloaderConfigValidator
 
@@ -920,6 +924,22 @@ class VideoDownloaderConfig(ConfigFile):
     def strict_codecs(self, value: bool):
         self.update({**self._config, 'strict_codecs': value})
 
+    @property
+    def generate_captions(self) -> bool:
+        return self._config.get('generate_captions', False)
+
+    @generate_captions.setter
+    def generate_captions(self, value: bool):
+        self.update({**self._config, 'generate_captions': value})
+
+    @property
+    def require_captions(self) -> bool:
+        return self._config.get('require_captions', False)
+
+    @require_captions.setter
+    def require_captions(self, value: bool):
+        self.update({**self._config, 'require_captions': value})
+
 
 VIDEOS_DOWNLOADER_CONFIG: VideoDownloaderConfig = VideoDownloaderConfig()
 TEST_VIDEOS_DOWNLOADER_CONFIG: VideoDownloaderConfig = None
@@ -946,6 +966,7 @@ INHERITABLE_VIDEO_SETTINGS = {
     'writethumbnail', 'writeinfojson', 'yt_dlp_extra_args', 'sleep_requests',
     'user_agent', 'continue_dl', 'nooverwrites', 'audio_only', 'audio_format',
     'video_codecs', 'audio_codecs', 'transcode', 'strict_codecs',
+    'generate_captions', 'require_captions',
 }
 
 # Subset of inheritable settings allowed at channel/RSS level.
@@ -973,6 +994,8 @@ def _extract_global_inheritable(config: VideoDownloaderConfig) -> dict:
         'audio_codecs': config.audio_codecs,
         'transcode': config.transcode,
         'strict_codecs': config.strict_codecs,
+        'generate_captions': config.generate_captions,
+        'require_captions': config.require_captions,
     }
 
 

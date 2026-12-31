@@ -202,6 +202,15 @@ async def transcribe(audio: pathlib.Path, model: str = None, language: str = Non
 worker_bp = Blueprint('Worker', url_prefix='/api/worker')
 
 
+def error_message(e: Exception) -> str:
+    """What went wrong, in words.  An APIError raised without a message only names its HTTP status ("Bad
+    Gateway"); its summary says more."""
+    message = str(e)
+    if isinstance(e, APIError) and message == HTTPStatus(e.status_code).phrase:
+        return e.summary
+    return message or type(e).__name__
+
+
 @worker_bp.get('/status')
 @openapi.description("The configured Worker's status: its GPU, models, and queue.  `status` is null (and `error` "
                      "says why) when no Worker is configured or it cannot be reached.")
@@ -212,7 +221,7 @@ async def worker_status_request(_: Request):
         try:
             status = describe_worker_status(await get_worker_status())
         except WorkerError as e:
-            error = str(e) or e.summary
+            error = error_message(e)
     return json_response({'url': url, 'status': status, 'error': error})
 
 

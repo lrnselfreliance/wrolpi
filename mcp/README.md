@@ -108,6 +108,7 @@ The server reads these environment variables:
 | `WROLPI_API_URL` | `https://localhost:8443` | The WROLPi's address, exactly as you type it in a browser. |
 | `WROLPI_VERIFY_TLS` | `false` | Verify the TLS certificate. WROLPi uses a self-signed one by default. |
 | `WROLPI_TIMEOUT` | `300` | Seconds to wait for a response. Deep searches and searching every Zim at once can take minutes on a Raspberry Pi. |
+| `WROLPI_MCP_MAX_CONTENT_CHARS` | `50000` | The most characters of text one read returns. Lower it if your client cuts tool results shorter than this; a model can also ask for a smaller window in a call (`max_chars`). |
 
 ### Claude Code
 
@@ -185,7 +186,7 @@ reverse proxy are honored, so put it behind a proxy that sets them (Caddy does b
 |---|---|
 | `search_files` | Search videos, archived pages and documents in one call. Filter by kind, channel, domain, author, subject, or tags. `deep=true` also searches captions and page text. |
 | `get_file` | Details of one item by its ID. |
-| `read_content` | A video's captions or comments, an archived page's text, or the text of a document or ebook: a long PDF or EPUB is read a few pages or chapters at a time, and can be searched inside. |
+| `read_content` | A video's captions or comments, an archived page's text, or the text of a document or ebook: a long PDF or EPUB is read a few pages or chapters at a time, and can be searched inside: a search lists each matching passage and where to read it. |
 | `search_zim`, `get_zim_entry`, `list_zim_files` | Search and read Zim encyclopedias (Wikipedia, Wiktionary, ...). |
 | `list_collections` | Video channels, archived domains, and playlists. |
 | `list_tags` | Every tag with its usage counts. |

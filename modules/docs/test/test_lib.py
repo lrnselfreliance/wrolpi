@@ -1,9 +1,11 @@
+import time
 from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import event, text
 
-from modules.docs.lib import is_valid_author, split_authors, get_or_create_author_collection, \
+from modules.docs.lib import find_passages, HIGHLIGHT_START, HIGHLIGHT_END, is_valid_author, split_authors, \
+    get_or_create_author_collection, \
     get_or_create_subject_collection, normalize_author, normalize_subject, split_subjects, is_valid_subject, \
     search_authors_by_name, search_subjects_by_name, _search_docs, _fetch_section_hints
 from modules.docs.models import Doc, DocSection
@@ -440,3 +442,15 @@ async def test_search_docs_browse_walks_file_group_date_index(test_session, test
     # Filtered searches are unaffected.
     results, total = _search_docs(test_session, mimetype='application/pdf')
     assert total == 3
+
+
+def test_find_passages_markers_in_text():
+    """Text which itself has highlight markers is read in one pass: a start marker without an end is the end of
+    the matches, however many there are."""
+    highlighted = f'one {HIGHLIGHT_START}two{HIGHLIGHT_END} three ' + HIGHLIGHT_START * 200_000
+    started = time.monotonic()
+    matches, total = find_passages(highlighted)
+    assert time.monotonic() - started < 5
+    assert total == 1 and matches[0]['offset'] == 4
+    assert find_passages('no matches') == ([], 0)
+    assert find_passages(None) == ([], 0)

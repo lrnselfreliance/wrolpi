@@ -2,6 +2,7 @@ import subprocess
 import sys
 
 import pytest
+from ebooklib import epub
 
 from modules.docs.extractors import extract_epub, extract_pdf, extract_metadata, extract_docx, extract_odt, \
     extract_doc, extract_cbz, DocMetadata
@@ -91,6 +92,31 @@ async def test_extract_epub_ordinals_match_reading_spine_order(test_session, tes
     assert 'LAST_MARKER' in contents[2], f'ordinal 2 should be the last spine item; got {contents[2]!r}'
     # And none of them should be the nav file.
     assert not any('epub:type' in c for c in contents), 'nav.xhtml must not be a section'
+
+
+def test_extract_epub_long_section_is_whole(tmp_path):
+    """A book which is one long chapter file is stored whole, whatever characters it has.  (A limit on the size
+    of the text in memory cut text with a character outside Latin-1 to less than half of it.)"""
+    paragraph = '<p>The handbook’s first lesson is patience — observe before acting.</p>'
+    book = epub.EpubBook()
+    book.set_identifier('long')
+    book.set_title('Long')
+    book.set_language('en')
+    chapter = epub.EpubHtml(title='All of it', file_name='c9.xhtml', lang='en')
+    chapter.content = f'<html><body>{paragraph * 4000}<p>The last word is zymurgy.</p></body></html>'
+    book.add_item(chapter)
+    book.add_item(epub.EpubNcx())
+    book.add_item(epub.EpubNav())
+    book.toc = (chapter,)
+    book.spine = [chapter]
+    epub_path = tmp_path / 'long.epub'
+    epub.write_epub(str(epub_path), book)
+
+    metadata = extract_epub(epub_path)
+    section, = metadata.sections
+    assert len(section.content) > 200_000
+    assert section.content.count('patience') == 4000
+    assert section.content.rstrip().endswith('zymurgy.')
 
 
 def test_resolve_spine_labels_carries_forward_across_split_chapters():

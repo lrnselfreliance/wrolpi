@@ -26,6 +26,10 @@ computer where you read them.
 Use a model that supports tool calling. Small local models can call tools, but they get less reliable as the list of
 tools grows.
 
+Some clients cut a long tool result short. A long document is read in windows of 50,000 characters; if your client
+shows the model less than that, tell the model to read with a smaller `max_chars`, for example
+"read documents with max_chars=12000".
+
 ### Claude Code
 
 ```bash

@@ -17,6 +17,11 @@ CONNECT_TIMEOUT = 10.0
 # Default number of results a search tool returns.
 DEFAULT_LIMIT = 10
 
+# The most characters of big content (captions, page text, a document) one call returns, unless the call says
+# (max_chars).  A client which cuts tool results shorter than this needs it lowered: the model would not see the
+# end of a window.
+MAX_CONTENT_CHARS = max(int(os.environ.get('WROLPI_MCP_MAX_CONTENT_CHARS', '50000')), 1_000)
+
 # How MCP clients reach this server: "stdio" (the client launches it) or "http" (it runs as a service, for
 # example on the WROLPi itself, and clients connect to http://<host>:<port>/mcp).
 TRANSPORT = os.environ.get('WROLPI_MCP_TRANSPORT', 'stdio')

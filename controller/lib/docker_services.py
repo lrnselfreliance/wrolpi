@@ -51,6 +51,8 @@ DOCKER_SERVICES = {
     "vpn": {"description": "VPN and torrents (qBittorrent WebUI)", "via_web": 8091},
     "web": {"description": "HTTPS proxy (Caddy) for the app, maps, Zims, help, torrents and MCP", "via_web": 443},
     "zim": {"description": "Kiwix/Zim server", "via_web": 8085},
+    # WROLPis send it jobs; no page to view.
+    "worker": {"description": "Worker for heavy jobs (Whisper captions)", "viewable": False},
 }
 WEB_SERVICE = "web"
 

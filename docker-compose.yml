@@ -114,6 +114,30 @@ services:
       test: [ 'CMD-SHELL', 'curl http://127.0.0.1:8080/' ]
       interval: 2m
 
+  worker: # Runs heavy jobs (Whisper captions) for this and other WROLPi (worker/).  Off until it is started in the
+    # Controller's Services list: it exits unless controller.yaml has `worker.enabled`.  For an NVIDIA GPU, start
+    # the containers with `-f docker-compose.yml -f docker-compose.gpu.yml`.
+    build:
+      context: .
+      dockerfile: docker/worker/Dockerfile
+    # The Controller starts it (controller/lib/worker.py).
+    restart: "no"
+    environment:
+      - WORKER_CONTROLLER_CONFIG=/media/wrolpi/config/controller.yaml
+    volumes:
+      - './worker:/opt/wrolpi/worker'
+      - '${MEDIA_DIRECTORY:-./test}/config:/media/wrolpi/config:ro'
+      # Downloaded Whisper models.
+      - worker-models:/models
+    user: '${UID-1000}:${GID-1000}'
+    ports:
+      - '8090:8080'
+    # Reaps a transcription that was killed (a cancelled job).
+    init: true
+    healthcheck:
+      test: [ 'CMD', 'python3', '-c', 'import socket; socket.create_connection(("127.0.0.1", 8080), 5)' ]
+      interval: 2m
+
   vpn: # The VPN, and the torrent client (qBittorrent) that uses it.  Fail-closed: nothing leaves except through the VPN.
     build:
       context: .
@@ -262,3 +286,5 @@ volumes:
   vpn-run:
   # qBittorrent's own state.
   torrent-profile:
+  # The Worker's downloaded Whisper models.
+  worker-models:

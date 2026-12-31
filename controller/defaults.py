@@ -184,4 +184,10 @@ DEFAULT_CONFIG = {
         "shares": [],
         # Each share: {"name": str, "path": str, "read_only": bool, "comment": str}
     },
+
+    # The Worker container (Docker only); see controller/lib/worker.py.
+    "worker": {
+        # Set by starting or stopping the worker in the Services list.
+        "enabled": False,
+    },
 }

@@ -264,3 +264,82 @@ async def test_jobs_run_command_cancel_semantics(async_client):
         with pytest.raises(asyncio.CancelledError):
             await context.run_command(('sleep', '30'))
     assert mock_run.call_args.kwargs['start_new_session'] is True
+
+
+# Made by each test: an Event belongs to the event loop that first waits on it.
+waiting_release: asyncio.Event = None
+
+
+@register_job('test_waiting', waits=True)
+async def job_waiting(value: str):
+    await waiting_release.wait()
+    return value
+
+
+@pytest.mark.asyncio
+async def test_waiting_job_does_not_hold_the_queue(async_client):
+    """A Job that waits on another computer is started in its turn, and the Jobs after it run while it waits."""
+    global waiting_release
+    waiting_release = asyncio.Event()
+    order.clear()
+    waiting_id = job_waiting.enqueue(value='first')
+    second_waiting_id = job_waiting.enqueue(value='second')
+    add_id = job_add.enqueue(a=1, b=2)
+
+    # The queue is emptied without waiting for the waiting Jobs.
+    assert await asyncio.wait_for(process_job_queue(), 10) == 3
+    assert get_job(add_id)['status'] == jobs.COMPLETE and get_job(add_id)['result'] == 3
+    # Both waiting Jobs were started; neither is finished.
+    await asyncio.sleep(0.05)
+    assert get_job(waiting_id)['status'] == jobs.RUNNING
+    assert get_job(second_waiting_id)['status'] == jobs.RUNNING
+
+    waiting_release.set()
+    assert (await wait_for_job(waiting_id, timeout=10))['result'] == 'first'
+    assert (await wait_for_job(second_waiting_id, timeout=10))['result'] == 'second'
+
+
+@pytest.mark.asyncio
+async def test_waiting_job_can_be_cancelled(async_client):
+    global waiting_release
+    waiting_release = asyncio.Event()
+    job_id = job_waiting.enqueue(value='never')
+    assert await process_job_queue() == 1
+    while get_job(job_id)['status'] != jobs.RUNNING:
+        await asyncio.sleep(0.01)
+    cancel_job(job_id)
+    assert (await wait_for_job(job_id, timeout=10))['status'] == jobs.CANCELLED
+
+
+@pytest.mark.asyncio
+async def test_running_waiting_jobs_count_toward_the_pending_limit(async_client):
+    """Waiting Jobs all run at once; the limit on queued Jobs is the only limit on how many."""
+    global waiting_release
+    waiting_release = asyncio.Event()
+    with mock.patch.object(jobs, 'JOB_PENDING_LIMIT', 2):
+        first = job_waiting.enqueue(value='1')
+        second = job_waiting.enqueue(value='2')
+        assert await process_job_queue() == 2
+        await asyncio.sleep(0.05)
+        assert get_job(first)['status'] == jobs.RUNNING and get_job(second)['status'] == jobs.RUNNING
+        with pytest.raises(InvalidJob, match='Too many pending jobs'):
+            job_waiting.enqueue(value='3')
+        with pytest.raises(InvalidJob, match='Too many pending jobs'):
+            job_add.enqueue(a=1, b=1)
+        waiting_release.set()
+        await wait_for_job(first, timeout=10)
+        await wait_for_job(second, timeout=10)
+        # Finished Jobs make room.
+        job_waiting.enqueue(value='3')
+
+
+@pytest.mark.asyncio
+async def test_find_active_job(async_client):
+    assert jobs.find_active_job('test_add', a=1) is None
+    job_id = job_add.enqueue(a=1, b=2)
+    assert jobs.find_active_job('test_add', a=1)['id'] == job_id
+    assert jobs.find_active_job('test_add', a=1, b=2)['id'] == job_id
+    assert jobs.find_active_job('test_add', a=2) is None
+    assert jobs.find_active_job('test_sync', a=1) is None
+    await wait_for_job(job_id)
+    assert jobs.find_active_job('test_add', a=1) is None, 'A finished Job is not active'

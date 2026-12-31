@@ -183,6 +183,12 @@ class VideoTranscodeResponse:
 
 
 @dataclass
+class VideoCaptionsRequest:
+    # The language spoken, as Whisper names it ("en", "de").  None: Whisper detects it.
+    language: Optional[str] = None
+
+
+@dataclass
 class VideoTrimRequest:
     # Union: a whole number of seconds arrives as a JSON integer, which a float field refuses.
     start: Optional[Union[int, float]] = None  # Remove everything before this keyframe (seconds).

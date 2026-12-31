@@ -19,6 +19,7 @@ Information about a WROLPi system.
 * [Backup](system/backup.md)
 * [Sync: a Second WROLPi](system/sync.md)
 * [AI Assistants (MCP)](system/ai-assistants.md)
+* [Worker: Heavy Jobs on a Faster Computer](system/worker.md)
 * [Logs](system/logs.md)
 * [Systems](system/index.md)
 * [Services (systemd)](system/systemd.md)

@@ -40,6 +40,10 @@ video from the WROLPi channel, then your video will be stored in `videos/WROLPi`
 * **Channel Tag**
     * The selected Tag will be applied to any new Channel created in the process of downloading these videos. The
       Channel will be placed in the respective tag directory in the `videos` directory.
+* **Advanced Settings**
+    * Settings for this download only, such as the codecs to prefer and what to do about a video without captions
+      (see [Generating Missing Captions](#generating-missing-captions)). They start as the defaults from the
+      [Videos Settings](#videos-settings) page.
 
 ## Videos Settings
 
@@ -59,6 +63,9 @@ Behavior when downloading videos can be configured in the `Videos > Settings` pa
       downloaded.
 * **Download Automatic Subtitles** and **Download subtitles**
     * Download captions for the video, if available.
+* **Generate missing captions** and **Fail download if captions do not exist**
+    * What to do when a video is downloaded without captions. See
+      [Generating Missing Captions](#generating-missing-captions).
 * **Download Thumbnail**
     * Download the thumbnail for the video, if available.
 * **Extra yt-dlp Arguments**
@@ -186,6 +193,40 @@ that point, making it easy to navigate long videos by their spoken content.
 A filter input at the top of the captions tab allows you to search through the caption text. Type one or more
 words to narrow the list to only captions containing all of those words. This is useful for finding a specific
 topic or quote in a long video.
+
+### Generating Captions
+
+Many videos are published without captions. If you have a [Worker](../../system/worker.md) (a faster computer that
+your WROLPi sends heavy jobs to), WROLPi can generate captions by listening to the video with Whisper.
+
+> To generate captions for one video, open it, click **Edit**, then **Generate Captions...**.
+
+![The Edit menu of a video, with Generate Captions](video-edit-menu.png)
+
+**Generate Captions...** is only shown when a Worker is set in **Admin**, **Settings**. A video that already has
+captions is refused: captions are never replaced.
+
+### Generating Missing Captions
+
+Two settings caption videos as they are downloaded. They are under **Advanced Settings** when you download videos,
+a Channel/Playlist, or an RSS feed, and their defaults for every download are on the
+[Videos Settings](#videos-settings) page.
+
+| Setting | What it does |
+|---|---|
+| **Generate missing captions** | A video that is downloaded without captions is sent to the Worker, and the captions it returns are saved with the video. If the Worker fails, the video is kept without captions. |
+| **Fail download if captions do not exist** | The download fails when no captions were downloaded and none could be generated. |
+
+With both enabled, a download that fails because the Worker could not be reached is tried again later, like any
+failed download. A video in which the Worker heard no speech fails for good: trying again would not help.
+
+With only **Fail download if captions do not exist** enabled, nothing is generated: a video without downloaded
+captions fails, and is tried again later in case captions have been published since.
+
+Generating captions happens during the download, so each such video takes longer to finish downloading.
+
+WROLPi records which captions it generated; see
+[Which Captions Were Generated?](../../system/worker.md#which-captions-were-generated)
 
 ## Videos without WROLPi
 

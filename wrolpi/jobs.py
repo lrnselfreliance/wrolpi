@@ -1,7 +1,9 @@
 """In-memory FIFO queue of background Jobs.
 
 A Job is a call of a *registered* function with JSON-able kwargs.  Any Sanic worker may enqueue a
-Job; the perpetual process runs them one at a time, in order.  Python logging emitted
+Job; the perpetual process runs them one at a time, in order.  A Job registered with `waits=True`
+(it mostly waits on another computer) is started in its turn, but the next Job does not wait for
+it.  Python logging emitted
 while a Job runs, and the output of subprocesses started through `JobContext.run_command`, are
 captured into the Job's log.  A caller may wait for a Job, poll it, or cancel it.
 
@@ -50,6 +52,10 @@ from wrolpi.vars import PYTEST
 logger = logger.getChild(__name__)
 
 JOB_HANDLERS: Dict[str, Callable] = dict()
+# Names of Jobs that mostly wait (see `register_job`).
+WAITING_JOBS = set()
+# The waiting Jobs running in this process; held so they are not garbage collected.
+_waiting_tasks = set()
 
 PENDING = 'pending'
 RUNNING = 'running'
@@ -86,8 +92,12 @@ def _lock() -> multiprocessing.Lock:
     return api_app.shared_ctx.jobs_lock
 
 
-def register_job(name: str):
+def register_job(name: str, waits: bool = False):
     """Register a function that can be run as a Job by `name`.
+
+    `waits`: the Job spends its time waiting on something else (work sent to another computer), so
+    the Jobs queued after it are not kept waiting for it.  Such a Job must limit the work it does
+    on this computer itself; any number of them may run at once.
 
     The function may be sync or async, and is called with the kwargs given to `enqueue_job`.  Use
     `get_current_job()` inside the function for logging, progress, subprocesses, and cancellation.
@@ -98,6 +108,8 @@ def register_job(name: str):
         if name in JOB_HANDLERS and not PYTEST:
             raise RuntimeError(f'register_job: job name already taken {name}')
         JOB_HANDLERS[name] = func
+        if waits:
+            WAITING_JOBS.add(name)
         setattr(func, 'enqueue', partial(enqueue_job, name))
         return func
 
@@ -134,7 +146,10 @@ def enqueue_job(name: str, description: str = None, **kwargs) -> str:
         cancel_requested=False,
     )
     with _lock():
-        pending = sum(1 for i in _jobs().values() if i['status'] == PENDING)
+        # A waiting Job runs as soon as it is taken from the queue, so the running ones count too: nothing else
+        # limits how many run at once.
+        pending = sum(1 for i in _jobs().values() if i['status'] == PENDING
+                      or (i['status'] == RUNNING and i['name'] in WAITING_JOBS))
         if pending >= JOB_PENDING_LIMIT:
             raise InvalidJob(f'Too many pending jobs ({pending}); try again once some have finished')
         _jobs()[job_id] = record
@@ -150,6 +165,15 @@ def get_job(job_id: str) -> dict:
     if not record:
         raise UnknownJob(f'Job {job_id} does not exist')
     return dict(record)
+
+
+def find_active_job(name: str, **kwargs) -> Optional[dict]:
+    """A pending or running Job called `name` whose kwargs include `kwargs`, if any."""
+    for record in _jobs().values():
+        if record['name'] == name and record['status'] in (PENDING, RUNNING) \
+                and all(record['kwargs'].get(k) == v for k, v in kwargs.items()):
+            return dict(record)
+    return None
 
 
 def get_jobs() -> List[dict]:
@@ -410,8 +434,20 @@ async def _run_job(job_id: str):
         _current_job.reset(token)
 
 
+async def _start_job(job_id: str):
+    """Run a Job to completion; a waiting Job is only started, and finishes on its own."""
+    record = _jobs().get(job_id)
+    if record and record['name'] in WAITING_JOBS:
+        task = asyncio.create_task(_run_job(job_id))
+        _waiting_tasks.add(task)
+        task.add_done_callback(_waiting_tasks.discard)
+        return
+    await _run_job(job_id)
+
+
 async def process_job_queue() -> int:
-    """Run every queued Job, in order.  Returns how many were run."""
+    """Run every queued Job, in order.  Returns how many were taken from the queue; waiting Jobs among them
+    may still be running."""
     count = 0
     while True:
         try:
@@ -419,7 +455,7 @@ async def process_job_queue() -> int:
         except queue.Empty:
             return count
         count += 1
-        await _run_job(job_id)
+        await _start_job(job_id)
 
 
 @perpetual_signal(sleep=0.5)
@@ -429,7 +465,7 @@ async def job_worker():
         job_id = _queue().get_nowait()
     except queue.Empty:
         return
-    await _run_job(job_id)
+    await _start_job(job_id)
 
 
 async def wait_for_job(job_id: str, timeout: float = 300) -> dict:

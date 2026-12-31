@@ -1,5 +1,6 @@
 import html
 import logging
+import os
 import pathlib
 import re
 from typing import List, Optional
@@ -742,13 +743,32 @@ def _passage_snippet(content: str, hits: List[tuple]) -> str:
     return ''.join(parts)
 
 
-def find_passages(highlighted: str, limit: int = DOC_SECTION_MATCHES_DEFAULT) -> tuple[List[dict], int]:
+# A matched word is a form of the search word it shares at least this many first characters with.
+DOC_WORD_FORM_PREFIX = 3
+
+
+def _searched_word(matched: str, words) -> str:
+    """The word of a search which `matched` is a form of (the index matches "departments" for "department"), or
+    `matched` itself.  It is the search word which shares the most first characters with it."""
+    best, best_size = matched, 0
+    for word in words:
+        size = len(os.path.commonprefix((matched, word)))
+        if size > best_size and size >= min(DOC_WORD_FORM_PREFIX, len(matched), len(word)):
+            best, best_size = word, size
+    return best
+
+
+def find_passages(highlighted: str, limit: int = DOC_SECTION_MATCHES_DEFAULT,
+                  words=None) -> tuple[List[dict], int]:
     """The passages of a text which match a search, and how many there are.  `highlighted` is the whole text
-    with every matched word between the highlight markers (FTS5 `highlight()`).
+    with every matched word between the highlight markers (FTS5 `highlight()`), `words` the lowercase words
+    searched for.
 
     Matched words close together are one passage.  Each has the `offset` of its first matched word in the text
-    (without markers) and a `snippet`.  The passages with the most different matched words are first: all the
-    words of a search together are a better match than one of them repeated.  Then they are in reading order."""
+    (without markers) and a `snippet`.  The passages with the most of the words searched for are first: all the
+    words of a search together are a better match than one of them repeated, in any of its forms.  Then they are
+    in reading order."""
+    words = words or ()
     highlighted = highlighted or ''
     # One pass over the text, which may be millions of characters and may itself have a marker in it: a start
     # marker with no end marker after it ends the scan.
@@ -775,12 +795,22 @@ def find_passages(highlighted: str, limit: int = DOC_SECTION_MATCHES_DEFAULT) ->
         else:
             passages.append([hit])
     total = len(passages)
-    passages.sort(key=lambda i: (-len({content[a:b].lower() for a, b in i}), i[0][0]))
+
+    def different_words(passage) -> int:
+        # A matched phrase is one highlight of several words.
+        matched = {j for a, b in passage for j in DOC_WORD.findall(content[a:b].lower())}
+        return len({_searched_word(j, words) for j in matched})
+
+    passages.sort(key=lambda i: (-different_words(i), i[0][0]))
     return [dict(offset=i[0][0], snippet=_passage_snippet(content, i)) for i in passages[:limit]], total
 
 
-def _section_match(row, matches_limit: int) -> dict:
-    matches, total = find_passages(row.highlighted, matches_limit)
+def _search_words(search_str: str) -> set:
+    return set(DOC_WORD.findall((search_str or '').lower()))
+
+
+def _section_match(row, matches_limit: int, words) -> dict:
+    matches, total = find_passages(row.highlighted, matches_limit, words)
     return dict(ordinal=row.ordinal, label=row.label, kind=row.kind, snippet=matches[0]['snippet'] if matches else '',
                 matches=matches, match_count=total)
 
@@ -800,7 +830,7 @@ def _search_doc_indexed_text(session: Session, file_group_id: int, search_str: s
                highlight(file_group_fts, 3, '{HIGHLIGHT_START}', '{HIGHLIGHT_END}') AS highlighted
         {where}
     '''), params).first()
-    return [_section_match(row, matches_limit)], 1
+    return [_section_match(row, matches_limit, _search_words(search_str))], 1
 
 
 def search_doc_sections(session: Session, file_group_id: int, search_str: str, limit: int = 20, offset: int = 0,
@@ -840,6 +870,7 @@ def search_doc_sections(session: Session, file_group_id: int, search_str: str, l
         ORDER BY doc_section_fts.rank ASC, ds.ordinal ASC
         LIMIT :limit OFFSET :offset
     '''), dict(params, limit=limit, offset=offset)).scalars().all()
+    words = _search_words(search_str)
     # The text of one section at a time: a section can be millions of characters, and only its passages are kept.
     sections = []
     for section_id in section_ids:
@@ -850,6 +881,6 @@ def search_doc_sections(session: Session, file_group_id: int, search_str: str, l
             JOIN doc_section ds ON ds.id = doc_section_fts.rowid
             WHERE doc_section_fts MATCH :q AND doc_section_fts.rowid = :section_id
         '''), dict(q=match, section_id=section_id)).one()
-        sections.append(_section_match(row, matches_limit))
+        sections.append(_section_match(row, matches_limit, words))
     total = session.execute(text(f'SELECT COUNT(*) {where}'), params).scalar()
     return sections, total

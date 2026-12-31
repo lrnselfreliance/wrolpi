@@ -8,6 +8,7 @@ import asyncio
 import pathlib
 import re
 import time
+import uuid
 from http import HTTPStatus
 from typing import Callable, Optional, Tuple
 from urllib.parse import urlparse
@@ -32,6 +33,10 @@ JOB_WAIT = 30
 UPLOAD_TIMEOUT = 30 * 60
 # A Worker that cannot be reached (it is restarting, the network dropped) is tried again for this long.
 UNREACHABLE_TIMEOUT = 15 * 60
+# This WROLPi's name at the Worker, which gives each of its clients a turn.  Random, and new each time this process
+# starts: it says nothing about this WROLPi, and the Worker needs it only while it holds this process's jobs.
+CLIENT_HEADER = 'X-WROLPi-Client'
+CLIENT_ID = uuid.uuid4().hex
 RETRY_SLEEP = 0.01 if PYTEST else 10
 # A model's name is put in the path of a request to the Worker.
 MODEL_PATTERN = re.compile(r'[a-z0-9][a-z0-9.-]{0,40}')
@@ -118,7 +123,8 @@ async def _http(method: str, url: str, params: dict, data, timeout: int) -> Tupl
     A redirect is never followed: a Worker does not redirect, and the server at that URL must not choose where
     this WROLPi's requests go."""
     async with aiohttp_session(timeout) as session:
-        async with session.request(method, url, params=params, data=data, allow_redirects=False) as response:
+        async with session.request(method, url, params=params, data=data, allow_redirects=False,
+                                   headers={CLIENT_HEADER: CLIENT_ID}) as response:
             if 300 <= response.status < 400:
                 return response.status, None
             return response.status, await response.json(content_type=None)

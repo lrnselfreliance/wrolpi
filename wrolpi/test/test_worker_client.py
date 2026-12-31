@@ -2,6 +2,7 @@
 Whisper: the client's requests are passed to its app, so both sides of the protocol are tested together."""
 import asyncio
 import json
+import re
 import uuid
 from http import HTTPStatus
 
@@ -330,3 +331,31 @@ async def test_cancelled_transcribe_cancels_the_workers_job(worker_service, audi
     with pytest.raises(asyncio.CancelledError):
         await task
     assert job.status == 'cancelled'
+
+
+@pytest.mark.asyncio
+async def test_requests_name_this_wrolpi(async_client, test_wrolpi_config):
+    """Every request carries this WROLPi's name at the Worker, which is how the Worker gives each WROLPi a turn."""
+    seen = []
+
+    async def handler(request):
+        seen.append(request.headers.get(worker_client.CLIENT_HEADER))
+        return web.json_response({'ready': True})
+
+    app = web.Application()
+    app.router.add_get('/status', handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, '127.0.0.1', 0)
+    await site.start()
+    try:
+        port = site._server.sockets[0].getsockname()[1]
+        get_wrolpi_config().worker_url = f'http://127.0.0.1:{port}'
+        await worker_client.get_worker_status()
+        await worker_client.get_worker_status()
+    finally:
+        await runner.cleanup()
+
+    # The same name each time, and one the Worker accepts.
+    assert seen == [worker_client.CLIENT_ID] * 2
+    assert re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', worker_client.CLIENT_ID)

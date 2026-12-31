@@ -641,3 +641,103 @@ def test_is_enabled_without_the_controllers_config(tmp_path):
     assert is_enabled(tmp_path / 'controller.yaml') is False
     # Run by hand, with no Controller: always on.
     assert is_enabled(None) is True
+
+
+async def test_clients_take_turns(queue, runner):
+    """One client's many jobs do not hold up another client's job: the clients take turns."""
+    runner.release.set()
+    a = [await queue.submit('whisper', dict(model='small'), f'a{i}'.encode(), client='a') for i in range(4)]
+    b = [await queue.submit('whisper', dict(model='small'), f'b{i}'.encode(), client='b') for i in range(2)]
+    c = [await queue.submit('whisper', dict(model='small'), b'c0', client='c')]
+
+    expected = [a[0], b[0], c[0], a[1], b[1], a[2], a[3]]
+    assert queue.queued == expected
+    # The position a client is told is its place in that order.
+    assert [queue.position(i) for i in expected] == list(range(7))
+    assert queue.position(c[0]) == 2
+
+    while await queue.run_next():
+        pass
+    assert runner.started == [i.id for i in expected]
+
+
+async def test_client_that_waited_longest_goes_first(queue, runner):
+    """A client that just had a job run waits for the others, even when its next job is the oldest."""
+    runner.release.set()
+    a0 = await queue.submit('whisper', dict(model='small'), b'a0', client='a')
+    a1 = await queue.submit('whisper', dict(model='small'), b'a1', client='a')
+    assert await queue.run_next() is a0
+
+    # b arrives after a's second job, and is next: a has had a turn.
+    b0 = await queue.submit('whisper', dict(model='small'), b'b0', client='b')
+    a2 = await queue.submit('whisper', dict(model='small'), b'a2', client='a')
+    assert queue.queued == [b0, a1, a2]
+    assert await queue.run_next() is b0
+
+    # Both have had a turn; a's was longer ago.
+    b1 = await queue.submit('whisper', dict(model='small'), b'b1', client='b')
+    assert queue.queued == [a1, b1, a2]
+    while await queue.run_next():
+        pass
+    assert runner.started == [i.id for i in (a0, b0, a1, b1, a2)]
+
+
+async def test_position_with_a_running_job_of_another_client(queue, runner):
+    a0 = await queue.submit('whisper', dict(model='small'), b'a0', client='a')
+    a1 = await queue.submit('whisper', dict(model='small'), b'a1', client='a')
+    task = asyncio.ensure_future(queue.run_next())
+    await asyncio.sleep(0.01)
+    b0 = await queue.submit('whisper', dict(model='small'), b'b0', client='b')
+    # One job is running, then b's (its first turn), then a's second.
+    assert queue.position(a0) is None
+    assert queue.position(b0) == 1 and queue.position(a1) == 2
+    runner.release.set()
+    await task
+
+
+async def test_shared_job_keeps_its_first_client(queue, runner):
+    """The same job sent by a second client is the first client's job: it is not queued twice, or moved."""
+    job = await queue.submit('whisper', dict(model='small'), b'audio', client='a')
+    assert await queue.submit('whisper', dict(model='small'), b'audio', client='b') is job
+    assert job.client == 'a' and queue.queued == [job]
+
+
+async def test_turns_of_departed_clients_are_forgotten(queue, runner, monkeypatch):
+    """Clients are not remembered forever: a WROLPi has a new name each time it restarts."""
+    runner.release.set()
+    for i in range(3):
+        await queue.submit('whisper', dict(model='small'), f'{i}'.encode(), client=f'client {i}')
+    while await queue.run_next():
+        pass
+    assert set(queue._turns) == {'client 0', 'client 1', 'client 2'}
+
+    monkeypatch.setattr('worker.jobs.RESULT_TTL', -1)
+    job = await queue.submit('whisper', dict(model='small'), b'new', client='new')  # Prunes the finished jobs.
+    assert await queue.run_next() is job
+    assert set(queue._turns) == {'new'}
+
+
+async def test_whisper_jobs_take_turns_by_client(app, worker, runner, tmp_path):
+    """A WROLPi names itself in a header; the Worker gives each name a turn."""
+    download(tmp_path / 'models', 'small')
+
+    async def send(audio: bytes, client: str = None) -> dict:
+        headers = {'X-WROLPi-Client': client} if client else {}
+        _, resp = await app.asgi_client.post('/jobs/whisper?model=small', content=audio, headers=headers)
+        assert resp.status == 200, resp.json
+        return resp.json
+
+    first, second, third = await send(b'1', 'alpha'), await send(b'2', 'alpha'), await send(b'3', 'alpha')
+    other = await send(b'4', 'beta')
+    assert (first['position'], second['position'], third['position'], other['position']) == (0, 1, 2, 1)
+    assert [i.client for i in worker.queue.queued] == ['alpha', 'beta', 'alpha', 'alpha']
+
+    # The position of a job that was overtaken is told to its client the next time it asks.
+    _, resp = await app.asgi_client.get(f'/jobs/{second["id"]}')
+    assert resp.json['position'] == 2
+
+    # A name the Worker does not accept is not used: the client is known by its address, as one without a name is.
+    unnamed, invalid = await send(b'5'), await send(b'6', 'not a name!')
+    jobs = worker.queue.jobs
+    assert jobs[unnamed['id']].client == jobs[invalid['id']].client
+    assert jobs[invalid['id']].client not in ('', 'not a name!', 'alpha', 'beta')

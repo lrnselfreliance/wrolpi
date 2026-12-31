@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import pathlib
+import re
 from collections import deque
 from http import HTTPStatus
 from typing import Callable, Optional, Sequence
@@ -30,6 +31,9 @@ logger = logging.getLogger(__name__)
 MAX_WAIT = 60
 # An hour of the audio a WROLPi sends is about 11 MB.
 MAX_UPLOAD = 1024 ** 3
+# The header in which a WROLPi names itself, so the WROLPi that share this Worker take turns (see `worker.jobs`).
+CLIENT_HEADER = 'X-WROLPi-Client'
+CLIENT_PATTERN = re.compile(r'[A-Za-z0-9_.-]{1,64}')
 
 
 class Worker:
@@ -125,6 +129,17 @@ class Worker:
         return dict(model=job.params['model'])
 
 
+def client_of(request: Request) -> str:
+    """Which client sent a request: the name it gave itself, or else its address.
+
+    Only used to share the queue fairly.  An address alone can be shared by several WROLPi (behind NAT, or as
+    Docker forwards them), which would then share one turn."""
+    name = request.headers.get(CLIENT_HEADER) or ''
+    if CLIENT_PATTERN.fullmatch(name):
+        return name
+    return request.remote_addr or request.ip or ''
+
+
 def error(message: str, status: HTTPStatus = HTTPStatus.BAD_REQUEST):
     return response.json(dict(error=message), status=status)
 
@@ -165,14 +180,14 @@ def create_app(worker: Worker, name: str = 'wrolpi_worker') -> Sanic:
         if not is_downloaded(worker.models, model):
             return error(f'The {model} model has not been downloaded to this Worker.', HTTPStatus.CONFLICT)
         params = dict(model=model, language=request.args.get('language') or None)
-        job = await worker.queue.submit('whisper', params, request.body)
+        job = await worker.queue.submit('whisper', params, request.body, client=client_of(request))
         return response.json(worker.queue.describe(job))
 
     @app.post('/models/<model>/download')
-    async def download(_: Request, model: str):
+    async def download(request: Request, model: str):
         if model not in MODELS:
             return error(f'Unknown model: {model}.  The models are: {", ".join(MODELS)}')
-        job = await worker.queue.submit('download', dict(model=model))
+        job = await worker.queue.submit('download', dict(model=model), client=client_of(request))
         return response.json(worker.queue.describe(job))
 
     @app.get('/jobs/<job_id>')

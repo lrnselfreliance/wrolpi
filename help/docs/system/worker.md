@@ -31,7 +31,9 @@ The Worker is off until you turn it on.
 > Without a GPU, start them as usual (`docker compose up -d`).
 
 > Open that WROLPi's [Controller](../controller/index.md) page, find **worker** in the Services list, and click
-> **Start**.
+> its **Start** button (the green one).
+
+![The worker in the Controller's Services list, with its Start button](worker-controller-start.png)
 
 The Worker stays on after a restart of the containers, until you click **Stop**.
 
@@ -39,6 +41,8 @@ The Worker stays on after a restart of the containers, until you click **Stop**.
 
 > On each WROLPi that should use the Worker, click **Admin**, then **Settings**. In the **Worker** section, enter
 > the Worker's address, for example `http://192.168.0.10:8090`, and click **Save**.
+
+![The Worker section of Settings: the Worker URL, its state, and the Whisper models](worker-settings.png)
 
 The section then shows the Worker's state:
 

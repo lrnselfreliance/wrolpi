@@ -1,3 +1,0 @@
-[submodule "docker/help/wrolpi-help"]
-	path = docker/help/wrolpi-help
-	url = https://github.com/wrolpi/wrolpi-help.git

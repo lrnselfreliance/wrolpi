@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Installs the WROLPi MCP server (https://github.com/wrolpi/mcp) into /opt/wrolpi-mcp/venv at the commit pinned in
-# scripts/wrolpi-mcp.ref, and its systemd service.  Uses the internet only when that commit is not the installed one,
-# so re-running it offline (every upgrade does) succeeds.
+# Installs the WROLPi MCP server of this repo (/opt/wrolpi/mcp) into /opt/wrolpi-mcp/venv, and its systemd service.
+# Uses the internet only when its source is not what is installed, so re-running it offline (every upgrade does)
+# succeeds.
 
 # Re-execute this script if it wasn't called with sudo.
 if [ $EUID != 0 ]; then
@@ -12,30 +12,28 @@ fi
 set -x
 set -e
 
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-REF=$(grep -v '^#' "${SCRIPT_DIR}/wrolpi-mcp.ref" | tr -d '[:space:]')
+SOURCE=/opt/wrolpi/mcp
 MCP_DIR=/opt/wrolpi-mcp
 VENV=${MCP_DIR}/venv
-PACKAGE="wrolpi-mcp @ git+https://github.com/wrolpi/mcp@${REF}"
+# The hash of the source which is installed.  Written only after pip has installed that source.
+INSTALLED=${MCP_DIR}/installed.sha256
 
-# The commit of the installed wrolpi-mcp, as pip recorded it (empty when it is not installed).
-installed_commit() {
-  ${VENV}/bin/python3 -c "import json, importlib.metadata as m; \
-print(json.loads(m.distribution('wrolpi-mcp').read_text('direct_url.json'))['vcs_info']['commit_id'])" 2>/dev/null || :
+# A hash of everything pip builds the package from.
+source_hash() {
+  (cd ${SOURCE} && find pyproject.toml README.md LICENSE wrolpi_mcp -type f ! -name '*.pyc' -print0 | sort -z |
+    xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
 }
 
 mkdir -p ${MCP_DIR}
 [ -x ${VENV}/bin/python3 ] || python3 -m venv ${VENV}
-if [ "$(installed_commit)" != "${REF}" ] || [ ! -x ${VENV}/bin/wrolpi-mcp ]; then
+HASH=$(source_hash)
+if [ "$(cat ${INSTALLED} 2>/dev/null)" != "${HASH}" ] || [ ! -x ${VENV}/bin/wrolpi-mcp ]; then
   # Its dependencies first.  Then the package itself, forced: pip keeps an installed wrolpi-mcp whose version matches
-  # the new commit's.  It is replaced only once the new commit is built, so an install that cannot reach GitHub leaves
-  # the working one.
-  ${VENV}/bin/pip3 install "${PACKAGE}"
-  ${VENV}/bin/pip3 install --force-reinstall --no-deps "${PACKAGE}"
-  if [ "$(installed_commit)" != "${REF}" ]; then
-    echo "wrolpi-mcp ${REF} was not installed" >&2
-    exit 1
-  fi
+  # the new source's.  It is replaced only once the new source is built, so an install that cannot reach the internet
+  # leaves the working one.
+  ${VENV}/bin/pip3 install ${SOURCE}
+  ${VENV}/bin/pip3 install --force-reinstall --no-deps ${SOURCE}
+  echo "${HASH}" >${INSTALLED}
   CHANGED=true
 fi
 chown -R wrolpi:wrolpi ${MCP_DIR}

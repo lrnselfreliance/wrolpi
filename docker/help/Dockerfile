@@ -2,7 +2,7 @@ FROM python:3.13-trixie
 ENV DOCKER=true
 WORKDIR /opt/wrolpi-help
 
-COPY docker/help/wrolpi-help /opt/wrolpi-help
+COPY help /opt/wrolpi-help
 RUN pip3 install -r /opt/wrolpi-help/requirements.txt
 
 ENTRYPOINT ["mkdocs"]

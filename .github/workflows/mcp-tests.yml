@@ -1,0 +1,35 @@
+name: MCP Tests
+
+# The WROLPi MCP server (mcp/) has its own dependencies and its own tests.
+on:
+  push:
+    branches: [master, feature/*]
+  pull_request:
+
+jobs:
+  mcp-tests:
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: mcp
+
+    strategy:
+      matrix:
+        # Bookworm ships 3.11, Trixie ships 3.13.
+        python-version: ['3.11', '3.13']
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Run pytest
+        run: uv run pytest -v

@@ -716,7 +716,6 @@ def read_doc_sections(session: Session, file_group_id: int, ordinal: int,
 
 # The markers around each matched word in a snippet.
 HIGHLIGHT_START, HIGHLIGHT_END = '[[WROLPI_HL]]', '[[/WROLPI_HL]]'
-HIGHLIGHTED = re.compile(re.escape(HIGHLIGHT_START) + '(.*?)' + re.escape(HIGHLIGHT_END), re.DOTALL)
 # Matched words this many characters or less after the first of a passage are in that passage.
 DOC_MATCH_PASSAGE_SIZE = 200
 # The characters of text given before and after the matched words of a passage.
@@ -750,15 +749,23 @@ def find_passages(highlighted: str, limit: int = DOC_SECTION_MATCHES_DEFAULT) ->
     Matched words close together are one passage.  Each has the `offset` of its first matched word in the text
     (without markers) and a `snippet`.  The passages with the most different matched words are first: all the
     words of a search together are a better match than one of them repeated.  Then they are in reading order."""
-    parts = HIGHLIGHTED.split(highlighted or '')
-    # `parts` alternates the text between matches with the matched words.
-    hits, position = [], 0
-    for index, part in enumerate(parts):
-        if index % 2:
-            hits.append((position, position + len(part)))
-        position += len(part)
+    highlighted = highlighted or ''
+    # One pass over the text, which may be millions of characters and may itself have a marker in it: a start
+    # marker with no end marker after it ends the scan.
+    parts, hits, size, position = [], [], 0, 0
+    while (start := highlighted.find(HIGHLIGHT_START, position)) != -1:
+        end = highlighted.find(HIGHLIGHT_END, start)
+        if end == -1:
+            break
+        before, hit = highlighted[position:start], highlighted[start + len(HIGHLIGHT_START):end]
+        size += len(before)
+        hits.append((size, size + len(hit)))
+        size += len(hit)
+        parts.extend((before, hit))
+        position = end + len(HIGHLIGHT_END)
     if not hits:
         return [], 0
+    parts.append(highlighted[position:])
     content = ''.join(parts)
 
     passages = [[hits[0]]]
@@ -782,15 +789,18 @@ def _search_doc_indexed_text(session: Session, file_group_id: int, search_str: s
                              matches_limit: int = DOC_SECTION_MATCHES_DEFAULT) -> tuple[List[dict], int]:
     """Search the one `text` section of a Doc without sections: the text its FileGroup was indexed with."""
     match = fts.translate_websearch(search_str, ('d_text',))
+    where = 'FROM file_group_fts WHERE file_group_fts MATCH :q AND rowid = :file_group_id'
+    params = dict(q=match, file_group_id=file_group_id)
+    if session.execute(text(f'SELECT 1 {where}'), params).first() is None:
+        return [], 0
+    if offset:
+        return [], 1
     row = session.execute(text(f'''
         SELECT 0 AS ordinal, NULL AS label, '{TEXT_SECTION_KIND}' AS kind,
                highlight(file_group_fts, 3, '{HIGHLIGHT_START}', '{HIGHLIGHT_END}') AS highlighted
-        FROM file_group_fts
-        WHERE file_group_fts MATCH :q AND rowid = :file_group_id
-    '''), dict(q=match, file_group_id=file_group_id)).first()
-    if row is None:
-        return [], 0
-    return ([] if offset else [_section_match(row, matches_limit)]), 1
+        {where}
+    '''), params).first()
+    return [_section_match(row, matches_limit)], 1
 
 
 def search_doc_sections(session: Session, file_group_id: int, search_str: str, limit: int = 20, offset: int = 0,
@@ -824,13 +834,22 @@ def search_doc_sections(session: Session, file_group_id: int, search_str: str, l
           AND doc_section_fts.rowid BETWEEN :first_id AND :last_id
           AND ds.doc_id = :doc_id
     '''
-    rows = session.execute(text(f'''
-        SELECT ds.ordinal AS ordinal, ds.label AS label, ds.kind AS kind,
-               highlight(doc_section_fts, 0, '{HIGHLIGHT_START}', '{HIGHLIGHT_END}') AS highlighted
+    section_ids = session.execute(text(f'''
+        SELECT ds.id
         {where}
         ORDER BY doc_section_fts.rank ASC, ds.ordinal ASC
         LIMIT :limit OFFSET :offset
-    '''), dict(params, limit=limit, offset=offset)).fetchall()
-    sections = [_section_match(i, matches_limit) for i in rows]
+    '''), dict(params, limit=limit, offset=offset)).scalars().all()
+    # The text of one section at a time: a section can be millions of characters, and only its passages are kept.
+    sections = []
+    for section_id in section_ids:
+        row = session.execute(text(f'''
+            SELECT ds.ordinal AS ordinal, ds.label AS label, ds.kind AS kind,
+                   highlight(doc_section_fts, 0, '{HIGHLIGHT_START}', '{HIGHLIGHT_END}') AS highlighted
+            FROM doc_section_fts
+            JOIN doc_section ds ON ds.id = doc_section_fts.rowid
+            WHERE doc_section_fts MATCH :q AND doc_section_fts.rowid = :section_id
+        '''), dict(q=match, section_id=section_id)).one()
+        sections.append(_section_match(row, matches_limit))
     total = session.execute(text(f'SELECT COUNT(*) {where}'), params).scalar()
     return sections, total

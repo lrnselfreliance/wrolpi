@@ -1079,6 +1079,20 @@ class DownloadManager:
         else:
             session.flush([download])
 
+        # A Collection's config lists its Downloads.  Creating one from the download form attaches it
+        # to a Collection, so save that Collection's config the same way editing a Download does.
+        if download.collection_id:
+            kinds = collection_kinds(download)
+            if 'channel' in kinds:
+                from modules.videos.lib import save_channels_config
+                save_channels_config.activate_switch()
+            if 'domain' in kinds:
+                from modules.archive.lib import save_domains_config
+                save_domains_config.activate_switch()
+            if 'repo' in kinds:
+                from modules.repos.lib import save_repos_config
+                save_repos_config.activate_switch()
+
         return download
 
     def update_download(self, session: Session, id_: int, url: str, downloader: str,

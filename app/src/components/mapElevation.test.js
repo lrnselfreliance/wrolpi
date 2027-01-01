@@ -98,6 +98,56 @@ describe('elevationAt', () => {
         expect(empty).toHaveBeenCalled();
     });
 
+    test('a tile which is not an image is passed over for the coarser tile over it', async () => {
+        // A terrain file still being downloaded has its size, and nothing yet where its deepest tiles are.
+        const getZxy = jest.fn(async (z) => ({data: z >= 7 ? 'zeros' : 'bytes'}));
+        openTerrainFiles.mockResolvedValue([file({...WORLD, maxZoom: 8}, getZxy)]);
+        decodeTile.mockImplementation(async (data) => {
+            if (data === 'zeros') throw new Error('The source image could not be decoded.');
+            return image([[1234]]);
+        });
+        expect(await elevationAt(-60.5, -30.5)).toBe(1234);
+        expect(getZxy.mock.calls.map(c => c[0])).toEqual([8, 7, 6]);
+    });
+
+    test('a tile which is not an image is not read again for the next point in it', async () => {
+        const getZxy = jest.fn(async (z) => ({data: z >= 8 ? 'zeros' : 'bytes'}));
+        openTerrainFiles.mockResolvedValue([file({...WORLD, maxZoom: 8}, getZxy)]);
+        decodeTile.mockImplementation(async (data) => {
+            if (data === 'zeros') throw new Error('The source image could not be decoded.');
+            return image([[55]]);
+        });
+        expect(await elevationAt(70.5, -40.5)).toBe(55);
+        expect(await elevationAt(70.51, -40.51)).toBe(55);
+        // The cursor asks many times a second: each tile was asked for once.
+        expect(getZxy).toHaveBeenCalledTimes(2);
+    });
+
+    test('a tile which could not be fetched is asked for again', async () => {
+        const getZxy = jest.fn()
+            .mockRejectedValueOnce(new Error('offline'))
+            .mockResolvedValue({data: 'bytes'});
+        openTerrainFiles.mockResolvedValue([file({...WORLD, minZoom: 3, maxZoom: 3}, getZxy)]);
+        decodeTile.mockResolvedValue(image([[9]]));
+        expect(await elevationAt(100.5, 50.5)).toBeNull();
+        expect(await elevationAt(100.5, 50.5)).toBe(9);
+    });
+
+    test('a coarse file which can be read is used before a fine one is read coarser than it', async () => {
+        const broken = jest.fn(async () => ({data: 'zeros'}));
+        const whole = jest.fn(async () => ({data: 'bytes'}));
+        openTerrainFiles.mockResolvedValue([
+            file({...WORLD, maxZoom: 6}, broken), file({...WORLD, maxZoom: 5}, whole),
+        ]);
+        decodeTile.mockImplementation(async (data) => {
+            if (data === 'zeros') throw new Error('The source image could not be decoded.');
+            return image([[321]]);
+        });
+        expect(await elevationAt(-130.5, 10.5)).toBe(321);
+        expect(broken.mock.calls.map(c => c[0])).toEqual([6, 5]);
+        expect(whole.mock.calls.map(c => c[0])).toEqual([5]);
+    });
+
     test('is not known when the files cannot be read, and they are not asked for again at once', async () => {
         const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
         try {

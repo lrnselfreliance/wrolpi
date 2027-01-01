@@ -455,6 +455,7 @@ export function FileBrowser() {
         <FilesRefreshButton paths={selectedPaths} showLabel={showLabels}/>
         <APIButton
             icon='trash'
+            aria-label='Delete'
             role='danger'
             confirmContent='Are you sure you want to delete these files?'
             confirmButton='Delete'
@@ -462,7 +463,7 @@ export function FileBrowser() {
             disabled={selectedPathsCount === 0}
             obeyWROLMode={true}
         >{label('Delete')}</APIButton>
-        <Button icon={IconCursorText}
+        <Button aria-label='Rename' icon={IconCursorText}
                 color='yellow'
                 onClick={() => setRenameOpen(true)}
                 disabled={wrolModeEnabled || selectedPathsCount !== 1}
@@ -475,7 +476,7 @@ export function FileBrowser() {
                 path={selectedPaths[0]}
                 onSubmit={afterRename}
             /> : null}
-        <Button icon={IconArrowsMove}
+        <Button aria-label='Move' icon={IconArrowsMove}
                 color='teal'
                 disabled={wrolModeEnabled || selectedPathsCount === 0}
                 onClick={() => setMoveOpen(true)}
@@ -486,7 +487,7 @@ export function FileBrowser() {
                        paths={selectedPaths}
                        onSubmit={reset}
             /> : null}
-        <Button icon='share'
+        <Button aria-label='Share' icon='share'
                 color='violet'
                 onClick={() => setShareOpen(true)}
                 disabled={wrolModeEnabled || selectedPathsCount !== 1}
@@ -495,6 +496,7 @@ export function FileBrowser() {
             <ShareTorrentModal open={shareOpen} onClose={() => setShareOpen(false)} path={selectedPaths[0]}/> : null}
         <Button
             color='blue'
+            aria-label='New folder'
             onClick={() => setMakeDirectoryOpen(true)}
             disabled={wrolModeEnabled}
             style={{paddingLeft: '1em', paddingRight: showLabels ? '1em' : '0.8em'}}
@@ -514,6 +516,7 @@ export function FileBrowser() {
         />
         <Button
             icon='upload'
+            aria-label='Upload'
             color='green'
             disabled={wrolModeEnabled || (selectedPathsCount > 0 && !singleDirectorySelected)}
             onClick={() => setUploadOpen(true)}
@@ -527,6 +530,7 @@ export function FileBrowser() {
         <Button
             color='grey'
             icon={isDirectoryIgnored ? 'eye' : 'eye slash'}
+            aria-label={isDirectoryIgnored ? 'Unignore' : 'Ignore'}
             disabled={!singleDirectorySelected || wrolModeEnabled}
             onClick={() => setIgnoreDirectoryOpen(true)}
         >{label(isDirectoryIgnored ? 'Unignore' : 'Ignore')}</Button>
@@ -540,6 +544,7 @@ export function FileBrowser() {
         <Button
             color='violet'
             icon={IconTags}
+            aria-label='Tag'
             disabled={selectedPathsCount === 0}
             onClick={() => setBulkTagOpen(true)}
         >{label('Tag')}</Button>

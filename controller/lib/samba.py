@@ -31,8 +31,9 @@ logger = logging.getLogger(__name__)
 #
 # Share name must be alphanumeric with hyphens, underscores, or spaces.
 SHARE_NAME_RE = re.compile(r'\w[\w -]*')
-# Sections that are not shares to smbd.
-RESERVED_SHARE_NAMES = frozenset({'global', 'homes', 'printers'})
+# Sections that are not shares to smbd.  smbd compares a section name to these ignoring case and whitespace
+# ("Glo bals" is the global section), and a share is compared the same way.
+RESERVED_SHARE_NAMES = frozenset({'global', 'globals', 'homes', 'printers'})
 
 
 def _one_line_error(value) -> str | None:
@@ -41,7 +42,8 @@ def _one_line_error(value) -> str | None:
         return 'must be text'
     if any(not i.isprintable() for i in value):
         return 'must not contain line breaks or control characters'
-    if value.endswith('\\'):
+    # smbd also continues a line that ends with a backslash and then spaces.
+    if value.rstrip().endswith('\\'):
         return 'must not end with a backslash'
     return None
 
@@ -50,7 +52,7 @@ def _validate_share_name(name) -> str | None:
     """Returns error message or None."""
     if not isinstance(name, str) or not SHARE_NAME_RE.fullmatch(name):
         return 'Share name must be alphanumeric (hyphens/underscores/spaces allowed)'
-    if name.lower() in RESERVED_SHARE_NAMES:
+    if ''.join(name.split()).lower() in RESERVED_SHARE_NAMES:
         return f'Share name is reserved: {name}'
     return None
 

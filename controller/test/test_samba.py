@@ -335,8 +335,11 @@ SHARE_INJECTIONS = [
     "x\rroot preexec = /bin/touch /tmp/marker",
     "x\x0bpath = /",
     "x\x00",
-    # A trailing backslash joins the next line (the path of the share) to this one.
+    # A trailing backslash joins the next line (the path of the share) to this one; so does a backslash
+    # followed by spaces.
     "x\\",
+    "x\\ ",
+    "x\\   ",
 ]
 
 
@@ -367,6 +370,14 @@ class TestShareValidation:
         "GLOBAL",
         "homes",
         "printers",
+        # smbd compares section names ignoring case and whitespace, and "globals" is the global section too.
+        "globals",
+        "Globals",
+        "glo bal",
+        "g l o b a l s",
+        "global ",
+        "home s",
+        "Print ers",
     ])
     def test_add_share_rejects_name(self, reset_runtime_config, tmp_path, name):
         with mock.patch("controller.lib.samba.get_media_directory", return_value=tmp_path), \
@@ -405,6 +416,10 @@ class TestShareValidation:
     ] + [
         {"name": "x\n[global]\n   root preexec = /bin/touch /tmp/marker", "path": "/media/wrolpi/videos"},
         {"name": "global", "path": "/media/wrolpi/videos"},
+        {"name": "globals", "path": "/media/wrolpi/videos", "read_only": False},
+        {"name": "Glo bals", "path": "/media/wrolpi/videos", "read_only": False},
+        {"name": "print ers", "path": "/media/wrolpi/videos"},
+        {"name": "Bad", "path": "/media/wrolpi/videos\\  "},
         {"name": "Bad", "path": "/media/wrolpi/videos\n   root preexec = /bin/touch /tmp/marker"},
         {"name": "Bad", "path": "/media/wrolpi/videos\\"},
         # smbd replaces %-variables in a path; %U is text the client sends.

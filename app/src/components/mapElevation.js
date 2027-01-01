@@ -1,14 +1,15 @@
 import {decodeTile, openTerrainFiles} from "./falloutTerrain";
 
 // How high the ground is at a point of the map, read from the terrain files the user has downloaded
-// (terrarium elevation tiles).  It is as fine as the file: the terrain file WROLPi offers has a
-// sample every few hundred meters, so a summit or a ravine between two samples is not in it.
+// (terrarium elevation tiles).  It is as fine as the deepest tile which can be read: the terrain
+// file WROLPi offers has a sample every few hundred meters, so a summit or a ravine between two
+// samples is not in it.
 
 // No terrain file is read deeper than this: deeper tiles are of less ground than a measured point
 // is placed to.
 const DEEPEST_ZOOM = 13;
 // The tiles kept once read: a measurement is of a few places, each asked of many times (the cursor).
-const MOST_TILES_KEPT = 24;
+const MOST_TILES_KEPT = 32;
 
 // Terrarium: meters = R * 256 + G + B / 256 - 32768.
 export function terrariumMeters(r, g, b) {
@@ -52,6 +53,10 @@ let filesFailedAt = null;
 // The tiles read, and those being read: {key: Promise of the tile's pixels, or of null}.
 const tiles = new Map();
 
+// The pixels of a tile of a terrain file, or null when the file has no such tile, or has one which
+// is not an image (a file still being downloaded has its size, and nothing yet where some of its
+// tiles are).  Such a tile is kept as it is, and not read again for every point in it; a tile
+// which could not be fetched is asked for again the next time.
 function readTile(index, file, z, x, y) {
     const key = `${index}/${z}/${x}/${y}`;
     let tile = tiles.get(key);
@@ -59,10 +64,14 @@ function readTile(index, file, z, x, y) {
         // The tile asked for last is the last to be let go.
         tiles.delete(key);
     } else {
-        tile = file.getZxy(z, x, y)
-            .then(found => (found?.data ? decodeTile(found.data) : null))
-            .catch(() => {
-                // A tile which could not be read is asked for again the next time.
+        tile = file.getZxy(z, x, y).then(
+            found => (found?.data
+                ? decodeTile(found.data).catch((e) => {
+                    console.debug(`Terrain tile ${z}/${x}/${y} is not an image:`, e);
+                    return null;
+                })
+                : null),
+            () => {
                 tiles.delete(key);
                 return null;
             });
@@ -72,8 +81,8 @@ function readTile(index, file, z, x, y) {
     return tile;
 }
 
-// The elevation (m above sea level) of the ground at `lon`, `lat`, from the finest terrain file
-// which has it; null where no file does, and where none could be read.
+// The elevation (m above sea level) of the ground at `lon`, `lat`, from the deepest tile over it
+// which can be read, of any terrain file; null where no file has one, and where none could be read.
 export async function elevationAt(lon, lat) {
     if (!Number.isFinite(lon) || !Number.isFinite(lat) || Math.abs(lat) > 85) return null;
     if (filesFailedAt !== null && Date.now() - filesFailedAt < RETRY_FILES_AFTER_MS) return null;
@@ -88,12 +97,18 @@ export async function elevationAt(lon, lat) {
     }
     try {
         const wrapped = ((((lon + 180) % 360) + 360) % 360) - 180;
-        for (let index = 0; index < files.length; index++) {
-            const {tiles: file, header} = files[index];
+        // Every zoom of every file which covers the point, deepest first; the finer file first
+        // among those of one zoom.
+        const tries = [];
+        files.forEach(({tiles: file, header}, index) => {
             if (wrapped < header.minLon || wrapped > header.maxLon || lat < header.minLat || lat > header.maxLat) {
-                continue;
+                return;
             }
-            const z = Math.min(header.maxZoom, DEEPEST_ZOOM);
+            const shallowest = Number.isInteger(header.minZoom) ? header.minZoom : 0;
+            for (let z = Math.min(header.maxZoom, DEEPEST_ZOOM); z >= shallowest; z--) tries.push({index, file, z});
+        });
+        tries.sort((a, b) => b.z - a.z || a.index - b.index);
+        for (const {index, file, z} of tries) {
             const {x, y, fx, fy} = tilePosition(wrapped, lat, z);
             const image = await readTile(index, file, z, x, y);
             if (!image) continue;

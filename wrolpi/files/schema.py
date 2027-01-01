@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import List, Optional, Union
 
 from wrolpi.errors import ValidationError
 
@@ -18,7 +18,7 @@ class FileRequest:
 @dataclass
 class FileProgressRequest:
     file: str
-    progress: float
+    progress: Union[float, int]
     position: Optional[dict] = None
     final: bool = False
 

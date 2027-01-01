@@ -517,3 +517,33 @@ async def test_remove_unknown_item(async_client, test_session):
     cid = response.json['collection']['id']
     _, response = await async_client.delete(f'/api/collections/{cid}/items/99999')
     assert response.status_code == HTTPStatus.NOT_FOUND
+
+
+@pytest.mark.asyncio
+async def test_playlist_total_size_sums_file_items(async_client, test_session, test_directory):
+    """A playlist's total_size is the size of its file items."""
+    from wrolpi.files.models import FileGroup
+
+    _, response = await async_client.post('/api/collections', json={'name': 'Sized'})
+    cid = response.json['collection']['id']
+
+    path = test_directory / 'guide.pdf'
+    content = b'%PDF-1.4 test content'
+    path.write_bytes(content)
+    fg = FileGroup.from_paths(test_session, path)
+    test_session.commit()
+    assert fg.size == len(content)
+
+    with production_like_sessions(test_session):
+        _, response = await async_client.post(f'/api/collections/{cid}/items', json={
+            'item_kind': 'file', 'file_group_id': fg.id})
+        assert response.status_code == HTTPStatus.CREATED, response.json
+
+        _, response = await async_client.get(f'/api/collections/{cid}')
+        assert response.status_code == HTTPStatus.OK, response.json
+        assert response.json['collection']['total_size'] == len(content)
+
+        _, response = await async_client.get('/api/collections?kind=playlist')
+        assert response.status_code == HTTPStatus.OK, response.json
+        listed = [c for c in response.json['collections'] if c['id'] == cid][0]
+        assert listed['total_size'] == len(content)

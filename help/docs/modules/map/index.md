@@ -48,6 +48,42 @@ Right-click (or long-press on mobile) anywhere on the map to open the context me
   you clicked already chosen.
 - **Add Pin Here** — Place a named pin at that location. In nuclear mode this is **Add Target Here**,
   which adds a [fallout target](fallout.md#targets).
+- **Measure distance from here** — Start [measuring a distance](#measuring-distances) at that location.
+
+### Measuring Distances
+
+Measure how far apart places are, in a straight line:
+
+1. Right-click (or long-press on mobile) where the measurement starts and choose
+   **Measure distance from here**. A pin's popup also has a **Measure distance** button, which
+   measures from (or to) the pin itself.
+2. Right-click (or long-press) somewhere else and choose **Measure distance to here**. A line is
+   drawn between the two points, labeled with its length.
+3. Repeat to add more points. Each leg is labeled with its own length, and the panel at the bottom
+   of the map shows the total.
+
+![Measuring a distance, with the elevation of each point](map-measure-distance.png)
+
+With a mouse, a dashed line follows the cursor from the last point, and a note under the cursor
+shows how far away it is. Click **Done** (or press Escape) to stop following the cursor and keep
+the measurement on the map. **Undo** removes the last point, and **Clear** (or **Clear measurement**
+in the context menu) removes the measurement.
+
+Distances are shown in the map's units: switch between **Metric** and **Imperial** under **Layers**.
+A distance is measured along the curve of the Earth (a great circle), so a long line appears curved
+on the map. It is not the distance along roads or trails.
+
+#### Elevation
+
+When you have downloaded a terrain map, each measured point shows its elevation, each leg shows how
+much higher (`+`) or lower (`-`) its end is than its start, and the panel shows the change from the
+first point to the last.
+
+Elevations are only as detailed as your terrain map. The standard terrain map has one sample every
+few hundred meters, so a narrow summit or ravine may be missed, and the change shown is between the
+points only: it is not the total climb along the way.
+
+A measurement is not saved: it is gone when you leave the map.
 
 ### Sharing Coordinates
 

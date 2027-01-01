@@ -58,6 +58,7 @@ import FalloutPanel, {targetsUnsaved, WeaponPicker, withSavedTargets, withWeapon
 import MapSpeciesPanel, {RANGE_LAYERS, SPECIES_LAYER_PREFIX} from "./MapSpeciesPanel";
 import {DEFAULT_WEAPON} from "../map-shared/fallout/targets.js";
 import {contourInterval, contourThresholds, DEFAULT_TERRAIN_MAX_ZOOM, terrainMaxZoom} from "../map-shared/terrain.js";
+import MapMeasure, {MEASURE_LAYER_PREFIX} from "./MapMeasure";
 import {quadAt} from "./mapQuads";
 import {formatLatLon, parseCoordinates} from "./mapCoordinates";
 import {
@@ -103,7 +104,7 @@ maplibregl.addProtocol("pmtiles", protocol.tile);
 // Planet overview blob — provides global basemap at zoom 0-6.
 const MAP_OVERVIEW_URL = "/blobs/map-overview.pmtiles";
 // Layers the app draws over the map (a quadrangle being chosen, a species' range), which an exported map leaves out.
-const APP_LAYER_PREFIXES = [QUAD_LAYER_PREFIX, SPECIES_LAYER_PREFIX];
+const APP_LAYER_PREFIXES = [QUAD_LAYER_PREFIX, SPECIES_LAYER_PREFIX, MEASURE_LAYER_PREFIX];
 
 // Layers to skip from non-primary sources (they would paint over the primary source's content).
 const SKIP_SECONDARY = new Set(["background", "earth"]);
@@ -767,6 +768,9 @@ export default function MapViewer() {
     const [placingTarget, setPlacingTarget] = useState(false);
     const placingTargetRef = useRef(false);
     const pinsVisibleRef = useRef(true);
+    // A distance being measured: the points chosen ([{lon, lat}], in order), and whether the mouse is
+    // followed as the point not yet chosen.
+    const [measure, setMeasure] = useState({points: [], following: false});
     // Choosing a quadrangle to export: null, or {quad} (the quadrangle to start with, if any).  While
     // choosing, a click on the map chooses, so the ref tells the map's own click handlers to stand by.
     const [pickingQuad, setPickingQuad] = useState(null);
@@ -1352,6 +1356,7 @@ export default function MapViewer() {
                 `<div style="font-size:13px">` +
                 `<strong>${escapeHtml(pin.label || "Pin")}</strong><br/>` +
                 `<small>${pin.lat.toFixed(4)}, ${pin.lon.toFixed(4)}</small><br/>` +
+                popupButton(`window.__measureMapPin(${pin.lat},${pin.lon})`, "Measure distance", "#1c7ed6") + " " +
                 popupButton(`window.__deleteMapPin(${pin.id})`, "Delete", "red") +
                 `</div>`
             );
@@ -1463,6 +1468,27 @@ export default function MapViewer() {
         return () => { delete window.__deleteMapPin; };
     }, [loadPins]);
 
+    // A point of the measurement: its first, or the end of another leg.
+    const addMeasurePoint = useCallback((lon, lat) => {
+        setMeasure(was => ({points: [...was.points, {lon, lat}], following: true}));
+    }, []);
+    const handleMeasureUndo = useCallback(() => {
+        setMeasure(was => ({points: was.points.slice(0, -1), following: was.points.length > 1 && was.following}));
+    }, []);
+    const handleMeasureDone = useCallback(() => setMeasure(was => ({...was, following: false})), []);
+    const handleMeasureClear = useCallback(() => setMeasure({points: [], following: false}), []);
+
+    // Global callback for a pin's "Measure distance" button: the pin itself is the point measured.
+    useEffect(() => {
+        window.__measureMapPin = (lat, lon) => {
+            for (const m of markersRef.current) {
+                if (m.getPopup()?.isOpen()) m.togglePopup();
+            }
+            addMeasurePoint(lon, lat);
+        };
+        return () => { delete window.__measureMapPin; };
+    }, [addMeasurePoint]);
+
     // The saved targets, when nuclear mode is first used.
     useEffect(() => {
         if (!nuclear) return;
@@ -1483,6 +1509,12 @@ export default function MapViewer() {
         setAddingPin({lat: contextMenu.lat, lon: contextMenu.lon, kind: nuclear ? "target" : "pin"});
         setContextMenu(null);
     }, [contextMenu, nuclear]);
+
+    const handleMeasure = useCallback(() => {
+        if (!contextMenu) return;
+        addMeasurePoint(contextMenu.lon, contextMenu.lat);
+        setContextMenu(null);
+    }, [contextMenu, addMeasurePoint]);
 
     const handleSolar = useCallback(() => {
         if (!contextMenu) return;
@@ -1599,6 +1631,25 @@ export default function MapViewer() {
                 style={{padding: "0.5rem 0.75rem", cursor: "pointer", userSelect: "none"}}
                 onMouseEnter={e => e.target.style.background = "var(--head)"}
                 onMouseLeave={e => e.target.style.background = "transparent"}
+                onClick={handleMeasure}
+            >
+                {measure.points.length ? "Measure distance to here" : "Measure distance from here"}
+            </div>
+            {measure.points.length > 0 && <div
+                style={{padding: "0.5rem 0.75rem", cursor: "pointer", userSelect: "none"}}
+                onMouseEnter={e => e.target.style.background = "var(--head)"}
+                onMouseLeave={e => e.target.style.background = "transparent"}
+                onClick={() => {
+                    handleMeasureClear();
+                    setContextMenu(null);
+                }}
+            >
+                Clear measurement
+            </div>}
+            <div
+                style={{padding: "0.5rem 0.75rem", cursor: "pointer", userSelect: "none"}}
+                onMouseEnter={e => e.target.style.background = "var(--head)"}
+                onMouseLeave={e => e.target.style.background = "transparent"}
                 onClick={handleSolar}
             >
                 Calculate Solar Performance
@@ -1628,6 +1679,15 @@ export default function MapViewer() {
                 setExportError(null);
                 setPickingQuad(null);
             }}
+        />}
+        {mapReady && measure.points.length > 0 && <MapMeasure
+            map={mapRef.current}
+            points={measure.points}
+            scaleUnit={scaleUnit}
+            following={measure.following}
+            onUndo={handleMeasureUndo}
+            onDone={handleMeasureDone}
+            onClear={handleMeasureClear}
         />}
         {mapReady && nuclear && falloutOpen && <FalloutPanel
             map={mapRef.current}

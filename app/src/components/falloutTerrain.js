@@ -27,7 +27,8 @@ function tileY(lat, z) {
     return Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * 2 ** z);
 }
 
-async function decodeTile(data) {
+// The pixels of a terrain tile as it is stored (an image).
+export async function decodeTile(data) {
     const bitmap = await createImageBitmap(new Blob([data]));
     const canvas = document.createElement("canvas");
     canvas.width = bitmap.width;
@@ -40,7 +41,7 @@ async function decodeTile(data) {
 let terrainFiles = null;
 
 // The terrain files, finest first: [{tiles (PMTiles), header}].
-async function openTerrainFiles() {
+export async function openTerrainFiles() {
     if (terrainFiles) return terrainFiles;
     const data = await getMapFiles();
     const files = (data?.files || []).filter((f) => f.kind === "terrain");

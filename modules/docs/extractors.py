@@ -10,6 +10,7 @@ import pytz
 
 from wrolpi import dates
 from wrolpi.common import truncate_generator_bytes, truncate_object_bytes, get_html_soup
+from wrolpi.errors import InvalidDatetime
 from wrolpi.files.indexers import Indexer
 from wrolpi.files.models import FileGroup
 from wrolpi.vars import FILE_MAX_PDF_SIZE, FILE_MAX_TEXT_SIZE
@@ -161,6 +162,21 @@ def _resolve_spine_labels(hrefs, href_to_label: dict) -> list:
     return labels
 
 
+def _epub_published_date(book):
+    date_values = [value for value, _ in book.get_metadata('DC', 'date')]
+    date_values.extend(value for value, attrs in book.get_metadata('OPF', 'meta')
+                       if attrs.get('property') == 'dcterms:modified')
+    for value in date_values:
+        if not value or not value.strip():
+            continue
+        try:
+            parsed = dates.strpdate(value.strip())
+        except InvalidDatetime:
+            continue
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=pytz.UTC)
+    return None
+
+
 def extract_epub(path: pathlib.Path) -> DocMetadata:
     """Extract metadata from an EPUB file using ebooklib."""
     if ebooklib is None or epub is None:
@@ -188,6 +204,8 @@ def extract_epub(path: pathlib.Path) -> DocMetadata:
             metadata.description = metadata.description or value['description'][0][0]
         if 'subject' in value:
             metadata.subject = metadata.subject or value['subject'][0][0]
+
+    metadata.published_date = _epub_published_date(book)
 
     # Build a map of spine-item href -> chapter label from the TOC, if available.
     href_to_label = {}

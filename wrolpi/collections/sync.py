@@ -227,6 +227,16 @@ def cleanup_playlist_directory(directory: pathlib.Path):
         logger.warning(f'Keeping abandoned playlist directory with remaining files: {directory}')
 
 
+def _write_stub_if_changed(path: pathlib.Path, content: str):
+    """Write a playlist stub only when it is missing or its content would change."""
+    try:
+        if path.is_file() and path.read_text() == content:
+            return
+    except (OSError, UnicodeDecodeError):
+        pass
+    path.write_text(content)
+
+
 def _sync_one_playlist(playlists_directory: pathlib.Path, collection) -> pathlib.Path:
     """Materialize a single playlist's items into its subdirectory.  Returns the subdir."""
     directory = _playlist_subdir(playlists_directory, collection)
@@ -244,12 +254,12 @@ def _sync_one_playlist(playlists_directory: pathlib.Path, collection) -> pathlib
                 desired.add(name)
         elif item.item_kind == 'zim':
             name = f'{prefix}{escape_file_name(_item_title(item))}.html'
-            (directory / name).write_text(_stub_html(_item_title(item),
-                                                      _zim_entry_url(item.zim_id, item.zim_entry)))
+            _write_stub_if_changed(directory / name, _stub_html(_item_title(item),
+                                                                _zim_entry_url(item.zim_id, item.zim_entry)))
             desired.add(name)
         elif item.item_kind == 'url':
             name = f'{prefix}{escape_file_name(_item_title(item))}.html'
-            (directory / name).write_text(_stub_html(_item_title(item), item.url))
+            _write_stub_if_changed(directory / name, _stub_html(_item_title(item), item.url))
             desired.add(name)
 
     # Remove our previously-managed files that are no longer wanted (safely; only NNNN_ files).

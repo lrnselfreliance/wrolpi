@@ -249,3 +249,28 @@ def test_cleanup_playlist_directory(test_session, test_directory):
     cleanup_playlist_directory(custom2)
     assert (custom2 / 'keep.txt').is_file()
     assert custom2.is_dir()
+
+
+def test_sync_does_not_rewrite_unchanged_stubs(test_session, test_directory):
+    """A second sync leaves an unchanged url stub alone, and rewrites it when its content changes."""
+    import os
+
+    collection = _make_playlist(test_session, 'Links')
+    item = collection.add_url(test_session, 'https://example.com/a', title='Example')
+    test_session.commit()
+
+    sync_playlists_directory()
+    stub = get_playlists_directory() / 'Links' / '0001_Example.html'
+    assert stub.is_file()
+    old = 1_600_000_000
+    os.utime(stub, (old, old))
+
+    sync_playlists_directory()
+    assert int(stub.stat().st_mtime) == old, 'unchanged stub should not be rewritten'
+
+    item.title = 'Renamed'
+    test_session.commit()
+    sync_playlists_directory()
+    renamed = get_playlists_directory() / 'Links' / '0001_Renamed.html'
+    assert renamed.is_file()
+    assert 'Renamed' in renamed.read_text()

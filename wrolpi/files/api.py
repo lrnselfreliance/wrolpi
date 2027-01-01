@@ -264,6 +264,8 @@ async def post_create_directory(_: Request, body: schema.Directory):
         path.mkdir()
     except FileExistsError:
         raise FileConflict(f'{path} already exists')
+    except FileNotFoundError as e:
+        raise UnknownDirectory(f'Cannot create directory {path} because its parent does not exist') from e
 
     file_worker.queue_refresh([path])
 

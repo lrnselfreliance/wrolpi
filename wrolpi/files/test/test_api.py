@@ -1232,6 +1232,13 @@ async def test_directory_crud(test_session, async_client, test_directory, assert
     assert (test_directory / 'foo/bar').is_dir()
     assert_directories({'foo', 'foo/bar'})
 
+    # Cannot create below a directory that does not exist.
+    content = dict(path='missing/bar')
+    request, response = await async_client.post('/api/files/directory', content=json.dumps(content))
+    assert response.status_code == HTTPStatus.NOT_FOUND
+    assert response.json['code'] == 'UNKNOWN_DIRECTORY'
+    assert not (test_directory / 'missing').exists()
+
     # Create a file to be deleted.
     (test_directory / 'foo/bar/asdf.txt').write_text('asdf')
 

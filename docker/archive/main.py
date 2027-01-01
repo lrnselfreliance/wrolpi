@@ -20,6 +20,7 @@ import tempfile
 import traceback
 import zipfile
 from json import JSONDecodeError
+from urllib.parse import urlsplit
 
 from sanic import Sanic, response
 from sanic.request import Request
@@ -107,13 +108,31 @@ async def index(_):
     return response.html(index_html)
 
 
-async def check_output(cmd, always_log_stderr: bool = False, cwd=None, timeout: float = None):
+def is_http_url(url) -> bool:
+    """Only an http(s) URL may be given to a command.  Anything else could be read as an option by the
+    command (a leading dash), or as a local file by the browser."""
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    return parsed.scheme in ('http', 'https') and bool(parsed.netloc)
+
+
+async def check_output(cmd: tuple, always_log_stderr: bool = False, cwd=None, timeout: float = None,
+                       env: dict = None):
+    """Run a command, return (stdout, stderr, return_code).
+
+    The command is never run by a shell: each item of `cmd` is one argument of the program, whatever
+    characters it contains.  A URL or path from a request must only reach a program this way."""
+    cmd = tuple(str(i) for i in cmd)
     proc = None
     try:
         # start_new_session so the whole process group can be killed; single-file does not close
         # the browser it spawns.
-        proc = await asyncio.create_subprocess_shell(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd,
-                                                     start_new_session=True)
+        proc = await asyncio.create_subprocess_exec(*cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd,
+                                                    env=env, start_new_session=True)
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         if always_log_stderr is True or proc.returncode != 0:
             # Always log when requested, or when the call failed.
@@ -142,16 +161,17 @@ async def run_single_file(input_url: str, output_path: pathlib.Path, compress: b
 
     single-file writes the result to a file; Deno >= 2.3 truncates large --dump-content output
     at exit, which corrupted compressed (ZIP) singlefiles."""
-    cmd = f'WROLPI_BROWSER={BROWSER_EXEC}' \
-          f' {DENO_PATH} run --node-modules-dir=manual' \
-          ' --allow-read --allow-write --allow-net --allow-env --allow-run' \
-          f' {SINGLEFILE_PATH}' \
-          f' --browser-executable-path {BROWSER_WRAPPER}' \
-          f'{" --compress-content " if compress else ""}' \
-          f' "{input_url}"' \
-          f' "{output_path}"'
+    cmd = (str(DENO_PATH), 'run', '--node-modules-dir=manual',
+           '--allow-read', '--allow-write', '--allow-net', '--allow-env', '--allow-run',
+           str(SINGLEFILE_PATH),
+           '--browser-executable-path', str(BROWSER_WRAPPER),
+           *(('--compress-content',) if compress else ()),
+           input_url,
+           str(output_path),
+           )
+    env = {**os.environ, 'WROLPI_BROWSER': str(BROWSER_EXEC)}
     logger.debug(f'archive cmd: {cmd}')
-    stdout, stderr, return_code = await check_output(cmd, always_log_stderr=True, timeout=3 * 60)
+    stdout, stderr, return_code = await check_output(cmd, always_log_stderr=True, timeout=3 * 60, env=env)
     output = output_path.read_bytes() if output_path.is_file() else b''
     return return_code, output, stderr
 
@@ -230,7 +250,7 @@ async def extract_readability(path: str, url: str) -> dict:
     html, data_uri_payloads = strip_data_uris(pathlib.Path(path).read_bytes())
     path = pathlib.Path(path).with_name('readability-input.html')
     path.write_bytes(html)
-    cmd = f'readability-extractor {path} "{url}"'
+    cmd = ('readability-extractor', str(path), url)
     logger.debug(f'readability cmd: {cmd}')
     stdout, stderr, return_code = await check_output(cmd, timeout=3 * 60)
     try:
@@ -243,13 +263,14 @@ async def extract_readability(path: str, url: str) -> dict:
 
 
 async def take_screenshot(url: str) -> bytes:
-    cmd = f'{BROWSER_EXEC}' \
-          ' --headless' \
-          ' --disable-gpu' \
-          ' --no-sandbox' \
-          ' --screenshot' \
-          ' --window-size=1280x720' \
-          f' "{url}"'
+    cmd = (str(BROWSER_EXEC),
+           '--headless',
+           '--disable-gpu',
+           '--no-sandbox',
+           '--screenshot',
+           '--window-size=1280x720',
+           url,
+           )
     logger.debug(f'Screenshot cmd: {cmd}')
     with tempfile.TemporaryDirectory() as tmp_dir:
         try:
@@ -336,7 +357,7 @@ async def post_screenshot(request: Request):
                 logger.error(f'Failed to take screenshot of {extractable}', exc_info=e)
 
             # Fall back to URL if local screenshot failed
-            if not screenshot:
+            if not screenshot and is_http_url(url):
                 logger.warning(f'Failed to screenshot local singlefile, attempting to screenshot URL: {url}')
                 try:
                     screenshot = await take_screenshot(url)
@@ -363,6 +384,9 @@ async def post_screenshot(request: Request):
 @app.post('/json')
 async def post_archive(request: Request):
     url = request.json['url']
+    if not is_http_url(url):
+        logger.error(f'Refusing to archive a URL that is not http(s): {url!r}')
+        return response.json({'error': f'Refusing to archive, URL must be http or https: {url!r}'}, status=400)
 
     try:
         # May have been passed the singlefile contents, do the extractions and return.

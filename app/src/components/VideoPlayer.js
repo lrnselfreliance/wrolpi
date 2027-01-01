@@ -198,33 +198,45 @@ export const Comments = ({comments, video}) => {
         return <NoComments video={video}/>
     }
 
-    comments.sort((a, b) => {
-        // Treat undefined like_count as 0
-        const likeA = a.like_count ?? 0;
-        const likeB = b.like_count ?? 0;
+    const sortedComments = [...comments].sort((a, b) => (b.like_count ?? 0) - (a.like_count ?? 0));
+    const rootComments = sortedComments.filter(i => i.parent === 'root');
 
-        // For descending order
-        return likeB - likeA;
+    // Group once, then walk each thread iteratively so replies to replies are not lost.
+    // Flatten replies below their root in timestamp order to avoid unbounded indentation.
+    const groupedByParent = new Map();
+    sortedComments.forEach(comment => {
+        if (!groupedByParent.has(comment.parent)) {
+            groupedByParent.set(comment.parent, []);
+        }
+        groupedByParent.get(comment.parent).push(comment);
     });
 
-    const rootComments = comments.filter(i => i['parent'] === 'root');
-
-    // Comments are in an array, convert it to a dict, grouped by their parent.
-    const groupedByParent = {};
-    comments.forEach(obj => {
-        if (!groupedByParent[obj.parent]) {
-            groupedByParent[obj.parent] = [];
+    const threadReplies = root => {
+        const childrenOf = comment => comment.id == null || comment.id === 'root'
+            ? [] : (groupedByParent.get(comment.id) ?? []);
+        const pending = [...childrenOf(root)];
+        // Duplicate or missing IDs can occur in imported metadata. Keep the records
+        // themselves distinct while preventing malformed parent links from looping.
+        const seen = new Set([root]);
+        const expandedIds = new Set([root.id]);
+        const replies = [];
+        for (let index = 0; index < pending.length; index++) {
+            const reply = pending[index];
+            if (seen.has(reply)) continue;
+            seen.add(reply);
+            replies.push(reply);
+            if (!expandedIds.has(reply.id)) {
+                expandedIds.add(reply.id);
+                for (const child of childrenOf(reply)) {
+                    pending.push(child);
+                }
+            }
         }
-        groupedByParent[obj.parent].push(obj);
-    })
-    // Sort replies to each parent by the time they were created.
-    comments.forEach(obj => {
-        const children = groupedByParent[obj.parent];
-        groupedByParent[obj.parent] = _.sortBy(children, ['timestamp']);
-    })
+        return _.sortBy(replies, ['timestamp']);
+    };
 
     return <div>
-        {rootComments.map((i, key) => <VideoComment key={key} comment={i} children={groupedByParent[i.id]}/>)}
+        {rootComments.map((i, key) => <VideoComment key={key} comment={i} children={threadReplies(i)}/>)}
     </div>
 }
 

@@ -102,6 +102,7 @@
     "@babel/traverse": "7.29.0",
     "@babel/types": "7.29.0",
     "fork-ts-checker-webpack-plugin": "^6.5.3",
+    "websocket-driver": "0.8.3",
     "react-scripts": {
       "typescript": "$typescript"
     }

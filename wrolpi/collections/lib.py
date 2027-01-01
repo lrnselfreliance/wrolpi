@@ -164,6 +164,22 @@ def get_collections(session: Session, kind: Optional[str] = None) -> List[dict]:
 
         generic_stats_map = {s.collection_id: s.item_count for s in generic_stats}
 
+    playlist_size_map = {}
+    playlist_ids = [c.id for c in collections if c.kind == 'playlist']
+    if playlist_ids:
+        from .models import CollectionItem
+        from wrolpi.files.models import FileGroup
+        rows = session.query(
+            CollectionItem.collection_id,
+            func.coalesce(func.sum(FileGroup.size), 0),
+        ).join(
+            FileGroup, FileGroup.id == CollectionItem.file_group_id,
+        ).filter(
+            CollectionItem.collection_id.in_(playlist_ids),
+            CollectionItem.item_kind == 'file',
+        ).group_by(CollectionItem.collection_id).all()
+        playlist_size_map = {cid: int(size or 0) for cid, size in rows}
+
     # Convert to JSON and merge batch statistics
     result = []
     for collection in collections:
@@ -204,10 +220,25 @@ def get_collections(session: Session, kind: Optional[str] = None) -> List[dict]:
         else:
             # Generic collections (author, subject, etc.): use actual CollectionItem count.
             data['item_count'] = generic_stats_map.get(collection.id, 0)
+            if collection.kind == 'playlist':
+                data['total_size'] = playlist_size_map.get(collection.id, 0)
 
         result.append(data)
 
     return result
+
+
+def _playlist_total_size(session: Session, collection_id: int) -> int:
+    """Sum the sizes of a playlist's file items."""
+    from .models import CollectionItem
+    from wrolpi.files.models import FileGroup
+    size = session.query(func.coalesce(func.sum(FileGroup.size), 0)).join(
+        CollectionItem, CollectionItem.file_group_id == FileGroup.id,
+    ).filter(
+        CollectionItem.collection_id == collection_id,
+        CollectionItem.item_kind == 'file',
+    ).scalar()
+    return int(size or 0)
 
 
 def get_collection_with_stats(session: Session, collection_id: int) -> dict:
@@ -282,6 +313,7 @@ def get_collection_with_stats(session: Session, collection_id: int) -> dict:
             items = session.query(CollectionItem).options(*CollectionItem.json_options()) \
                 .filter(CollectionItem.collection_id == collection_id).order_by(CollectionItem.position)
             data['items'] = [item.dict() for item in items]
+            data['total_size'] = _playlist_total_size(session, collection_id)
 
     return data
 

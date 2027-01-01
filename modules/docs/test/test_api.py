@@ -62,6 +62,20 @@ async def test_get_doc(async_client, test_session, test_directory, example_epub,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('query', ['', '?skip_viewed=true'])
+async def test_get_missing_doc(async_client, query):
+    """An old link to a missing Doc is a normal 404, even when recording views."""
+    with patch('wrolpi.api_utils.logger.error') as log_error:
+        _, response = await async_client.get(f'/api/docs/123456{query}')
+
+    assert response.status_code == HTTPStatus.NOT_FOUND
+    assert response.json['code'] == 'UNKNOWN_DOC'
+    assert response.json['message'] == 'The document could not be found.'
+    assert response.json['error'] == 'Doc with file_group_id 123456 not found'
+    log_error.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_get_doc_marks_viewed(async_client, test_session, doc_factory):
     """Getting a doc marks it viewed, unless skip_viewed is requested."""
     doc = doc_factory()

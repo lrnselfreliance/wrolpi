@@ -30,7 +30,7 @@ from typing import Optional
 from controller.lib.fstab_yaml import DEFAULT_PATH as DEFAULT_FSTAB_PATH
 from controller.lib.fstab_yaml import FstabEntry, FstabFile, load as load_fstab
 from controller.lib.mount_executor import MountExecutor
-from controller.lib.mount_spec import validate_mount_spec
+from controller.lib.mount_spec import validate_mount_point, validate_mount_spec
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +149,7 @@ class Reconciler:
             return "mount point outside /media/"
         # fstab.yaml is a file on the drive; its values are checked like those of a request.
         try:
+            validate_mount_point(entry.mount_point)
             validate_mount_spec(entry.device, entry.fstype, entry.options or "defaults")
         except ValueError as e:
             return str(e)

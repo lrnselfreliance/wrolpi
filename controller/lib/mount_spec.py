@@ -8,9 +8,11 @@ request, or from a config file on the drive (fstab.yaml, controller.yaml).  Ever
 * the device names a block device, so a file or a directory cannot be mounted;
 * the filesystem type is a disk filesystem, so mount(8) does not run a helper program or reach a server;
 * the options do not change what kind of mount this is;
+* the mount point is under /media, also after `..` and links are followed (mount(8) follows them);
 * no value holds whitespace, so one value cannot become a second field or line of /etc/fstab.
 """
 
+import os
 import re
 
 # Filesystems of a drive.  Network filesystems and FUSE types are left out on purpose: mount(8) runs a helper
@@ -72,6 +74,35 @@ FORBIDDEN_OPTIONS = frozenset({
     "unbindable",
     "runbindable",
 })
+
+
+MOUNT_ROOT = "/media"
+
+
+def _is_under_mount_root(path: str) -> bool:
+    return path == MOUNT_ROOT or path.startswith(MOUNT_ROOT + "/")
+
+
+def validate_mount_point(mount_point: str) -> None:
+    """Raise ValueError unless `mount_point` is a directory under /media to mount a drive on.
+
+    mount(8) follows `..` and links in a mount point, and the media directory can be written to by more
+    than root: the path is checked as given and again with its links resolved."""
+    if not isinstance(mount_point, str) or not mount_point:
+        raise ValueError("Mount point is required")
+    if any(not i.isprintable() for i in mount_point):
+        raise ValueError(f"Mount point must not contain line breaks or control characters: {mount_point!r}")
+    if not _is_under_mount_root(mount_point):
+        raise ValueError(
+            f"Mount point must be under /media, got: {mount_point}. "
+            "Mounting to other locations is not allowed."
+        )
+    parts = mount_point.split("/")
+    if ".." in parts or "." in parts:
+        raise ValueError(f"Mount point must not contain . or .. : {mount_point}")
+    resolved = os.path.realpath(mount_point)
+    if not _is_under_mount_root(resolved):
+        raise ValueError(f"Mount point must be under /media, but {mount_point} leads to {resolved}")
 
 
 def validate_device(device: str) -> None:

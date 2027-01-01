@@ -331,14 +331,14 @@ async def disk_unmount(request: UnmountRequest):
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
 
-    try:
-        validate_mount_point(request.mount_point)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
     # The direct-umount paths below run as root, so be strict about what
     # we will pass to umount(8): a normalized path strictly under /media/.
     normalized = os.path.normpath(request.mount_point)
+    try:
+        validate_mount_point(normalized)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
     if not normalized.startswith("/media/"):
         raise HTTPException(
             status_code=400,

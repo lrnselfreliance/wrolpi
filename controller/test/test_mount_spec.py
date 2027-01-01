@@ -8,7 +8,13 @@ from controller.lib.disks import mount_drive
 from controller.lib.fstab import add_fstab_entry
 from controller.lib.fstab_yaml import FstabEntry, FstabFile
 from controller.lib.mount_executor import FakeMountExecutor, SubprocessMountExecutor
-from controller.lib.mount_spec import validate_device, validate_fstype, validate_mount_spec, validate_options
+from controller.lib.mount_spec import (
+    validate_device,
+    validate_fstype,
+    validate_mount_point,
+    validate_mount_spec,
+    validate_options,
+)
 from controller.lib.reconciler import Reconciler
 from controller.test.test_disks_api import disks_env  # noqa: F401  (fixture)
 
@@ -258,3 +264,79 @@ def test_api_refuses_an_invalid_spec(test_client, disks_env, path, mount_point, 
     m_persist.assert_not_called()
     assert disks_env["fake"].current_mount_points() == set()
     assert fstab_yaml.load(disks_env["fstab_path"]).mounts == []
+
+
+BAD_MOUNT_POINTS = [
+    "",
+    "/",
+    "/etc",
+    "/mnt/usb",
+    "media/wrolpi/usb",
+    # Only starts like /media.
+    "/mediaX",
+    "/media2/usb",
+    # mount(8) follows `..`.
+    "/media/../etc",
+    "/media/wrolpi/../../etc",
+    "/media/wrolpi/usb/../../../etc",
+    "/media/./../etc",
+    "/media/wrolpi/..",
+    "/media/wrolpi\n/etc",
+]
+
+
+@pytest.mark.parametrize("mount_point", ["/media", "/media/wrolpi", "/media/wrolpi/usb", "/media/wrolpi/My Drive",
+                                         "/media/wrolpi/usb/", "/media/usb..backup"])
+def test_validate_mount_point_accepts(mount_point):
+    validate_mount_point(mount_point)
+
+
+@pytest.mark.parametrize("mount_point", BAD_MOUNT_POINTS + [None])
+def test_validate_mount_point_rejects(mount_point):
+    with pytest.raises(ValueError):
+        validate_mount_point(mount_point)
+
+
+def test_validate_mount_point_follows_links(tmp_path, monkeypatch):
+    """A link under the mount root that leads out of it is refused: mount(8) would mount on its target."""
+    root = tmp_path / "media"
+    (root / "wrolpi").mkdir(parents=True)
+    outside = tmp_path / "etc"
+    outside.mkdir()
+    (root / "wrolpi" / "escape").symlink_to(outside)
+    (root / "wrolpi" / "inside").symlink_to(root / "wrolpi")
+    monkeypatch.setattr("controller.lib.mount_spec.MOUNT_ROOT", str(root.resolve()))
+    base = root.resolve() / "wrolpi"
+
+    validate_mount_point(str(base / "usb"))
+    validate_mount_point(str(base / "inside" / "usb"))
+    for mount_point in (base / "escape", base / "escape" / "ssh"):
+        with pytest.raises(ValueError):
+            validate_mount_point(str(mount_point))
+
+
+@pytest.mark.parametrize("mount_point", [i for i in BAD_MOUNT_POINTS if i])
+def test_nothing_is_mounted_on_an_invalid_mount_point(tmp_path, mount_point):
+    """mount_drive, the executor and the reconciler each refuse a mount point that is not under /media."""
+    with mock.patch("controller.lib.disks.is_docker_mode", return_value=False), \
+            mock.patch("pathlib.Path.mkdir") as mkdir, \
+            mock.patch("subprocess.run") as run:
+        assert mount_drive("/dev/sda1", mount_point, fstype="ext4")["success"] is False
+        assert SubprocessMountExecutor().mount("/dev/sda1", mount_point, "ext4", "defaults").ok is False
+    run.assert_not_called()
+    mkdir.assert_not_called()
+
+    fstab_path = tmp_path / "fstab.yaml"
+    fstab_yaml.save(FstabFile(mounts=[
+        FstabEntry("UUID=bad", mount_point, "ext4", "defaults"),
+        FstabEntry("UUID=good", "/media/wrolpi/good", "ext4", "defaults"),
+    ]), fstab_path)
+    executor = FakeMountExecutor()
+    with mock.patch("controller.lib.reconciler.Reconciler._ensure_dir") as ensure_dir:
+        result = Reconciler(executor=executor, fstab_path=fstab_path, managed_path=tmp_path / "managed",
+                            wrolpi_uid=1001, wrolpi_gid=1001).apply()
+    assert [i for i, _ in result.skipped] == [mount_point]
+    assert result.mounted == ["/media/wrolpi/good"]
+    assert executor.current_mount_points() == {"/media/wrolpi/good"}
+    # No directory is made for the refused mount point.
+    ensure_dir.assert_called_once_with("/media/wrolpi/good")

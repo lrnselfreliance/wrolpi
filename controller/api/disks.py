@@ -50,6 +50,7 @@ from controller.lib.mount_executor import (
     MountExecutor,
     SubprocessMountExecutor,
 )
+from controller.lib.mount_spec import validate_fstab_field, validate_mount_spec
 from controller.lib.reconciler import RESERVED_MOUNT_POINTS
 from controller.lib.smart import (
     build_smart_stats,
@@ -203,6 +204,9 @@ async def disk_mount(request: MountRequest):
 
     try:
         validate_mount_point(request.mount_point)
+        validate_fstab_field(request.mount_point)
+        # Refused here so an entry that can never be mounted is not saved to fstab.yaml.
+        validate_mount_spec(request.device, request.fstype or "auto", request.options or "defaults")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -432,6 +436,8 @@ async def add_fstab(request: FstabRequest):
 
     try:
         validate_mount_point(request.mount_point)
+        validate_fstab_field(request.mount_point)
+        validate_mount_spec(request.device, request.fstype, request.options or "defaults")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

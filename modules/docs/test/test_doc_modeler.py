@@ -354,6 +354,32 @@ async def test_doc_modeler_validates_subject(async_client, test_session, test_di
 
 
 @pytest.mark.asyncio
+async def test_doc_modeler_prose_subject(async_client, test_session, test_directory, refresh_files):
+    """The abstract of a PDF, in its Subject field, is its description rather than a Subject."""
+    import pymupdf
+    from modules.docs.models import Doc
+    from wrolpi.collections.models import Collection
+    from wrolpi.db import get_db_session
+
+    abstract = 'We describe a method to purify water; it needs only sand.\n' \
+               'It was tested in several climates, for two years, and by many people.\n' \
+               'The results show that the water is safe to drink, and that the filter can be built by one person.'
+    for name, subject in (('abstract.pdf', abstract), ('subject.pdf', 'water purification')):
+        with pymupdf.open() as pdf:
+            pdf.new_page().insert_text((72, 72), 'Water')
+            pdf.set_metadata({'subject': subject})
+            pdf.save(test_directory / name)
+    await refresh_files()
+
+    with get_db_session() as session:
+        names = [name for name, in session.query(Collection.name).filter_by(kind='subject')]
+        assert names == ['Water Purification']
+        docs = {doc.file_group.primary_path.name: doc for doc in session.query(Doc)}
+        assert (docs['abstract.pdf'].subject, docs['abstract.pdf'].description) == (None, abstract)
+        assert (docs['subject.pdf'].subject, docs['subject.pdf'].description) == ('water purification', None)
+
+
+@pytest.mark.asyncio
 async def test_doc_modeler_discover_local_cover(test_session, test_directory, example_epub, image_bytes_factory,
                                                 refresh_files):
     """A cover file near the eBook is discovered."""

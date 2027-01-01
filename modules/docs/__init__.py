@@ -16,7 +16,7 @@ from wrolpi.jobs import PENDING, RUNNING, enqueue_job, get_current_job, get_jobs
 from wrolpi.vars import FILE_MAX_TEXT_SIZE
 from .extractors import extract_metadata
 from .lib import get_or_create_subject_collection, get_or_create_author_collection, is_valid_author, split_authors, \
-    normalize_author, normalize_subject, split_subjects, is_valid_subject, discover_calibre_cover, \
+    normalize_author, normalize_subject, split_subjects, is_valid_subject, is_prose_subject, discover_calibre_cover, \
     text_with_missing_words, index_missing_words
 from .models import Doc, DocSection, DOC_MIMETYPES, COMIC_BOOK_SUFFIXES, EPUB_MIMETYPE, MOBI_MIMETYPE
 
@@ -176,6 +176,11 @@ def _model_doc(file_group: FileGroup, session: Session) -> Doc:
 
     if metadata.published_date:
         file_group.published_datetime = metadata.published_date
+
+    # Some files have their abstract as the Subject.  It describes the document, it is not a subject.
+    if is_prose_subject(metadata.subject):
+        metadata.description = metadata.description or metadata.subject
+        metadata.subject = None
 
     # Update Doc-specific fields.
     doc.publisher = metadata.publisher

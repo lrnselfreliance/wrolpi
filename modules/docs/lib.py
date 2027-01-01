@@ -59,6 +59,15 @@ NUMERIC_CODE_PATTERN = re.compile(r'^\d[\d\-/]*$')
 # Matches date strings like "14 June 2006".
 DATE_STRING_PATTERN = re.compile(r'^\d{1,2}\s+\w+\s+\d{4}$')
 
+# Matches the end of a sentence which is followed by another.
+SENTENCE_BREAK_PATTERN = re.compile(r'[.!?]\s+[^\W\d_]')
+
+# A longer subject is not a subject heading.
+MAX_SUBJECT_LENGTH = 150
+
+# A subject heading with periods in it can have this many words, more are sentences.
+MAX_HEADING_WORDS = 12
+
 # Matches HTML entities like &bull; or &amp;
 HTML_ENTITY_PATTERN = re.compile(r'&\w+;')
 
@@ -112,14 +121,12 @@ def normalize_subject(subject: str) -> Optional[str]:
     # Decode HTML entities.
     subject = html.unescape(subject)
 
+    # A name never contains line breaks or runs of spaces.
+    subject = ' '.join(subject.split())
+
     # Title-case for consistent casing.
     subject = subject.title()
 
-    # Truncate to 150 chars.
-    if len(subject) > 150:
-        subject = subject[:150]
-
-    subject = subject.strip()
     return subject if subject else None
 
 
@@ -161,7 +168,7 @@ def is_valid_subject(subject: str) -> bool:
     subject = subject.strip()
     if len(subject) < 2:
         return False
-    if len(subject) > 150:
+    if len(subject) > MAX_SUBJECT_LENGTH:
         return False
     if subject.lower() in JUNK_SUBJECTS:
         return False
@@ -203,6 +210,20 @@ def split_subjects(subject_str: str) -> List[str]:
     # Split on semicolons and bare commas (comma NOT followed by a space).
     subjects = SUBJECT_SPLIT_PATTERN.split(subject_str)
     return [s.strip() for s in subjects if s.strip()]
+
+
+def is_prose_subject(subject_str: str) -> bool:
+    """Return True if a Subject field holds prose, like an abstract, rather than subjects.
+
+    This must be given the whole field: an abstract can contain semicolons, and its pieces may be short enough to
+    look like subjects."""
+    for subject in split_subjects(subject_str):
+        if len(subject.splitlines()) > 1 or len(subject) > MAX_SUBJECT_LENGTH:
+            return True
+        # Headings like "United States. Congress. House" have periods too, but are short.
+        if SENTENCE_BREAK_PATTERN.search(subject) and len(subject.split()) > MAX_HEADING_WORDS:
+            return True
+    return False
 
 
 def get_or_create_author_collection(session: Session, author_name: str) -> Optional[Collection]:

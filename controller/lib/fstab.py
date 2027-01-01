@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from controller.lib.disks import get_uuid, get_wrolpi_uid_gid, validate_mount_point
+from controller.lib.mount_spec import validate_fstab_field, validate_mount_spec
 from controller.lib.wrol_mode import require_normal_mode
 
 logger = logging.getLogger(__name__)
@@ -141,6 +142,9 @@ def add_fstab_entry(
     # Validate mount point
     try:
         validate_mount_point(mount_point)
+        # Each value is one field of a line of /etc/fstab.
+        validate_fstab_field(mount_point)
+        validate_mount_spec(device, fstype, options)
     except ValueError as e:
         return {"success": False, "error": str(e)}
 

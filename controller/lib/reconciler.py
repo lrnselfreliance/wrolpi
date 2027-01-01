@@ -30,10 +30,14 @@ from typing import Optional
 from controller.lib.fstab_yaml import DEFAULT_PATH as DEFAULT_FSTAB_PATH
 from controller.lib.fstab_yaml import FstabEntry, FstabFile, load as load_fstab
 from controller.lib.mount_executor import MountExecutor
+from controller.lib.mount_spec import validate_mount_point, validate_mount_spec
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_MANAGED_PATH = Path("/run/wrolpi-mounts/managed")
+
+# A mount point the reconciler manages is strictly inside this.
+MOUNT_PREFIX = "/media/"
 
 # Mount points the reconciler will never touch, even if they appear in
 # fstab.yaml: the primary mount belongs to live-boot persistence (Portable)
@@ -144,8 +148,14 @@ class Reconciler:
             return "missing required field"
         if entry.mount_point in RESERVED_MOUNT_POINTS:
             return "reserved mount point"
-        if not entry.mount_point.startswith("/media/"):
+        if not entry.mount_point.startswith(MOUNT_PREFIX):
             return "mount point outside /media/"
+        # fstab.yaml is a file on the drive; its values are checked like those of a request.
+        try:
+            validate_mount_point(entry.mount_point)
+            validate_mount_spec(entry.device, entry.fstype, entry.options or "defaults")
+        except ValueError as e:
+            return str(e)
         return None
 
     def _inject_uid_gid(self, entry: FstabEntry) -> str:

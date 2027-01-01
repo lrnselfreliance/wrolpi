@@ -22,6 +22,8 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Optional, Protocol
 
+from controller.lib.mount_spec import validate_mount_point, validate_mount_spec
+
 logger = logging.getLogger(__name__)
 
 
@@ -84,6 +86,12 @@ class SubprocessMountExecutor:
         fstype: str,
         options: str,
     ) -> MountResult:
+        # Nothing is run for a device, type or options that may not be mounted.
+        try:
+            validate_mount_point(mount_point)
+            validate_mount_spec(device, fstype, options)
+        except ValueError as e:
+            return MountResult(ok=False, error=str(e))
         # NTFS volumes are frequently left "dirty" (Windows Fast Startup, or
         # an unclean unplug), which makes the driver refuse to mount them.
         # ntfsfix -d clears the dirty flag and replays the journal; it is a

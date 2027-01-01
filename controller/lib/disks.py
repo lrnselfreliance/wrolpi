@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Optional
 
 from controller.lib.config import is_docker_mode
+from controller.lib.mount_spec import validate_mount_point as validate_mount_point_spec
+from controller.lib.mount_spec import validate_mount_spec
 
 logger = logging.getLogger(__name__)
 
@@ -129,18 +131,7 @@ def validate_mount_point(mount_point: str) -> None:
     Raises:
         ValueError: If mount point is not allowed
     """
-    import os
-
-    if not mount_point.startswith("/media"):
-        raise ValueError(
-            f"Mount point must be under /media, got: {mount_point}. "
-            "Mounting to other locations is not allowed."
-        )
-
-    # Prevent path traversal
-    normalized = os.path.normpath(mount_point)
-    if not normalized.startswith("/media"):
-        raise ValueError(f"Invalid mount point after normalization: {normalized}")
+    validate_mount_point_spec(mount_point)
 
 
 def mount_drive(
@@ -167,6 +158,8 @@ def mount_drive(
     # Validate mount point
     try:
         validate_mount_point(mount_point)
+        # Nothing is run, and no directory is made, for a device, type or options that may not be mounted.
+        validate_mount_spec(device, fstype, options)
     except ValueError as e:
         return {"success": False, "error": str(e)}
 

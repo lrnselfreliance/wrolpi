@@ -263,9 +263,9 @@ def test_archive_container_singlefile_limits():
         assert container[name] == getattr(modules.archive, name), name
 
     # The command uses the same option names as the API's command.
-    for option in ('--browser-load-max-time {SINGLEFILE_LOAD_MAX_TIME_MS}',
-                   '--browser-capture-max-time {SINGLEFILE_CAPTURE_MAX_TIME_MS}',
-                   '--settings-file "{settings_path}"',
+    for option in ("'--browser-load-max-time', str(SINGLEFILE_LOAD_MAX_TIME_MS)",
+                   "'--browser-capture-max-time', str(SINGLEFILE_CAPTURE_MAX_TIME_MS)",
+                   "'--settings-file', str(settings_path)",
                    'settings_path.write_text(json.dumps(SINGLEFILE_SETTINGS))',
                    'timeout=SINGLEFILE_TIMEOUT'):
         assert option in source, option

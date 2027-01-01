@@ -1,5 +1,8 @@
+import datetime
 import subprocess
 import sys
+import zipfile
+from types import SimpleNamespace
 
 import pytest
 from ebooklib import epub
@@ -17,6 +20,47 @@ async def test_extract_epub(test_session, test_directory, example_epub):
     assert metadata.author == 'roland'
     assert metadata.text  # Has text content.
     assert metadata.cover_bytes  # Has a cover image.
+
+
+@pytest.mark.parametrize(('publication_dates', 'modified', 'expected'), [
+    (['1998-06-01'], '2020-07-08T09:10:11Z', '1998-06-01T00:00:00+00:00'),
+    ([], '2020-07-08T09:10:11Z', '2020-07-08T09:10:11+00:00'),
+    (['2001-02-03T04:05:06-05:00'], None, '2001-02-03T04:05:06-05:00'),
+    (['invalid', '1998'], None, '1998-01-01T00:00:00+00:00'),
+    (['invalid'], '2020-07-08T09:10:11Z', '2020-07-08T09:10:11+00:00'),
+    (['invalid'], 'invalid', None),
+    ([], None, None),
+])
+def test_extract_epub_published_date(tmp_path, publication_dates, modified, expected):
+    epub_path = tmp_path / 'dates.epub'
+    date_metadata = ''.join(f'<dc:date>{value}</dc:date>' for value in publication_dates)
+    if modified:
+        date_metadata += f'<meta property="dcterms:modified">{modified}</meta>'
+    with zipfile.ZipFile(epub_path, 'w') as archive:
+        archive.writestr('mimetype', 'application/epub+zip')
+        archive.writestr('META-INF/container.xml', '''
+          <container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">
+            <rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+          </container>
+        ''')
+        archive.writestr('content.opf', f'''
+          <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+            <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+              <dc:identifier id="id">synthetic</dc:identifier>
+              <dc:title>Dates Test</dc:title>
+              <dc:language>en</dc:language>
+              {date_metadata}
+            </metadata>
+            <manifest><item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest>
+            <spine><itemref idref="chapter"/></spine>
+          </package>
+        ''')
+        archive.writestr('chapter.xhtml', '<html><body><p>Synthetic chapter.</p></body></html>')
+
+    metadata = extract_metadata(SimpleNamespace(mimetype='application/epub+zip', primary_path=epub_path))
+    assert metadata.title == 'Dates Test'
+    assert 'Synthetic chapter.' in metadata.text
+    assert metadata.published_date == (datetime.datetime.fromisoformat(expected) if expected else None)
 
 
 @pytest.mark.asyncio

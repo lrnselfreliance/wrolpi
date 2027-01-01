@@ -62,6 +62,8 @@ Measure how far apart places are, in a straight line:
 3. Repeat to add more points. Each leg is labeled with its own length, and the panel at the bottom
    of the map shows the total.
 
+![Measuring a distance, with the elevation of each point](map-measure-distance.png)
+
 With a mouse, a dashed line follows the cursor from the last point, and a note under the cursor
 shows how far away it is. Click **Done** (or press Escape) to stop following the cursor and keep
 the measurement on the map. **Undo** removes the last point, and **Clear** (or **Clear measurement**

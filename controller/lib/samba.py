@@ -25,8 +25,95 @@ from controller.lib.config import (
 
 logger = logging.getLogger(__name__)
 
+# smbd runs as root, and smb.conf can tell it to run commands (`root preexec`).  A share's name, path and
+# comment are each written to smb.conf as one value: none may hold a line break, which would start a
+# directive of its own, or end with a backslash, which joins the next line to this one.
+#
 # Share name must be alphanumeric with hyphens, underscores, or spaces.
-SHARE_NAME_RE = re.compile(r'^[\w\s-]+$')
+SHARE_NAME_RE = re.compile(r'\w[\w -]*')
+# Sections that are not shares to smbd.  smbd compares a section name to these ignoring case and whitespace
+# ("Glo bals" is the global section), and a share is compared the same way.
+RESERVED_SHARE_NAMES = frozenset({'global', 'globals', 'homes', 'printers'})
+
+
+def _one_line_error(value) -> str | None:
+    """Why `value` cannot be one value of smb.conf, or None."""
+    if not isinstance(value, str):
+        return 'must be text'
+    if any(not i.isprintable() for i in value):
+        return 'must not contain line breaks or control characters'
+    # smbd also continues a line that ends with a backslash and then spaces.
+    if value.rstrip().endswith('\\'):
+        return 'must not end with a backslash'
+    return None
+
+
+def _validate_share_name(name) -> str | None:
+    """Returns error message or None."""
+    if not isinstance(name, str) or not SHARE_NAME_RE.fullmatch(name):
+        return 'Share name must be alphanumeric (hyphens/underscores/spaces allowed)'
+    if ''.join(name.split()).lower() in RESERVED_SHARE_NAMES:
+        return f'Share name is reserved: {name}'
+    return None
+
+
+def _validate_share_comment(comment) -> str | None:
+    """Returns error message or None."""
+    if error := _one_line_error(comment):
+        return f'Share comment {error}'
+    return None
+
+
+def _is_in_media_directory(path: Path) -> bool:
+    """True if `path` (already resolved) is the media directory, or inside it."""
+    media_dir = get_media_directory().resolve()
+    return path == media_dir or media_dir in path.parents
+
+
+def _checked_share_path(path) -> str:
+    """Returns the path to write to smb.conf for a share.  Raises ValueError if it may not be shared.
+
+    The path is resolved once, and every check is made on the resolved path, which is the one returned: a
+    link inside the media directory can lead outside it, or to a directory with a line break in its name.
+
+    smbd replaces %-variables in a path, some with text the client sends (%U, the user name), so the
+    directory smbd shares would not be the one checked here.  A path with a % is refused."""
+    if error := _one_line_error(path):
+        raise ValueError(f'Share path {error}')
+    if not Path(path).is_absolute():
+        raise ValueError(f'Share path must be under {get_media_directory()}')
+    try:
+        resolved = Path(path).resolve()
+    except (ValueError, OSError) as e:
+        raise ValueError(f'Invalid path: {path}') from e
+    if not _is_in_media_directory(resolved):
+        raise ValueError(f'Share path must be under {get_media_directory()}')
+    if error := _one_line_error(str(resolved)):
+        raise ValueError(f'Share path {error}')
+    if '%' in str(resolved):
+        raise ValueError('Share path must not contain %')
+    return str(resolved)
+
+
+def _checked_share(share) -> dict:
+    """Returns the name, path, read_only and comment to write to smb.conf for a share of the config.  Raises
+    ValueError if the share may not be written.
+
+    The config is a file on the drive; a share in it is checked like one from a request.  The directory is
+    not required to exist, its drive may not be mounted yet."""
+    if not isinstance(share, dict):
+        raise ValueError('share is not a mapping')
+    if error := _validate_share_name(share.get('name')):
+        raise ValueError(error)
+    comment = share.get('comment') or ''
+    if error := _validate_share_comment(comment):
+        raise ValueError(error)
+    return {
+        'name': share['name'],
+        'path': _checked_share_path(share.get('path')),
+        'read_only': bool(share.get('read_only', True)),
+        'comment': comment,
+    }
 
 
 class SambaStatus(enum.Enum):
@@ -96,7 +183,6 @@ def get_samba_status_dict() -> dict:
 def _generate_smb_conf() -> str:
     """Generate smb.conf content from config."""
     shares = get_config_value("samba.shares", [])
-    media_dir = str(get_media_directory())
 
     hostname = platform.node() or "WROLPi"
 
@@ -115,10 +201,15 @@ def _generate_smb_conf() -> str:
     ]
 
     for share in shares:
-        name = share.get("name", "share")
-        path = share.get("path", media_dir)
-        read_only = "yes" if share.get("read_only", True) else "no"
-        comment = share.get("comment", "")
+        try:
+            share = _checked_share(share)
+        except ValueError as e:
+            logger.warning("Leaving an invalid Samba share out of smb.conf: %s", e)
+            continue
+        name = share["name"]
+        path = share["path"]
+        read_only = "yes" if share["read_only"] else "no"
+        comment = share["comment"]
 
         lines.extend([
             f"[{name}]",
@@ -193,28 +284,20 @@ def _write_smb_conf() -> dict:
         return {"success": False, "error": str(e)}
 
 
-def _validate_share_path(path: str) -> str | None:
-    """Validate that a share path is under the media directory. Returns error message or None."""
-    media_dir = get_media_directory()
-    try:
-        share_path = Path(path).resolve()
-    except (ValueError, OSError):
-        return f"Invalid path: {path}"
-    if not str(share_path).startswith(str(media_dir.resolve())):
-        return f"Share path must be under {media_dir}"
-    if not share_path.is_dir():
-        return f"Path does not exist: {path}"
-    return None
-
-
 def add_share(name: str, path: str, read_only: bool = True, comment: str = "") -> dict:
     """Add a Samba share."""
-    if not SHARE_NAME_RE.match(name):
-        return {"success": False, "error": "Share name must be alphanumeric (hyphens/underscores/spaces allowed)"}
+    if name_error := _validate_share_name(name):
+        return {"success": False, "error": name_error}
 
-    path_error = _validate_share_path(path)
-    if path_error:
-        return {"success": False, "error": path_error}
+    if comment_error := _validate_share_comment(comment):
+        return {"success": False, "error": comment_error}
+
+    try:
+        share_path = _checked_share_path(path)
+    except ValueError as e:
+        return {"success": False, "error": str(e)}
+    if not Path(share_path).is_dir():
+        return {"success": False, "error": f"Path does not exist: {path}"}
 
     shares = get_config_value("samba.shares", [])
 
@@ -223,7 +306,6 @@ def add_share(name: str, path: str, read_only: bool = True, comment: str = "") -
         if s["name"].lower() == name.lower():
             return {"success": False, "error": f"Share '{name}' already exists"}
 
-    share_path = str(Path(path).resolve())
     new_share = {"name": name, "path": share_path, "read_only": read_only, "comment": comment}
     shares.append(new_share)
     update_config("samba.shares", shares)

@@ -3,8 +3,12 @@ Unit tests for controller.lib.samba module.
 """
 
 import subprocess
+from pathlib import Path
 from unittest import mock
 
+import pytest
+
+from controller.lib.config import update_config
 from controller.lib.samba import (
     SambaStatus,
     _generate_smb_conf,
@@ -113,7 +117,8 @@ class TestGenerateSmbConf:
         update_config("samba.shares", [
             {"name": "TestShare", "path": "/media/wrolpi/test", "read_only": True, "comment": "Test"},
         ])
-        conf = _generate_smb_conf()
+        with mock.patch("controller.lib.samba.get_media_directory", return_value=Path("/media/wrolpi")):
+            conf = _generate_smb_conf()
         assert "[TestShare]" in conf
         assert "path = /media/wrolpi/test" in conf
         assert "read only = yes" in conf
@@ -124,7 +129,8 @@ class TestGenerateSmbConf:
         update_config("samba.shares", [
             {"name": "Writable", "path": "/media/wrolpi", "read_only": False, "comment": ""},
         ])
-        conf = _generate_smb_conf()
+        with mock.patch("controller.lib.samba.get_media_directory", return_value=Path("/media/wrolpi")):
+            conf = _generate_smb_conf()
         assert "read only = no" in conf
 
     def test_empty_shares_produces_global_only(self, reset_runtime_config):
@@ -320,3 +326,187 @@ class TestApplySambaFromConfig:
                 with mock.patch("controller.lib.samba._stop_samba") as mock_stop:
                     apply_samba_from_config()
                     mock_stop.assert_not_called()
+
+
+# A value of a share that would add a line (a directive) to smb.conf, or continue its line onto the next.
+SHARE_INJECTIONS = [
+    "x\n   root preexec = /bin/touch /tmp/marker",
+    "x\r\n   root preexec = /bin/touch /tmp/marker",
+    "x\rroot preexec = /bin/touch /tmp/marker",
+    "x\x0bpath = /",
+    "x\x00",
+    # A trailing backslash joins the next line (the path of the share) to this one; so does a backslash
+    # followed by spaces.
+    "x\\",
+    "x\\ ",
+    "x\\   ",
+]
+
+
+class TestShareValidation:
+    """A share's name, path and comment are each one value of smb.conf.  smbd runs as root, and smb.conf can
+    tell it to run commands."""
+
+    @pytest.mark.parametrize("comment", SHARE_INJECTIONS)
+    def test_add_share_rejects_comment(self, reset_runtime_config, tmp_path, comment):
+        with mock.patch("controller.lib.samba.get_media_directory", return_value=tmp_path), \
+                mock.patch("controller.lib.samba._write_smb_conf") as write, \
+                mock.patch("controller.lib.samba.save_config") as save:
+            result = add_share("Share", str(tmp_path), comment=comment)
+        assert result["success"] is False
+        assert "comment" in result["error"].lower()
+        write.assert_not_called()
+        save.assert_not_called()
+
+    @pytest.mark.parametrize("name", [
+        "x\n[global]",
+        "x\n",
+        "x]\n   root preexec = /bin/touch /tmp/marker\n[y",
+        "x\ty",
+        " x",
+        "",
+        # Sections that mean something else to smbd.
+        "global",
+        "GLOBAL",
+        "homes",
+        "printers",
+        # smbd compares section names ignoring case and whitespace, and "globals" is the global section too.
+        "globals",
+        "Globals",
+        "glo bal",
+        "g l o b a l s",
+        "global ",
+        "home s",
+        "Print ers",
+    ])
+    def test_add_share_rejects_name(self, reset_runtime_config, tmp_path, name):
+        with mock.patch("controller.lib.samba.get_media_directory", return_value=tmp_path), \
+                mock.patch("controller.lib.samba._write_smb_conf") as write, \
+                mock.patch("controller.lib.samba.save_config") as save:
+            result = add_share(name, str(tmp_path))
+        assert result["success"] is False
+        write.assert_not_called()
+        save.assert_not_called()
+
+    def test_add_share_accepts_plain_values(self, reset_runtime_config, tmp_path):
+        with mock.patch("controller.lib.samba.get_media_directory", return_value=tmp_path), \
+                mock.patch("controller.lib.samba._write_smb_conf"), \
+                mock.patch("controller.lib.samba.save_config"), \
+                mock.patch("controller.lib.samba.get_samba_status", return_value=SambaStatus.running), \
+                mock.patch("controller.lib.samba._reload_samba"):
+            result = add_share("My Share-1_a", str(tmp_path), comment="Videos & books (read only), 100%")
+        assert result["success"] is True
+        assert result["share"]["comment"] == "Videos & books (read only), 100%"
+
+    def test_share_path_must_be_inside_the_media_directory(self, reset_runtime_config, tmp_path):
+        """A directory whose path only starts with the media directory's path is outside it."""
+        media = tmp_path / "wrolpi"
+        media.mkdir()
+        sibling = tmp_path / "wrolpi2"
+        sibling.mkdir()
+        with mock.patch("controller.lib.samba.get_media_directory", return_value=media), \
+                mock.patch("controller.lib.samba._write_smb_conf") as write, \
+                mock.patch("controller.lib.samba.save_config"):
+            result = add_share("Share", str(sibling))
+        assert result["success"] is False
+        write.assert_not_called()
+
+    @pytest.mark.parametrize("share", [
+        {"name": "Bad", "path": "/media/wrolpi/videos", "comment": injection} for injection in SHARE_INJECTIONS
+    ] + [
+        {"name": "x\n[global]\n   root preexec = /bin/touch /tmp/marker", "path": "/media/wrolpi/videos"},
+        {"name": "global", "path": "/media/wrolpi/videos"},
+        {"name": "globals", "path": "/media/wrolpi/videos", "read_only": False},
+        {"name": "Glo bals", "path": "/media/wrolpi/videos", "read_only": False},
+        {"name": "print ers", "path": "/media/wrolpi/videos"},
+        {"name": "Bad", "path": "/media/wrolpi/videos\\  "},
+        {"name": "Bad", "path": "/media/wrolpi/videos\n   root preexec = /bin/touch /tmp/marker"},
+        {"name": "Bad", "path": "/media/wrolpi/videos\\"},
+        # smbd replaces %-variables in a path; %U is text the client sends.
+        {"name": "Bad", "path": "/media/wrolpi/%U/%U"},
+        {"name": "Bad", "path": "/media/wrolpi/%H"},
+        {"name": "Bad", "path": "/media/wrolpi/%$(HOME)"},
+        # Outside the media directory.
+        {"name": "Bad", "path": "/"},
+        {"name": "Bad", "path": "/etc"},
+        {"name": "Bad", "path": "/media/wrolpi/../../etc"},
+        {"name": "Bad", "path": "/media/wrolpi2"},
+        {"name": "Bad", "path": "relative/path"},
+        {"name": "Bad", "path": None},
+        {"name": None, "path": "/media/wrolpi/videos"},
+        {"name": "Bad", "path": "/media/wrolpi/videos", "comment": ["not", "text"]},
+        "not a share",
+    ])
+    def test_generated_smb_conf_leaves_out_an_invalid_share(self, reset_runtime_config, share):
+        """controller.yaml is a file on the drive: a share in it that is not valid is left out of smb.conf, and
+        the shares beside it are kept."""
+        update_config("samba.shares", [
+            {"name": "Good", "path": "/media/wrolpi/books", "read_only": True, "comment": "Books"},
+            share,
+            {"name": "Also Good", "path": "/media/wrolpi", "read_only": False},
+        ])
+        with mock.patch("controller.lib.samba.get_media_directory", return_value=Path("/media/wrolpi")):
+            conf = _generate_smb_conf()
+
+        assert "preexec" not in conf
+        assert "marker" not in conf
+        assert conf.count("[global]") == 1
+        sections = [line for line in conf.splitlines() if line.startswith("[")]
+        assert sections == ["[global]", "[Good]", "[Also Good]"]
+        paths = [line.strip() for line in conf.splitlines() if line.strip().startswith("path =")]
+        assert paths == ["path = /media/wrolpi/books", "path = /media/wrolpi"]
+        # Every line is a section, a blank, or one "name = value" of a known directive.
+        known = {"workgroup", "server string", "security", "map to guest", "guest account", "log file",
+                 "max log size", "logging", "server role", "comment", "path", "browseable", "read only",
+                 "guest ok", "create mask", "directory mask"}
+        for line in conf.splitlines():
+            if not line or line.startswith("["):
+                continue
+            assert line.split("=", 1)[0].strip() in known, line
+
+    @pytest.mark.parametrize("path", ["%U/%U", "a%Hb", "100%"])
+    def test_add_share_rejects_percent_in_path(self, reset_runtime_config, tmp_path, path):
+        """smbd replaces %-variables in a path, so the directory shared would not be the one checked."""
+        (tmp_path / path).mkdir(parents=True)
+        with mock.patch("controller.lib.samba.get_media_directory", return_value=tmp_path), \
+                mock.patch("controller.lib.samba._write_smb_conf") as write, \
+                mock.patch("controller.lib.samba.save_config") as save:
+            result = add_share("Share", str(tmp_path / path))
+        assert result["success"] is False
+        assert "%" in result["error"]
+        write.assert_not_called()
+        save.assert_not_called()
+
+    def test_share_path_is_checked_after_links_are_followed(self, reset_runtime_config, tmp_path):
+        """What is written to smb.conf is the resolved path, so that is the path which is checked: a link
+        with a plain name can lead to a directory with a line break in its name, or out of the media
+        directory."""
+        media = tmp_path / "wrolpi"
+        media.mkdir()
+        injecting = media / "x\n   root preexec = touch marker"
+        injecting.mkdir()
+        (media / "plain").symlink_to(injecting)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (media / "escape").symlink_to(outside)
+        (media / "books").mkdir()
+
+        with mock.patch("controller.lib.samba.get_media_directory", return_value=media):
+            for name in ("plain", "escape"):
+                with mock.patch("controller.lib.samba._write_smb_conf") as write, \
+                        mock.patch("controller.lib.samba.save_config"):
+                    result = add_share("Share", str(media / name))
+                assert result["success"] is False, name
+                write.assert_not_called()
+
+            update_config("samba.shares", [
+                {"name": "Plain", "path": str(media / "plain")},
+                {"name": "Escape", "path": str(media / "escape")},
+                {"name": "Books", "path": str(media / "books")},
+            ])
+            conf = _generate_smb_conf()
+
+        assert "preexec" not in conf
+        assert str(outside.resolve()) not in conf
+        assert [line for line in conf.splitlines() if line.startswith("[")] == ["[global]", "[Books]"]
+        assert f"   path = {(media / 'books').resolve()}" in conf.splitlines()

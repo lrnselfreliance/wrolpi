@@ -67,9 +67,8 @@ In-app upgrades are not available in Docker environments; upgrade the containers
 1. `docker-compose stop`
 2. `git pull origin master --ff`
 3. `docker-compose build --parallel`
-4. `docker-compose up -d db`
-5. `docker-compose run --rm api db upgrade`
-6. `docker-compose up -d`
+4. `docker-compose run --rm api db upgrade`
+5. `docker-compose up -d`
 
 ## If Something Goes Wrong
 

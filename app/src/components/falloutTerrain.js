@@ -38,19 +38,31 @@ export async function decodeTile(data) {
     return context.getImageData(0, 0, bitmap.width, bitmap.height);
 }
 
+// The terrain files being opened, or opened: what every asking waits for.
 let terrainFiles = null;
 
 // The terrain files, finest first: [{tiles (PMTiles), header}].
-export async function openTerrainFiles() {
+//
+// They are asked for once, however many ask while they are being opened.  Only an answer is kept:
+// when the list could not be had this throws, and the next asking asks again.
+export function openTerrainFiles() {
     if (terrainFiles) return terrainFiles;
-    const data = await getMapFiles();
-    const files = (data?.files || []).filter((f) => f.kind === "terrain");
-    const opened = await Promise.all(files.map(async (f) => {
-        const tiles = new PMTiles(`${window.location.origin}${mediaUrl(f.path)}`);
-        return {tiles, header: await tiles.getHeader()};
-    }));
-    terrainFiles = opened.sort((a, b) => b.header.maxZoom - a.header.maxZoom);
-    return terrainFiles;
+    const opening = (async () => {
+        const data = await getMapFiles();
+        // Nothing is what getMapFiles gives when the API refuses; no terrain files is an empty list.
+        if (!Array.isArray(data?.files)) throw new Error("The map files could not be listed");
+        const files = data.files.filter((f) => f.kind === "terrain");
+        const opened = await Promise.all(files.map(async (f) => {
+            const tiles = new PMTiles(`${window.location.origin}${mediaUrl(f.path)}`);
+            return {tiles, header: await tiles.getHeader()};
+        }));
+        return opened.sort((a, b) => b.header.maxZoom - a.header.maxZoom);
+    })();
+    terrainFiles = opening;
+    opening.catch(() => {
+        if (terrainFiles === opening) terrainFiles = null;
+    });
+    return opening;
 }
 
 // The terrarium elevation (m) at `lon`, `lat` of the read tiles, or null where none was read.

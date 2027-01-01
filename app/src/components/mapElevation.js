@@ -44,6 +44,11 @@ export function sampleTile(image, fx, fy) {
     return top * (1 - ty) + bottom * ty;
 }
 
+// After the terrain files could not be opened they are left alone this long: the cursor asks many
+// times a second, and each asking of files which cannot be had is a request, and an error shown.
+const RETRY_FILES_AFTER_MS = 30_000;
+let filesFailedAt = null;
+
 // The tiles read, and those being read: {key: Promise of the tile's pixels, or of null}.
 const tiles = new Map();
 
@@ -71,8 +76,17 @@ function readTile(index, file, z, x, y) {
 // which has it; null where no file does, and where none could be read.
 export async function elevationAt(lon, lat) {
     if (!Number.isFinite(lon) || !Number.isFinite(lat) || Math.abs(lat) > 85) return null;
+    if (filesFailedAt !== null && Date.now() - filesFailedAt < RETRY_FILES_AFTER_MS) return null;
+    let files;
     try {
-        const files = await openTerrainFiles();
+        files = await openTerrainFiles();
+        filesFailedAt = null;
+    } catch (e) {
+        filesFailedAt = Date.now();
+        console.debug("Could not open the terrain files:", e);
+        return null;
+    }
+    try {
         const wrapped = ((((lon + 180) % 360) + 360) % 360) - 180;
         for (let index = 0; index < files.length; index++) {
             const {tiles: file, header} = files[index];

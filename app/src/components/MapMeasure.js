@@ -73,9 +73,15 @@ const pointKey = p => `${p.lon},${p.lat}`;
 // The measurement's lines and notes are layers of the map, which a change of its style removes; they
 // are put back whenever the style has loaded.
 //
+// While `quiet`, something else has the map (a quadrangle is being chosen): the lines stay, but there
+// is no panel to cover the other's, and the mouse is not followed.
+//
 // onUndo(): the last point is to be taken away.  onDone(): the cursor is to be let go of.
 // onClear(): the measurement is to be forgotten.
-export default function MapMeasure({map, points, scaleUnit, following = false, onUndo, onDone, onClear}) {
+export default function MapMeasure({
+    map, points, scaleUnit, following = false, quiet = false, onUndo, onDone, onClear,
+}) {
+    following = following && !quiet;
     // How high the points asked of are: {"lon,lat": meters, or null where no terrain file says}.
     const [known, setKnown] = useState({});
     // The point under the mouse while following: {lon, lat, x, y (on the map, pixels)}.
@@ -219,7 +225,7 @@ export default function MapMeasure({map, points, scaleUnit, following = false, o
         >
             {cursorLines.map((line, i) => <div key={i}>{line}</div>)}
         </div>}
-        <div style={panelStyle} role="region" aria-label="Measure distance">
+        {!quiet && <div style={panelStyle} role="region" aria-label="Measure distance">
             <div style={{fontWeight: 600, paddingBottom: "0.25rem"}}>Measure distance</div>
             {points.length < 2
                 ? <div data-testid="measure-hint">
@@ -240,6 +246,6 @@ export default function MapMeasure({map, points, scaleUnit, following = false, o
                 {following && <Button size="xs" onClick={onDone}>Done</Button>}
                 <Button role="cancel" size="xs" onClick={onClear}>Clear</Button>
             </div>
-        </div>
+        </div>}
     </>;
 }

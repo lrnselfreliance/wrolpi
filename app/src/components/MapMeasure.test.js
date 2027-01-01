@@ -174,6 +174,20 @@ describe('MapMeasure', () => {
         expect(screen.queryByRole('button', {name: 'Done'})).not.toBeInTheDocument();
     });
 
+    test('is only its lines while something else has the map: no panel, and no cursor followed', async () => {
+        const map = new FakeMap();
+        const onDone = jest.fn();
+        await show(<MapMeasure map={map} points={[DENVER, BOULDER]} scaleUnit="metric" following quiet
+                               onDone={onDone}/>);
+        expect(screen.queryByRole('region', {name: 'Measure distance'})).not.toBeInTheDocument();
+        moveMouse(map, -105.5, 40.2);
+        expect(screen.queryByTestId('measure-cursor')).not.toBeInTheDocument();
+        expect(kinds(map)).toEqual(['leg', 'label', 'point', 'point']);
+        // Escape is the other thing's to hear.
+        fireEvent.keyDown(window, {key: 'Escape'});
+        expect(onDone).not.toHaveBeenCalled();
+    });
+
     test('Undo, Done, Clear and Escape tell the map', async () => {
         const map = new FakeMap();
         const [onUndo, onDone, onClear] = [jest.fn(), jest.fn(), jest.fn()];

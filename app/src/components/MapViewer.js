@@ -1685,6 +1685,7 @@ export default function MapViewer() {
             points={measure.points}
             scaleUnit={scaleUnit}
             following={measure.following}
+            quiet={Boolean(pickingQuad)}
             onUndo={handleMeasureUndo}
             onDone={handleMeasureDone}
             onClear={handleMeasureClear}

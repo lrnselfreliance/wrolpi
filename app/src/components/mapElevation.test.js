@@ -98,9 +98,25 @@ describe('elevationAt', () => {
         expect(empty).toHaveBeenCalled();
     });
 
-    test('is not known when the files cannot be read', async () => {
-        openTerrainFiles.mockRejectedValue(new Error('offline'));
-        expect(await elevationAt(20, 20)).toBeNull();
+    test('is not known when the files cannot be read, and they are not asked for again at once', async () => {
+        const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+        try {
+            openTerrainFiles.mockRejectedValue(new Error('offline'));
+            expect(await elevationAt(20, 20)).toBeNull();
+            expect(openTerrainFiles).toHaveBeenCalledTimes(1);
+            // The cursor asks many times a second: the files are left alone for a while.
+            expect(await elevationAt(20.1, 20)).toBeNull();
+            expect(await elevationAt(20.2, 20)).toBeNull();
+            expect(openTerrainFiles).toHaveBeenCalledTimes(1);
+            // Later they are asked for again, and read when they can be.
+            now.mockReturnValue(1_000_000 + 60_000);
+            openTerrainFiles.mockResolvedValue([file(WORLD, jest.fn(async () => ({data: 'bytes'})))]);
+            decodeTile.mockResolvedValue(image([[42]]));
+            expect(await elevationAt(20.3, 20)).toBe(42);
+            expect(openTerrainFiles).toHaveBeenCalledTimes(2);
+        } finally {
+            now.mockRestore();
+        }
     });
 
     test('is not known beyond where the map has tiles', async () => {

@@ -8,7 +8,8 @@ request, or from a config file on the drive (fstab.yaml, controller.yaml).  Ever
 * the device names a block device, so a file or a directory cannot be mounted;
 * the filesystem type is a disk filesystem, so mount(8) does not run a helper program or reach a server;
 * the options do not change what kind of mount this is;
-* the mount point is under /media, also after `..` and links are followed (mount(8) follows them);
+* the mount point is a plain path under /media: normalized, and with no link in it (mount(8) follows
+  `..` and links);
 * no value holds whitespace, so one value cannot become a second field or line of /etc/fstab.
 """
 
@@ -86,8 +87,12 @@ def _is_under_mount_root(path: str) -> bool:
 def validate_mount_point(mount_point: str) -> None:
     """Raise ValueError unless `mount_point` is a directory under /media to mount a drive on.
 
-    mount(8) follows `..` and links in a mount point, and the media directory can be written to by more
-    than root: the path is checked as given and again with its links resolved."""
+    The path must be in its one canonical form: normalized (no `.`, `..`, doubled or trailing slash) and
+    with no link in it.  mount(8) follows `..` and links, and the media directory can be written to by
+    more than root.  One form also means a mount point can be compared to another as text, which is how
+    the reserved mount points are recognized.
+
+    This cannot stop a link being put in the path after the check and before mount(8) runs."""
     if not isinstance(mount_point, str) or not mount_point:
         raise ValueError("Mount point is required")
     if any(not i.isprintable() for i in mount_point):
@@ -97,12 +102,12 @@ def validate_mount_point(mount_point: str) -> None:
             f"Mount point must be under /media, got: {mount_point}. "
             "Mounting to other locations is not allowed."
         )
-    parts = mount_point.split("/")
-    if ".." in parts or "." in parts:
-        raise ValueError(f"Mount point must not contain . or .. : {mount_point}")
+    if os.path.normpath(mount_point) != mount_point:
+        raise ValueError(
+            f"Mount point must be a plain path, without . or .. or a trailing slash: {mount_point}")
     resolved = os.path.realpath(mount_point)
-    if not _is_under_mount_root(resolved):
-        raise ValueError(f"Mount point must be under /media, but {mount_point} leads to {resolved}")
+    if resolved != mount_point:
+        raise ValueError(f"Mount point must not be, or be inside, a link: {mount_point} leads to {resolved}")
 
 
 def validate_device(device: str) -> None:

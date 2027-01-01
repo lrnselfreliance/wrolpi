@@ -282,11 +282,17 @@ BAD_MOUNT_POINTS = [
     "/media/./../etc",
     "/media/wrolpi/..",
     "/media/wrolpi\n/etc",
+    # Other spellings of a mount point; the reserved mount points are recognized by their one spelling.
+    "/media/wrolpi/",
+    "/media//wrolpi",
+    "//media/wrolpi",
+    "/media/wrolpi/./usb",
+    "/media/wrolpi/usb/",
 ]
 
 
 @pytest.mark.parametrize("mount_point", ["/media", "/media/wrolpi", "/media/wrolpi/usb", "/media/wrolpi/My Drive",
-                                         "/media/wrolpi/usb/", "/media/usb..backup"])
+                                         "/media/usb..backup"])
 def test_validate_mount_point_accepts(mount_point):
     validate_mount_point(mount_point)
 
@@ -297,8 +303,9 @@ def test_validate_mount_point_rejects(mount_point):
         validate_mount_point(mount_point)
 
 
-def test_validate_mount_point_follows_links(tmp_path, monkeypatch):
-    """A link under the mount root that leads out of it is refused: mount(8) would mount on its target."""
+def test_validate_mount_point_refuses_links(tmp_path, monkeypatch):
+    """A mount point that is a link, or inside one, is refused: mount(8) would mount on its target, which
+    may be outside the mount root, or be a reserved mount point under another name."""
     root = tmp_path / "media"
     (root / "wrolpi").mkdir(parents=True)
     outside = tmp_path / "etc"
@@ -309,8 +316,7 @@ def test_validate_mount_point_follows_links(tmp_path, monkeypatch):
     base = root.resolve() / "wrolpi"
 
     validate_mount_point(str(base / "usb"))
-    validate_mount_point(str(base / "inside" / "usb"))
-    for mount_point in (base / "escape", base / "escape" / "ssh"):
+    for mount_point in (base / "escape", base / "escape" / "ssh", base / "inside", base / "inside" / "usb"):
         with pytest.raises(ValueError):
             validate_mount_point(str(mount_point))
 
@@ -340,3 +346,34 @@ def test_nothing_is_mounted_on_an_invalid_mount_point(tmp_path, mount_point):
     assert executor.current_mount_points() == {"/media/wrolpi/good"}
     # No directory is made for the refused mount point.
     ensure_dir.assert_called_once_with("/media/wrolpi/good")
+
+
+def test_reconciler_does_not_mount_over_a_reserved_mount_point_by_another_name(tmp_path, monkeypatch):
+    """The primary mount is reserved.  An entry that names it with another spelling, or through a link,
+    is skipped too."""
+    root = tmp_path / "media"
+    primary = root / "wrolpi"
+    primary.mkdir(parents=True)
+    (root / "alias").symlink_to(primary)
+    root = root.resolve()
+    monkeypatch.setattr("controller.lib.mount_spec.MOUNT_ROOT", str(root))
+    monkeypatch.setattr("controller.lib.reconciler.RESERVED_MOUNT_POINTS", frozenset({str(root / "wrolpi")}))
+
+    fstab_path = tmp_path / "fstab.yaml"
+    spellings = [f"{root}/wrolpi", f"{root}/wrolpi/", f"{root}//wrolpi", f"{root}/./wrolpi",
+                 f"{root}/wrolpi/../wrolpi", f"{root}/alias"]
+    fstab_yaml.save(FstabFile(mounts=[
+        FstabEntry(f"UUID={index}", mount_point, "ext4", "defaults") for index, mount_point in enumerate(spellings)
+    ] + [FstabEntry("UUID=good", f"{root}/wrolpi/usb", "ext4", "defaults")]), fstab_path)
+    executor = FakeMountExecutor()
+    with mock.patch("controller.lib.reconciler.Reconciler._ensure_dir"), \
+            mock.patch("controller.lib.reconciler.Reconciler._skip_reason",
+                       autospec=True, side_effect=Reconciler._skip_reason) as skip_reason:
+        # The reconciler requires /media/ itself; the temporary root stands in for it.
+        monkeypatch.setattr("controller.lib.reconciler.MOUNT_PREFIX", f"{root}/")
+        result = Reconciler(executor=executor, fstab_path=fstab_path, managed_path=tmp_path / "managed",
+                            wrolpi_uid=1001, wrolpi_gid=1001).apply()
+
+    assert skip_reason.call_count == len(spellings) + 1
+    assert sorted(i for i, _ in result.skipped) == sorted(spellings)
+    assert [call.mount_point for call in executor.mount_calls] == [f"{root}/wrolpi/usb"]

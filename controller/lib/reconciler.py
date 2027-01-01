@@ -36,6 +36,9 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MANAGED_PATH = Path("/run/wrolpi-mounts/managed")
 
+# A mount point the reconciler manages is strictly inside this.
+MOUNT_PREFIX = "/media/"
+
 # Mount points the reconciler will never touch, even if they appear in
 # fstab.yaml: the primary mount belongs to live-boot persistence (Portable)
 # or the host's installer (/etc/fstab on RPi/Debian), and the temp mount
@@ -145,7 +148,7 @@ class Reconciler:
             return "missing required field"
         if entry.mount_point in RESERVED_MOUNT_POINTS:
             return "reserved mount point"
-        if not entry.mount_point.startswith("/media/"):
+        if not entry.mount_point.startswith(MOUNT_PREFIX):
             return "mount point outside /media/"
         # fstab.yaml is a file on the drive; its values are checked like those of a request.
         try:

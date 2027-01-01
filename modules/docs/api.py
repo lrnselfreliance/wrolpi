@@ -5,11 +5,12 @@ from sanic import Request, Blueprint
 from sanic_ext import validate
 from sanic_ext.extensions.openapi import openapi
 
-from wrolpi.api_utils import json_response
+from wrolpi.api_utils import get_error_json, json_response
 from wrolpi.common import logger, api_param_limiter
 from wrolpi.errors import ValidationError
 from wrolpi.schema import JSONErrorResponse
 from . import schema
+from .errors import UnknownDoc
 from .lib import get_statistics, _doc_response, _get_doc, _search_docs, get_doc_outline, read_doc_sections, \
     search_doc_sections, DOC_SECTIONS_DEFAULT_SIZE
 
@@ -33,7 +34,11 @@ async def statistics(request: Request):
 async def get_doc(request: Request, file_group_id: int):
     session = request.ctx.session
     skip_viewed = request.args.get('skip_viewed', '').lower() == 'true'
-    doc = _get_doc(session, file_group_id, skip_viewed=True)
+    try:
+        doc = _get_doc(session, file_group_id, skip_viewed=True)
+    except UnknownDoc as exc:
+        # A stale link is expected. The global exception handler logs every error.
+        return json_response(get_error_json(exc), exc.status_code)
     response = _doc_response(doc)
     if not skip_viewed:
         # Marking the doc viewed is a write; it must not upgrade the read above (see `RequestDB.write`).

@@ -66,11 +66,11 @@ import {useBrowseFiles, useElementWidth, useWROLMode} from '../hooks/customHooks
 let setFileWorkerStatus;
 
 // Create wrapper with all required contexts
-const AllContextsWrapper = ({children}) => {
+const AllContextsWrapper = ({children, ignoredDirectories = []}) => {
     const [fileWorkerStatus, setStatus] = React.useState({status: 'idle'});
     setFileWorkerStatus = setStatus;
     const settingsValue = {
-        settings: {ignored_directories: []},
+        settings: {ignored_directories: ignoredDirectories},
         fetchSettings: jest.fn(),
     };
     const filePreviewValue = {
@@ -90,9 +90,9 @@ const AllContextsWrapper = ({children}) => {
 };
 
 // Custom render with all contexts
-const renderFileBrowser = (ui, options = {}) => {
+const renderFileBrowser = (ui, {ignoredDirectories = [], ...options} = {}) => {
     return renderWithProviders(
-        <AllContextsWrapper>{ui}</AllContextsWrapper>,
+        <AllContextsWrapper ignoredDirectories={ignoredDirectories}>{ui}</AllContextsWrapper>,
         options
     );
 };
@@ -432,9 +432,10 @@ describe('FileBrowser', () => {
             await act(async () => fireEvent.click(screen.getAllByRole('checkbox')[1]));
             const renameButton = document.querySelector('.tabler-icon-cursor-text').closest('button');
             await act(async () => fireEvent.click(renameButton));
-            const nameInput = await screen.findByDisplayValue(/^testdir/);
+            const dialog = await screen.findByRole('dialog');
+            const nameInput = await within(dialog).findByDisplayValue(/^testdir/);
             await act(async () => fireEvent.change(nameInput, {target: {value: 'newdir'}}));
-            await act(async () => fireEvent.click(screen.getByRole('button', {name: 'Rename'})));
+            await act(async () => fireEvent.click(within(dialog).getByRole('button', {name: 'Rename'})));
         };
 
         it('fetches the files once a queued rename job is done, even if no poll saw it running', async () => {
@@ -1157,6 +1158,56 @@ describe('FileBrowser', () => {
             expect(updatedCheckboxes[0]).not.toBeChecked();
             expect(updatedCheckboxes[1]).not.toBeChecked();
             expect(updatedCheckboxes[2]).toBeChecked();
+        });
+    });
+
+    describe('Toolbar button accessible names', () => {
+        const toolbarNames = [
+            'Delete',
+            'Rename',
+            'Move',
+            'Share',
+            'New folder',
+            'Upload',
+            'Ignore',
+            'Tag',
+        ];
+
+        it('names every toolbar button and tooltip when icon-only at narrow widths', () => {
+            useElementWidth.mockReturnValue([() => {}, 0]);
+            renderFileBrowser(<FileBrowser/>);
+
+            expect(screen.getByRole('button', {name: 'Refresh'})).toHaveAttribute('title', 'Refresh');
+            for (const name of toolbarNames) {
+                const button = screen.getByRole('button', {name});
+                expect(button).toBeInTheDocument();
+                expect(button).toHaveAttribute('title', name);
+            }
+        });
+
+        it('names the ignore button Unignore when an ignored directory is selected', async () => {
+            useElementWidth.mockReturnValue([() => {}, 0]);
+            renderFileBrowser(<FileBrowser/>, {ignoredDirectories: ['testdir']});
+
+            await act(async () => {
+                fireEvent.click(screen.getAllByRole('checkbox')[1]);
+            });
+
+            const button = screen.getByRole('button', {name: 'Unignore'});
+            expect(button).toBeInTheDocument();
+            expect(button).toHaveAttribute('title', 'Unignore');
+        });
+
+        it('keeps every toolbar button accessible name and tooltip at wide widths', () => {
+            useElementWidth.mockReturnValue([() => {}, 1200]);
+            renderFileBrowser(<FileBrowser/>);
+
+            expect(screen.getByRole('button', {name: 'Refresh'})).toBeInTheDocument();
+            for (const name of toolbarNames) {
+                const button = screen.getByRole('button', {name});
+                expect(button).toBeInTheDocument();
+                expect(button).toHaveAttribute('title', name);
+            }
         });
     });
 });

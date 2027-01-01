@@ -450,12 +450,15 @@ export function FileBrowser() {
     const showLabels = footerWidth >= FOOTER_LABELS_MIN_WIDTH;
     // Show a label alongside the icon once there's room; otherwise the icon carries the meaning alone.
     const label = (text) => showLabels ? text : null;
+    const ignoreLabel = isDirectoryIgnored ? 'Unignore' : 'Ignore';
 
     const footer = <div className='sticky-footer' ref={footerRef}>
         <FilesRefreshButton paths={selectedPaths} showLabel={showLabels}/>
         <APIButton
             icon='trash'
             role='danger'
+            aria-label='Delete'
+            title='Delete'
             confirmContent='Are you sure you want to delete these files?'
             confirmButton='Delete'
             onClick={onDelete}
@@ -464,6 +467,8 @@ export function FileBrowser() {
         >{label('Delete')}</APIButton>
         <Button icon={IconCursorText}
                 color='yellow'
+                aria-label='Rename'
+                title='Rename'
                 onClick={() => setRenameOpen(true)}
                 disabled={wrolModeEnabled || selectedPathsCount !== 1}
         >{label('Rename')}</Button>
@@ -477,6 +482,8 @@ export function FileBrowser() {
             /> : null}
         <Button icon={IconArrowsMove}
                 color='teal'
+                aria-label='Move'
+                title='Move'
                 disabled={wrolModeEnabled || selectedPathsCount === 0}
                 onClick={() => setMoveOpen(true)}
         >{label('Move')}</Button>
@@ -488,6 +495,8 @@ export function FileBrowser() {
             /> : null}
         <Button icon='share'
                 color='violet'
+                aria-label='Share'
+                title='Share'
                 onClick={() => setShareOpen(true)}
                 disabled={wrolModeEnabled || selectedPathsCount !== 1}
         >{label('Share')}</Button>
@@ -495,6 +504,8 @@ export function FileBrowser() {
             <ShareTorrentModal open={shareOpen} onClose={() => setShareOpen(false)} path={selectedPaths[0]}/> : null}
         <Button
             color='blue'
+            aria-label='New folder'
+            title='New folder'
             onClick={() => setMakeDirectoryOpen(true)}
             disabled={wrolModeEnabled}
             style={{paddingLeft: '1em', paddingRight: showLabels ? '1em' : '0.8em'}}
@@ -515,6 +526,8 @@ export function FileBrowser() {
         <Button
             icon='upload'
             color='green'
+            aria-label='Upload'
+            title='Upload'
             disabled={wrolModeEnabled || (selectedPathsCount > 0 && !singleDirectorySelected)}
             onClick={() => setUploadOpen(true)}
         >{label('Upload')}</Button>
@@ -527,9 +540,11 @@ export function FileBrowser() {
         <Button
             color='grey'
             icon={isDirectoryIgnored ? 'eye' : 'eye slash'}
+            aria-label={ignoreLabel}
+            title={ignoreLabel}
             disabled={!singleDirectorySelected || wrolModeEnabled}
             onClick={() => setIgnoreDirectoryOpen(true)}
-        >{label(isDirectoryIgnored ? 'Unignore' : 'Ignore')}</Button>
+        >{label(ignoreLabel)}</Button>
         <IgnoreDirectoryModal
             open={ignoreDirectoryOpen}
             onClose={onIgnore}
@@ -540,6 +555,8 @@ export function FileBrowser() {
         <Button
             color='violet'
             icon={IconTags}
+            aria-label='Tag'
+            title='Tag'
             disabled={selectedPathsCount === 0}
             onClick={() => setBulkTagOpen(true)}
         >{label('Tag')}</Button>

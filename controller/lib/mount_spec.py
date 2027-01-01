@@ -40,8 +40,10 @@ DISK_FILESYSTEMS = frozenset({
     "xfs",
 })
 
-# One part of a /dev path.  The backslash is how udev writes a space in a by-label name (\x20).
-_DEVICE_PART = r"[A-Za-z0-9_.:+@=\\-]+"
+# One part of a /dev path.  udev writes a character it does not allow in a name as \xNN (a space in a
+# by-label name is \x20); no other use of a backslash is accepted.  mount(8) decodes a backslash and three
+# octal digits in a field of /etc/fstab, so such a field would name another path than the one checked.
+_DEVICE_PART = r"(?:[A-Za-z0-9_.:+@=-]|\\x[0-9A-Fa-f]{2})+"
 # Block devices: whole disks and partitions, or the udev and device-mapper links to them.  Other parts of
 # /dev are not devices to mount (/dev/shm is a directory anyone can write to).
 _DEVICE_PATH_RE = re.compile(
@@ -74,7 +76,15 @@ FORBIDDEN_OPTIONS = frozenset({
     "rslave",
     "unbindable",
     "runbindable",
+    # Who may mount and unmount, besides root.
+    "user",
+    "users",
+    "owner",
+    "group",
 })
+# Options whose name starts with one of these are handled by mount(8) itself, not the filesystem.  The
+# verity options mount a dm-verity device made from other paths, in place of the device that was checked.
+FORBIDDEN_OPTION_PREFIXES = ("x-mount.", "verity.")
 
 
 MOUNT_ROOT = "/media"
@@ -136,15 +146,18 @@ def validate_options(options: str) -> None:
         if not _OPTION_RE.fullmatch(option):
             raise ValueError(f"Invalid mount option: {option!r}")
         name = option.split("=", 1)[0]
-        if name in FORBIDDEN_OPTIONS or name.startswith("X-mount.") or name.startswith("x-mount."):
+        if name.lower() in FORBIDDEN_OPTIONS or name.lower().startswith(FORBIDDEN_OPTION_PREFIXES):
             raise ValueError(f"Mount option is not allowed: {name!r}")
 
 
 def validate_fstab_field(value: str) -> None:
-    """Raise ValueError unless `value` can be one field of a line of /etc/fstab.  Whitespace separates the
-    fields, and a line break starts another entry."""
+    """Raise ValueError unless `value` can be one field of a line of /etc/fstab, and is read back as itself.
+    Whitespace separates the fields, a line break starts another entry, and mount(8) decodes a backslash
+    and three octal digits into a character."""
     if not isinstance(value, str) or not value or any(i.isspace() for i in value):
         raise ValueError(f"Value must not be empty or contain whitespace: {value!r}")
+    if "\\" in value:
+        raise ValueError(f"Value must not contain a backslash: {value!r}")
 
 
 def validate_mount_spec(device: str, fstype: str = None, options: str = None) -> None:

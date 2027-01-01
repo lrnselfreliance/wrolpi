@@ -58,6 +58,12 @@ BAD_DEVICES = [
     "/dev/sda1\n/dev/sdb1 /etc ext4 defaults 0 0",
     "UUID=abc def",
     "LABEL=My Drive",
+    # mount(8) decodes \ooo in a field of /etc/fstab: \056\056 is "..", \040 a space.
+    "/dev/disk/by-id/\\056\\056/\\056\\056/shm/disk.img",
+    "/dev/mapper/a\\040b",
+    "/dev/disk/by-label/x\\",
+    "/dev/disk/by-label/x\\x2",
+    "/dev/disk/by-label/x\\y",
 ]
 
 GOOD_OPTIONS = [
@@ -81,7 +87,19 @@ BAD_OPTIONS = [
     "loop,offset=4096",
     "defaults,helper=sh",
     "X-mount.mkdir",
+    "x-mount.subdir=etc",
     "shared",
+    # mount(8) mounts a dm-verity device made from these paths, in place of the device.
+    "verity.hashdevice=/dev/sdb2,verity.roothash=00",
+    "defaults,verity.roothashfile=/etc/shadow",
+    "verity.roothashsig=/etc/shadow",
+    "verity.fecdevice=/dev/sdb3",
+    "Verity.hashdevice=/dev/sdb2",
+    # Who may mount and unmount.
+    "user",
+    "defaults,users",
+    "owner",
+    "group",
     # Whitespace would add a field or a line to /etc/fstab.
     "defaults 0 0\n/dev/sdb1 /etc ext4 defaults",
     "defaults\n",
@@ -223,6 +241,9 @@ def test_add_fstab_entry_writes_nothing_for_an_invalid_spec(tmp_path, device, fs
 
 
 @pytest.mark.parametrize("mount_point", [
+    # mount(8) decodes \ooo in a field of /etc/fstab, so this is not the path that was checked.
+    "/media/wrolpi/\\056\\056/\\056\\056/etc",
+    "/media/wrolpi/a\\040b",
     "/media/wrolpi/a b",
     "/media/wrolpi\n/dev/sdb1 /etc ext4 defaults 0 0",
     "/media/wrolpi\tx",

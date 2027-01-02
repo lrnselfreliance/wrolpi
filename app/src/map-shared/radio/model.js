@@ -129,9 +129,16 @@ export function groundOf(terrain, origin) {
     };
 }
 
-// How far apart (m) the terrain's samples are, which is how far apart a profile's points are.
-export function terrainSpacing(terrain) {
-    return terrain ? terrain.step * METERS_PER_DEGREE : Infinity;
+// How far apart (m) the samples of the `terrain` around latitude `lat` are, where they are nearest:
+// east to west, where a degree is shorter than north to south.  A profile's points are this far
+// apart, so no sample is stepped over whichever way the path runs.
+export function terrainSpacing(terrain, lat) {
+    return terrain ? terrain.step * METERS_PER_DEGREE * Math.cos(lat * Math.PI / 180) : Infinity;
+}
+
+// How far apart (m) the samples of the `terrain` are where they are furthest: north to south.
+export function coarsestSpacing(terrain) {
+    return terrain.step * METERS_PER_DEGREE;
 }
 
 // What each cell of the rows `from` to `to` (not included) of `frame` gets (NONE to STRONG), row by
@@ -139,7 +146,7 @@ export function terrainSpacing(terrain) {
 // past the frame's radius get NONE.
 export function coverageRows({terrain, origin, frame, budget}, from, to) {
     const ground = groundOf(terrain, origin);
-    const spacing = terrainSpacing(terrain);
+    const spacing = terrainSpacing(terrain, origin.lat);
     const heights = new Float32Array(MOST_PROFILE_POINTS + 1);
     const values = new Uint8Array((to - from) * frame.nx);
     const here = ground(0, 0);

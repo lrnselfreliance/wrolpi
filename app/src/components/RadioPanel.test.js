@@ -1,7 +1,9 @@
 import React from 'react';
 import {act, cleanup, fireEvent, screen, waitFor} from '@testing-library/react';
 import {renderWithProviders} from '../test-utils';
-import RadioPanel, {ANTENNAS, BANDS, CELLS, COVERAGE_BANDS, formatDistance, linkOf} from './RadioPanel';
+import RadioPanel, {
+    ANTENNAS, BANDS, CELLS, COVERAGE_BANDS, formatDistance, heightMeters, heightShown, linkOf,
+} from './RadioPanel';
 import {loadTerrainGrid} from './falloutTerrain';
 import {STRONG, THEY_HEAR} from '../map-shared/radio/model.js';
 
@@ -87,23 +89,34 @@ describe('what the model is given', () => {
     const typed = {mhz: 146.52, watts: 5, feedLoss: 1, height: 6, gain: 0, otherHeight: 6, otherGain: 0, otherWatts: 5,
         sensitivity: -110};
 
-    test('heights typed in feet are meters', () => {
-        expect(linkOf(typed, true).height).toBeCloseTo(1.83, 2);
-        expect(linkOf(typed, false).height).toBe(6);
+    test('heights typed in feet are meters, and are shown in either without changing', () => {
+        expect(heightMeters({value: 6, imperial: true})).toBeCloseTo(1.8288, 4);
+        expect(heightMeters({value: 6, imperial: false})).toBe(6);
+        // Shown in the unit typed as typed, in the other to a tenth: the height itself is the same.
+        for (const entry of [{value: 6, imperial: true}, {value: 2, imperial: false}, {value: 100, imperial: true}]) {
+            expect(heightShown(entry, entry.imperial)).toBe(entry.value);
+            expect(heightShown(entry, !entry.imperial)).not.toBe(entry.value);
+        }
+        expect(heightShown({value: 2, imperial: false}, true)).toBe(6.6);
+        expect(heightShown({value: 100, imperial: true}, false)).toBe(30.5);
+        // A number still being typed is left alone.
+        expect(heightShown({value: '', imperial: true}, false)).toBe('');
+        expect(heightMeters({value: '10.', imperial: true})).toBe('10.');
+        expect(linkOf(typed).height).toBe(6);
     });
 
     test('nothing while a number is missing or cannot be', () => {
-        expect(linkOf({...typed, watts: ''}, false)).toBeNull();
-        expect(linkOf({...typed, mhz: 0}, false)).toBeNull();
+        expect(linkOf({...typed, watts: ''})).toBeNull();
+        expect(linkOf({...typed, mhz: 0})).toBeNull();
         // The model is of 20 MHz to 20 GHz.
-        expect(linkOf({...typed, mhz: 19}, false)).toBeNull();
-        expect(linkOf({...typed, mhz: 20001}, false)).toBeNull();
-        expect(linkOf({...typed, otherHeight: -1}, false)).toBeNull();
+        expect(linkOf({...typed, mhz: 19})).toBeNull();
+        expect(linkOf({...typed, mhz: 20001})).toBeNull();
+        expect(linkOf({...typed, otherHeight: -1})).toBeNull();
     });
 
     test('the link is the median until a reliability is chosen', () => {
-        expect(linkOf(typed, false).reliability).toBe(50);
-        expect(linkOf({...typed, reliability: '95'}, false).reliability).toBe(95);
+        expect(linkOf(typed).reliability).toBe(50);
+        expect(linkOf({...typed, reliability: '95'}).reliability).toBe(95);
     });
 
     test('distances read in the map\'s unit', () => {
@@ -148,6 +161,42 @@ describe('the panel', () => {
         expect(screen.getByLabelText('Your antenna height')).toHaveValue('6');
     });
 
+    test('the map\'s unit changed, the heights are the same heights', async () => {
+        const map = fakeMap();
+        function Switching() {
+            const [unit, setUnit] = React.useState('imperial');
+            return <>
+                <button onClick={() => setUnit((u) => (u === 'imperial' ? 'metric' : 'imperial'))}>unit</button>
+                <Held map={map} scaleUnit={unit}/>
+            </>;
+        }
+        renderWithProviders(<Switching/>);
+        const height = () => screen.getByLabelText('Your antenna height').value;
+        expect(height()).toBe('6');
+        fireEvent.click(screen.getByText('unit'));
+        expect(height()).toBe('1.8');
+        expect(screen.getAllByText('Height (m)', {selector: 'label'})).toHaveLength(2);
+        // And back: what was typed, not what it was rounded to on the way.
+        fireEvent.click(screen.getByText('unit'));
+        expect(height()).toBe('6');
+        fireEvent.click(screen.getByText('unit'));
+        fireEvent.click(screen.getByText('unit'));
+        expect(height()).toBe('6');
+        expect(screen.getByRole('textbox', {name: 'Your antenna'}).value).toBe('Handheld');
+    });
+
+    test('a run cut short by a missing number leaves no "Calculating" behind', async () => {
+        // The terrain is never read: the run stays in flight.
+        loadTerrainGrid.mockImplementation(() => new Promise(() => null));
+        const map = fakeMap();
+        renderWithProviders(<Held map={map}/>);
+        await click(map, -100, 40);
+        expect(await screen.findByText('Reading the terrain…', {}, {timeout: 5000})).toBeInTheDocument();
+        fireEvent.change(screen.getByLabelText('Power (W)'), {target: {value: ''}});
+        expect(screen.getByText(/Fill in every number to see the coverage/)).toBeInTheDocument();
+        expect(screen.queryByText('Reading the terrain…')).toBeNull();
+    });
+
     test('draws nothing until the transmitter is placed', async () => {
         const map = fakeMap();
         renderWithProviders(<Held map={map}/>);
@@ -182,13 +231,24 @@ describe('the panel', () => {
     test('says how fine the terrain it read is', async () => {
         const nx = 201;
         const grid = {west: -100.5, south: 39.5, step: 0.005, nx, ny: nx, values: new Float32Array(nx * nx).fill(500)};
-        loadTerrainGrid.mockImplementation(async () => ({grid, zoom: 8, coverage: 1}));
+        // The file's elevations are further apart (900 m) than the grid read of them (557 m).
+        loadTerrainGrid.mockImplementation(async () => ({grid, zoom: 8, coverage: 1, pixelMeters: 900}));
         const map = fakeMap();
-        renderWithProviders(<Held map={map}/>);
+        const {unmount} = renderWithProviders(<Held map={map}/>);
         await click(map, -100, 40);
         await drawn(map);
-        expect(await screen.findByText(/a sample every 557 m/)).toBeInTheDocument();
+        expect(await screen.findByText(/a sample every 900 m/)).toBeInTheDocument();
         expect(screen.queryByText(/No terrain is downloaded/)).toBeNull();
+        // The ground is asked for as it is below sea level.
+        expect(loadTerrainGrid.mock.calls[0][3].belowSeaLevel).toBe(true);
+        unmount();
+        // A grid coarser than the file's elevations is what is said.
+        loadTerrainGrid.mockImplementation(async () => ({grid, zoom: 12, coverage: 1, pixelMeters: 20}));
+        const second = fakeMap();
+        renderWithProviders(<Held map={second}/>);
+        await click(second, -100, 40);
+        await drawn(second);
+        expect(await screen.findByText(/a sample every 557 m/)).toBeInTheDocument();
     }, 30000);
 
     test('the marker dragged moves the coverage', async () => {

@@ -27,10 +27,10 @@ on the map, so opening one closes the others.
 | Setting | What it means |
 |---------|---------------|
 | **Band** | Common bands. Choosing one fills in **Frequency**. |
-| **Frequency (MHz)** | The frequency you transmit on. You can type any frequency. |
+| **Frequency (MHz)** | The frequency you transmit on, from 20 to 20,000 MHz. The model is most sure from 40 to 10,000 MHz: outside that, treat the map with more caution. |
 | **Power (W)** | The power your radio transmits with. |
 | **Your antenna** | **Handheld**, **Vehicle**, **Base station**, or **Tower** fill in a usual height and gain. Changing the height or gain yourself switches this to **My own**. |
-| **Height** | How high your antenna is above the ground where it stands, in feet or meters (the map's scale unit). It starts at 6 ft (2 m), about the height of a person. |
+| **Height** | How high your antenna is above the ground where it stands, in feet or meters (the map's scale unit). It starts at 6 ft (or 2 m), about the height of a person. Changing the map's scale unit shows the same height in the other unit, and does not change the coverage. |
 | **Gain (dBi)** | The gain of your antenna. |
 | **Feedline loss (dB)** | What is lost in the cable between your radio and its antenna. Leave it at 0 for a handheld. |
 
@@ -83,8 +83,8 @@ signal is steady, and the setting changes little.
 
 ## Terrain
 
-The coverage is only as good as the terrain it reads. The panel says how far apart the terrain's
-samples are.
+The coverage is only as good as the terrain it reads. The panel says how far apart the elevations
+in your terrain file are for the area shown.
 
 - With the **Terrain** map file (see [Map Files](files.md)), there is a sample every few hundred
   meters. Large hills and valleys are counted, and a narrow ridge or a small rise can be missed.
@@ -106,8 +106,8 @@ It counts:
 - An antenna on high ground reaching further than one in a valley.
 - How rough the ground is between the stations.
 
-It covers 20 MHz to 20,000 MHz. It does not predict shortwave (HF) skywave, which bounces off the
-sky and follows different rules.
+It covers 20 MHz to 20,000 MHz, and is most sure from 40 to 10,000 MHz. It does not predict
+shortwave (HF) skywave, which bounces off the sky and follows different rules.
 
 Keep these in mind:
 

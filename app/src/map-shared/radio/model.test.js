@@ -1,6 +1,6 @@
 import {
-    boundsAround, coverageFrame, coverageRows, coverageSummary, freeSpaceLoss, groundOf, linkBudget, linkClass,
-    LOWEST_ANTENNA, LOWEST_MHZ, NONE, pathLoss, radioHorizon, RELIABILITIES, reliabilityOptions, STRONG, THEY_HEAR, WEAK,
+    boundsAround, coarsestSpacing, coverageFrame, coverageRows, coverageSummary, freeSpaceLoss, groundOf, linkBudget, linkClass,
+    LOWEST_ANTENNA, LOWEST_MHZ, NONE, pathLoss, radioHorizon, RELIABILITIES, reliabilityOptions, STRONG, terrainSpacing, THEY_HEAR, WEAK,
     YOU_HEAR,
 } from './model.js';
 import {itm} from './itm.js';
@@ -118,6 +118,13 @@ describe('the ground', () => {
         expect(groundOf(null, {lon: 0, lat: 0})(500, 500)).toBe(0);
     });
 
+    test('its samples are nearer each other east to west away from the equator', () => {
+        expect(terrainSpacing(terrain, 0)).toBeCloseTo(1113.2, 1);
+        expect(terrainSpacing(terrain, 60)).toBeCloseTo(556.6, 1);
+        expect(coarsestSpacing(terrain)).toBeCloseTo(1113.2, 1);
+        expect(terrainSpacing(null, 60)).toBe(Infinity);
+    });
+
     test('bounds around a place are wider in longitude away from the equator', () => {
         const [west, south, east, north] = boundsAround(10, 60, 111320);
         expect(north - south).toBeCloseTo(2, 6);
@@ -155,6 +162,25 @@ describe('coverage', () => {
         // 8.5 km east (behind the wall) against 8.5 km west.
         expect(values[row + 28]).toBe(NONE);
         expect(values[row + 11]).toBeGreaterThanOrEqual(WEAK);
+    });
+
+    test('no path east steps over a wall one sample wide, far from the equator', () => {
+        // At 60 degrees the samples are 56 m apart east to west and 111 m north to south.  A profile
+        // whose points were 111 m apart would step over a wall 56 m wide on some paths east, and
+        // those places would be reached through it.
+        const nx = 801, step = 0.001, lat = 60;
+        const blank = () => ({west: -0.4, south: lat - 0.4, step, nx, ny: nx, values: new Float32Array(nx * nx)});
+        const walled = blank();
+        // 5 km east of the transmitter, one sample wide, 600 m high, north to south.
+        const column = Math.round((0.4 + 5000 / (111320 * 0.5)) / step);
+        for (let j = 0; j < nx; j++) walled.values[j * nx + column] = 600;
+        const origin60 = {lon: 0, lat};
+        const behind = coverageRows({terrain: walled, origin: origin60, frame, budget}, 0, frame.ny);
+        const open = coverageRows({terrain: blank(), origin: origin60, frame, budget}, 0, frame.ny);
+        // The cells 6.5 km east: reached over open ground, and none of them through the wall.
+        const east = (values) => Array.from({length: frame.ny}, (_, j) => values[j * frame.nx + 26]);
+        expect(east(open).filter((v) => v >= WEAK).length).toBeGreaterThan(10);
+        expect(east(behind).every((v) => v === NONE)).toBe(true);
     });
 
     test('rows calculated apart are the rows calculated together', () => {

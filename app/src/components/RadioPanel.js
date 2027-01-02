@@ -4,8 +4,8 @@ import {Button, NumberInput, Progress, Select} from "./ui";
 import {gridCorners, gridImage} from "./FalloutPanel";
 import {loadTerrainGrid} from "./falloutTerrain";
 import {
-    boundsAround, coverageFrame, coverageSummary, HIGHEST_MHZ, linkBudget, LOWEST_MHZ, MEDIAN, radioHorizon,
-    RELIABILITIES, STRONG, terrainSpacing, THEY_HEAR, WEAK, YOU_HEAR,
+    boundsAround, coarsestSpacing, coverageFrame, coverageSummary, HIGHEST_MHZ, linkBudget, LOWEST_MHZ, MEDIAN,
+    radioHorizon, RELIABILITIES, STRONG, THEY_HEAR, WEAK, YOU_HEAR,
 } from "../map-shared/radio/model.js";
 import {runCoverage} from "../map-shared/radio/work.js";
 import {makeRadioWorker} from "../map-shared/radio/radioWorker.js";
@@ -22,8 +22,9 @@ const FEET_PER_METER = 3.28084;
 const METERS_PER_MILE = 1609.344;
 // How many cells across the coverage is calculated on.
 export const CELLS = 400;
-// The terrain is read finer than fallout needs: a ridge decides what is heard behind it.
-const TERRAIN = {deepestZoom: 12, maxTiles: 64, samples: 1600};
+// The terrain is read finer than fallout needs: a ridge decides what is heard behind it.  And as it
+// is below sea level: a signal crosses dry land there as anywhere.
+const TERRAIN = {deepestZoom: 12, maxTiles: 64, samples: 1600, belowSeaLevel: true};
 // The coverage follows what is typed this long after the typing stops.
 const TYPING_DELAY_MS = 400;
 
@@ -84,16 +85,29 @@ export function formatDistance(meters, imperial) {
     return `${value >= 10 ? Math.round(value) : value.toFixed(1)} ${imperial ? "mi" : "km"}`;
 }
 
+// A height is kept as it was typed: {value, imperial (whether it is feet)}.  The model takes it in
+// meters whatever unit the map shows, so changing the map's unit changes no height.
+export function heightMeters(entry) {
+    if (!isNumber(entry.value)) return entry.value;
+    return entry.imperial ? entry.value / FEET_PER_METER : entry.value;
+}
+
+// A height as shown in feet (`imperial`) or meters: what was typed in the unit it was typed in, and
+// to a tenth in the other.
+export function heightShown(entry, imperial) {
+    if (entry.imperial === imperial || !isNumber(entry.value)) return entry.value;
+    return Math.round((imperial ? entry.value * FEET_PER_METER : entry.value / FEET_PER_METER) * 10) / 10;
+}
+
 // What the model takes (model.js's linkBudget) from what was typed, heights in meters; null while
 // any of it is missing or cannot be.
-export function linkOf({mhz, watts, feedLoss, height, gain, otherHeight, otherGain, otherWatts, sensitivity, reliability}, imperial) {
+export function linkOf({mhz, watts, feedLoss, height, gain, otherHeight, otherGain, otherWatts, sensitivity, reliability}) {
     const all = [mhz, watts, feedLoss, height, gain, otherHeight, otherGain, otherWatts, sensitivity];
     if (!all.every(isNumber)) return null;
     if (mhz < LOWEST_MHZ || mhz > HIGHEST_MHZ || watts <= 0 || otherWatts <= 0 || height < 0 || otherHeight < 0 || feedLoss < 0) return null;
-    const toMeters = imperial ? 1 / FEET_PER_METER : 1;
     return {
-        mhz, watts, feedLoss, gain, otherGain, otherWatts, sensitivity, reliability: Number(reliability) || MEDIAN,
-        height: height * toMeters, otherHeight: otherHeight * toMeters,
+        mhz, watts, feedLoss, gain, otherGain, otherWatts, sensitivity, height, otherHeight,
+        reliability: Number(reliability) || MEDIAN,
     };
 }
 
@@ -104,7 +118,7 @@ function Antenna({name, imperial, antenna, onAntenna, height, onHeight, gain, on
         onAntenna(key);
         const known = ANTENNAS[key];
         if (!known) return;
-        onHeight(imperial ? known.feet : known.meters);
+        onHeight({value: imperial ? known.feet : known.meters, imperial});
         onGain(known.gain);
     };
     return <>
@@ -112,9 +126,9 @@ function Antenna({name, imperial, antenna, onAntenna, height, onHeight, gain, on
                 allowDeselect={false} comboboxProps={DROPDOWN}/>
         <div style={{display: "flex", gap: "0.5rem"}}>
             <NumberInput label={`Height (${imperial ? "ft" : "m"})`} size="xs" min={0} max={imperial ? 3000 : 1000}
-                         value={height} aria-label={`${name} antenna height`}
+                         value={heightShown(height, imperial)} aria-label={`${name} antenna height`}
                          onChange={(v) => {
-                             onHeight(v);
+                             onHeight({value: v, imperial});
                              onAntenna(CUSTOM);
                          }}/>
             <NumberInput label="Gain (dBi)" size="xs" min={-20} max={40} value={gain}
@@ -139,10 +153,10 @@ export default function RadioPanel({map, scaleUnit, placing, onPlacing, onClose}
     const [watts, setWatts] = useState(5);
     const [feedLoss, setFeedLoss] = useState(0);
     const [antenna, setAntenna] = useState("handheld");
-    const [height, setHeight] = useState(manHigh);
+    const [height, setHeight] = useState({value: manHigh, imperial});
     const [gain, setGain] = useState(ANTENNAS.handheld.gain);
     const [otherAntenna, setOtherAntenna] = useState("handheld");
-    const [otherHeight, setOtherHeight] = useState(manHigh);
+    const [otherHeight, setOtherHeight] = useState({value: manHigh, imperial});
     const [otherGain, setOtherGain] = useState(ANTENNAS.handheld.gain);
     const [otherWatts, setOtherWatts] = useState(5);
     const [sensitivity, setSensitivity] = useState(-110);
@@ -158,19 +172,12 @@ export default function RadioPanel({map, scaleUnit, placing, onPlacing, onClose}
     const marker = useRef(null);
     const placingNow = useRef(placing);
 
-    // Heights are typed in the map's unit: when it changes, so do they.
-    const unit = useRef(imperial);
-    useEffect(() => {
-        if (unit.current === imperial) return;
-        unit.current = imperial;
-        const convert = (v) => isNumber(v) ? Math.round(imperial ? v * FEET_PER_METER : v / FEET_PER_METER) : v;
-        setHeight(convert);
-        setOtherHeight(convert);
-    }, [imperial]);
-
     const link = useMemo(
-        () => linkOf({mhz, watts, feedLoss, height, gain, otherHeight, otherGain, otherWatts, sensitivity, reliability}, imperial),
-        [mhz, watts, feedLoss, height, gain, otherHeight, otherGain, otherWatts, sensitivity, reliability, imperial]);
+        () => linkOf({
+            mhz, watts, feedLoss, gain, otherGain, otherWatts, sensitivity, reliability,
+            height: heightMeters(height), otherHeight: heightMeters(otherHeight),
+        }),
+        [mhz, watts, feedLoss, height, gain, otherHeight, otherGain, otherWatts, sensitivity, reliability]);
 
     // The layer is of the map's style, which a change of style removes: it is put back when the
     // style has loaded.
@@ -253,6 +260,9 @@ export default function RadioPanel({map, scaleUnit, placing, onPlacing, onClose}
 
     // The coverage, calculated again whenever what it comes from changes.
     useEffect(() => {
+        // Nothing is being calculated until a run starts: one cut short leaves no "Calculating" behind.
+        setBusy(false);
+        setProgress(null);
         if (!map || !transmitter || !link) return;
         const controller = new AbortController();
         const {signal} = controller;
@@ -285,7 +295,10 @@ export default function RadioPanel({map, scaleUnit, placing, onPlacing, onClose}
                 draw();
                 setResult({
                     summary: coverageSummary(grid),
-                    terrain: terrain && {spacing: terrainSpacing(terrain), coverage: loaded.coverage},
+                    // The terrain is no finer than the file's own elevations, nor than the grid read of them.
+                    terrain: terrain && {
+                        spacing: Math.max(loaded.pixelMeters || 0, coarsestSpacing(terrain)), coverage: loaded.coverage,
+                    },
                     radius: meters,
                     reliability: link.reliability,
                 });

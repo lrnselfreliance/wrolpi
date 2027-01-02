@@ -50,6 +50,7 @@ Information about the parts of the WROLPi interface.
     * [Exporting a Map as a PDF](modules/map/export.md)
     * [Fallout Simulator](modules/map/fallout.md)
     * [Species](modules/map/species.md)
+    * [Radio Coverage](modules/map/radio.md)
     * [ATAK and iTAK](modules/map/atak.md)
 * [Zim](modules/zim/index.md)
 * [Repos](modules/repos/index.md)

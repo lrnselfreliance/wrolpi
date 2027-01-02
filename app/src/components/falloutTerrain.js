@@ -11,6 +11,8 @@ const MAX_TILES = 36;
 const DEEPEST_ZOOM = 9;
 // How many samples the grid has along its longer side.
 const GRID_SAMPLES = 600;
+// Around the equator (m): a zoom's tiles share it.
+const EARTH_CIRCUMFERENCE = 40075016.686;
 
 function tileX(lon, z) {
     return Math.floor((lon + 180) / 360 * 2 ** z);
@@ -66,7 +68,9 @@ export function openTerrainFiles() {
 }
 
 // The terrarium elevation (m) at `lon`, `lat` of the read tiles, or null where none was read.
-function sample(tiles, n, lon, lat) {
+// Below sea level is the sea floor, mostly, and fallout lands on the water: it is taken as the sea
+// unless `belowSeaLevel` keeps it (dry land lies below the sea too).
+function sample(tiles, n, lon, lat, belowSeaLevel) {
     const r = lat * Math.PI / 180;
     // A plume may cross the antimeridian: longitudes wrap.
     const fx = ((((lon + 180) % 360) + 360) % 360) / 360 * n;
@@ -77,17 +81,23 @@ function sample(tiles, n, lon, lat) {
     const py = Math.min(Math.floor((fy % 1) * image.height), image.height - 1);
     const p = (py * image.width + px) * 4;
     const d = image.data;
-    // Terrarium: meters = R * 256 + G + B / 256 - 32768.  Below sea level is the sea floor, mostly:
-    // fallout lands on the water.
+    // Terrarium: meters = R * 256 + G + B / 256 - 32768.
     const meters = d[p] * 256 + d[p + 1] + d[p + 2] / 256 - 32768;
-    return Number.isFinite(meters) ? Math.max(0, meters) : null;
+    if (!Number.isFinite(meters)) return null;
+    return belowSeaLevel ? meters : Math.max(0, meters);
 }
 
 // An elevation grid over `bounds` ([west, south, east, north], degrees) around ground zero at `lon`,
 // `lat`, or null when no terrain file covers ground zero.  Where no file covers the grid, it is as
 // high as ground zero (flat ground, as the model takes it without terrain).  {grid, zoom, coverage
-// (share of samples read from a file)}.
-export async function loadTerrainGrid(bounds, lon, lat) {
+// (share of samples read from a file), pixelMeters (how far apart the file's own elevations are on
+// the ground at `lat`, at the zoom read: the grid's samples may be nearer than that, and are then
+// the same elevation repeated)}.  What fallout needs of the ground is the default; another reader
+// may ask for finer (`deepestZoom`, `maxTiles` read at most, `samples` along the longer side), and
+// for the ground below sea level as it is (`belowSeaLevel`).
+export async function loadTerrainGrid(bounds, lon, lat, {
+    deepestZoom = DEEPEST_ZOOM, maxTiles = MAX_TILES, samples = GRID_SAMPLES, belowSeaLevel = false,
+} = {}) {
     const files = await openTerrainFiles();
     if (!files.length) return null;
     // Web Mercator tiles end at 85 degrees.
@@ -97,9 +107,9 @@ export async function loadTerrainGrid(bounds, lon, lat) {
         h.minLon < east && h.maxLon > west && h.minLat < north && h.maxLat > south);
     if (!covering.length) return null;
 
-    let zoom = Math.min(DEEPEST_ZOOM, Math.max(...covering.map((f) => f.header.maxZoom)));
+    let zoom = Math.min(deepestZoom, Math.max(...covering.map((f) => f.header.maxZoom)));
     const count = (z) => (tileX(east, z) - tileX(west, z) + 1) * (tileY(south, z) - tileY(north, z) + 1);
-    while (zoom > 0 && count(zoom) > MAX_TILES) zoom--;
+    while (zoom > 0 && count(zoom) > maxTiles) zoom--;
 
     // Each tile from the finest file which has it.
     const tiles = new Map();
@@ -122,20 +132,22 @@ export async function loadTerrainGrid(bounds, lon, lat) {
     if (!tiles.size) return null;
 
     const n = 2 ** zoom;
-    const groundZero = sample(tiles, n, lon, lat);
+    const groundZero = sample(tiles, n, lon, lat, belowSeaLevel);
     if (groundZero === null) return null;
 
-    const step = Math.max(east - west, north - south) / GRID_SAMPLES;
+    const step = Math.max(east - west, north - south) / samples;
     const nx = Math.ceil((east - west) / step) + 1;
     const ny = Math.ceil((north - south) / step) + 1;
     const values = new Float32Array(nx * ny);
     let read = 0;
     for (let j = 0; j < ny; j++) {
         for (let i = 0; i < nx; i++) {
-            const v = sample(tiles, n, west + i * step, south + j * step);
+            const v = sample(tiles, n, west + i * step, south + j * step, belowSeaLevel);
             values[j * nx + i] = v === null ? groundZero : v;
             if (v !== null) read++;
         }
     }
-    return {grid: {west, south, step, nx, ny, values}, zoom, coverage: read / (nx * ny)};
+    const tileWidth = tiles.values().next().value.width;
+    const pixelMeters = EARTH_CIRCUMFERENCE * Math.cos(lat * Math.PI / 180) / (n * tileWidth);
+    return {grid: {west, south, step, nx, ny, values}, zoom, coverage: read / (nx * ny), pixelMeters};
 }

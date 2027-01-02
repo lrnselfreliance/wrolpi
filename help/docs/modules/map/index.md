@@ -16,6 +16,7 @@ self-hosting vector maps from a single PMTiles file.
 | [Exporting a Map as a PDF](export.md) | Printing a 1:24,000 topographic sheet, or carrying it on a phone. |
 | [Fallout Simulator](fallout.md) | Where the fallout of nuclear bursts would land, hour by hour, and the weather forecast it uses. |
 | [Species](species.md) | The plants and animals seen near a place, and each one's range as dots on the map. |
+| [Radio Coverage](radio.md) | Where a transmitter would be heard over the terrain, and where a station could answer it. |
 | [ATAK and iTAK](atak.md) | The ATAK tab: adding your map to ATAK or iTAK, taking an area offline, and the tile service. |
 
 ## Map Tab
@@ -34,6 +35,8 @@ The Map tab displays an interactive map with the following controls:
   [Fallout Simulator](fallout.md).
 - **Species** (top-right, 🌿) — The plants and animals seen near the middle of the map, and where each
   has been seen. See [Species](species.md).
+- **Radio** (top-right, 📡) — Where a transmitter you place would be heard, and where a station could
+  answer it. See [Radio Coverage](radio.md).
 - **Scale Bar** (bottom-left) — Distance scale. Click to toggle between metric and imperial.
 - **Dark/Light Mode** — The map automatically matches your WROLPi theme.
 

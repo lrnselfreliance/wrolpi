@@ -4,8 +4,8 @@ import {Button, NumberInput, Progress, Select} from "./ui";
 import {gridCorners, gridImage} from "./FalloutPanel";
 import {loadTerrainGrid} from "./falloutTerrain";
 import {
-    boundsAround, coverageFrame, coverageSummary, HIGHEST_MHZ, linkBudget, LOWEST_MHZ, radioHorizon, STRONG,
-    terrainSpacing, THEY_HEAR, WEAK, YOU_HEAR,
+    boundsAround, coverageFrame, coverageSummary, HIGHEST_MHZ, linkBudget, LOWEST_MHZ, MEDIAN, radioHorizon,
+    RELIABILITIES, STRONG, terrainSpacing, THEY_HEAR, WEAK, YOU_HEAR,
 } from "../map-shared/radio/model.js";
 import {runCoverage} from "../map-shared/radio/work.js";
 import {makeRadioWorker} from "../map-shared/radio/radioWorker.js";
@@ -70,6 +70,12 @@ const RADIUS_CHOICES = RADII.map((km) => ({
     value: String(km), label: `${km} km (${Math.round(km * 1000 / METERS_PER_MILE)} mi)`,
 }));
 
+// How sure the link is to be: the median is what the model gives of itself.
+const RELIABILITY_CHOICES = RELIABILITIES.map((percent) => ({
+    value: String(percent),
+    label: percent === MEDIAN ? `${percent}% of the time and places (the median)` : `${percent}% of the time and places`,
+}));
+
 const isNumber = (v) => typeof v === "number" && Number.isFinite(v);
 
 // `meters` as the user reads distances.
@@ -80,13 +86,13 @@ export function formatDistance(meters, imperial) {
 
 // What the model takes (model.js's linkBudget) from what was typed, heights in meters; null while
 // any of it is missing or cannot be.
-export function linkOf({mhz, watts, feedLoss, height, gain, otherHeight, otherGain, otherWatts, sensitivity}, imperial) {
+export function linkOf({mhz, watts, feedLoss, height, gain, otherHeight, otherGain, otherWatts, sensitivity, reliability}, imperial) {
     const all = [mhz, watts, feedLoss, height, gain, otherHeight, otherGain, otherWatts, sensitivity];
     if (!all.every(isNumber)) return null;
     if (mhz < LOWEST_MHZ || mhz > HIGHEST_MHZ || watts <= 0 || otherWatts <= 0 || height < 0 || otherHeight < 0 || feedLoss < 0) return null;
     const toMeters = imperial ? 1 / FEET_PER_METER : 1;
     return {
-        mhz, watts, feedLoss, gain, otherGain, otherWatts, sensitivity,
+        mhz, watts, feedLoss, gain, otherGain, otherWatts, sensitivity, reliability: Number(reliability) || MEDIAN,
         height: height * toMeters, otherHeight: otherHeight * toMeters,
     };
 }
@@ -141,6 +147,7 @@ export default function RadioPanel({map, scaleUnit, placing, onPlacing, onClose}
     const [otherWatts, setOtherWatts] = useState(5);
     const [sensitivity, setSensitivity] = useState(-110);
     const [radius, setRadius] = useState("25");
+    const [reliability, setReliability] = useState(String(MEDIAN));
     const [progress, setProgress] = useState(null);
     const [busy, setBusy] = useState(false);
     const [failed, setFailed] = useState(false);
@@ -162,8 +169,8 @@ export default function RadioPanel({map, scaleUnit, placing, onPlacing, onClose}
     }, [imperial]);
 
     const link = useMemo(
-        () => linkOf({mhz, watts, feedLoss, height, gain, otherHeight, otherGain, otherWatts, sensitivity}, imperial),
-        [mhz, watts, feedLoss, height, gain, otherHeight, otherGain, otherWatts, sensitivity, imperial]);
+        () => linkOf({mhz, watts, feedLoss, height, gain, otherHeight, otherGain, otherWatts, sensitivity, reliability}, imperial),
+        [mhz, watts, feedLoss, height, gain, otherHeight, otherGain, otherWatts, sensitivity, reliability, imperial]);
 
     // The layer is of the map's style, which a change of style removes: it is put back when the
     // style has loaded.
@@ -280,6 +287,7 @@ export default function RadioPanel({map, scaleUnit, placing, onPlacing, onClose}
                     summary: coverageSummary(grid),
                     terrain: terrain && {spacing: terrainSpacing(terrain), coverage: loaded.coverage},
                     radius: meters,
+                    reliability: link.reliability,
                 });
             } catch (e) {
                 if (!signal.aborted) setFailed(true);
@@ -348,6 +356,12 @@ export default function RadioPanel({map, scaleUnit, placing, onPlacing, onClose}
             Sensitivity is the weakest signal a receiver makes out: more negative hears further. FM voice radios are
             near -110 to -120 dBm, LoRa near -120 to -135 dBm.
         </div>
+        <Select label="Reliability" size="xs" data={RELIABILITY_CHOICES} value={reliability}
+                onChange={(v) => v && setReliability(v)} allowDeselect={false} comboboxProps={DROPDOWN}/>
+        <div style={MUTED}>
+            How sure the link is to be. A radio signal fades and returns: higher counts only the places which
+            stay covered through more of it, so the coverage is smaller.
+        </div>
         <Select label="Calculate this far around" size="xs" data={RADIUS_CHOICES} value={radius}
                 onChange={(v) => v && setRadius(v)} allowDeselect={false} comboboxProps={DROPDOWN}/>
 
@@ -372,7 +386,7 @@ export default function RadioPanel({map, scaleUnit, placing, onPlacing, onClose}
                 <span><strong>{b.label}</strong>: {b.meaning}</span>
             </div>)}
             <div style={{marginTop: "0.5rem"}}>
-                Two-way over <strong>{Math.round(twoWay * 100)}%</strong> of
+                Two-way {result.reliability}% of the time over <strong>{Math.round(twoWay * 100)}%</strong> of
                 the {formatDistance(result.radius, imperial)} around the transmitter
                 {result.summary.farthest > 0 && <>, as far as <strong>{formatDistance(result.summary.farthest, imperial)}</strong></>}.
             </div>
@@ -392,8 +406,8 @@ export default function RadioPanel({map, scaleUnit, placing, onPlacing, onClose}
         </div>}
 
         <div style={{...MUTED, fontSize: "0.6875rem", marginTop: "0.75rem"}}>
-            An estimate by the Longley-Rice model (NTIA's ITM), for half of the time and places: terrain and the
-            curve of the earth are counted; buildings, trees, repeaters and skywave are not.
+            An estimate by the Longley-Rice model (NTIA's ITM): terrain and the curve of the earth are counted;
+            buildings, trees, repeaters and skywave are not.
         </div>
     </div>;
 }

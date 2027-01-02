@@ -5,8 +5,7 @@ station could answer it. It counts the hills and valleys between the two station
 [terrain](terrain.md) on your WROLPi. It runs in your browser and works without the Internet.
 
 **Warning!** This is an estimate, not a measurement. It counts the terrain and the curve of the
-earth. It does not count buildings, trees, repeaters, or skywave. It shows the middle case: what
-you would get about half of the time and in half of the places. Test a link you will depend on.
+earth. It does not count buildings, trees, repeaters, or skywave. Test a link you will depend on.
 
 ## Seeing Your Coverage
 
@@ -47,6 +46,7 @@ The map is of a conversation, so it also needs to know who you are talking to.
 | **Their antenna**, **Height**, **Gain** | As for your station. |
 | **Their power (W)** | The power they answer with. A weaker radio can hear you from further away than it can answer. |
 | **Sensitivity (dBm)** | The weakest signal a receiver can make out. A more negative number hears further. FM voice radios are near -110 to -120 dBm, and LoRa radios (Meshtastic) near -120 to -135 dBm. The same value is used for both stations. |
+| **Reliability** | How sure the link is to be. See [Reliability](#reliability). |
 | **Calculate this far around** | How far from the transmitter the coverage is calculated. A shorter distance is drawn in finer detail. |
 
 ## The Colors
@@ -62,6 +62,24 @@ The map is of a conversation, so it also needs to know who you are talking to.
 Below the legend, the panel says how much of the area can talk both ways and how far the farthest
 such place is. It also says how far the two antennas would see each other over flat ground, which is
 a quick check of what height alone gives you.
+
+## Reliability
+
+A radio signal is not steady. It fades and returns through the day and the seasons, and it differs
+between two spots a short walk apart. **Reliability** says how much of that you want the map to
+allow for.
+
+| Reliability | What the colors mean |
+|-------------|----------------------|
+| **50% (the median)** | The link works about half of the time, in half of the places like it. This is the largest coverage and the least sure. |
+| **75%**, **90%**, **95%** | The link works that share of the time and places. |
+| **99%** | The link works nearly always. This is the smallest coverage. |
+
+Choose 50% to see how far you might reach on a good day, and 90% or more for a link you want to
+count on. The panel says which you chose beside the result, such as "Two-way 90% of the time".
+
+Reliability changes the map most over rough ground and long distances. Over short, flat paths the
+signal is steady, and the setting changes little.
 
 ## Terrain
 
@@ -93,8 +111,8 @@ sky and follows different rules.
 
 Keep these in mind:
 
-- **The middle case.** The map shows the median: a real signal is weaker than this about half of
-  the time. **Two-way, strong** (green) leaves 10 dB to spare, which covers most of that fading.
+- **Reliability.** At 50% a real signal is weaker than the map shows about half of the time. Raise
+  [Reliability](#reliability) for a link you will depend on.
 - **Antennas near the ground.** With nothing but terrain counted, the model is generous to handheld
   radios. Trees and buildings around a person take away much of what it promises.
 - **A hilltop transmitter.** Coverage from a ridge or summit depends on exactly where the marker

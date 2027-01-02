@@ -7,7 +7,7 @@
 // Buildings, trees, the ionosphere (skywave) and ducting are left out.
 //
 // Distances and heights are meters, frequencies MHz, powers W, gains dBi, losses dB.
-import {itm} from './itm.js';
+import {itm, ITM_DEFAULTS} from './itm.js';
 
 const EARTH_RADIUS = 6371000;
 // The median bending of the atmosphere: the earth as 4/3 its radius.
@@ -51,27 +51,39 @@ export function radioHorizon(h1, h2) {
 
 // The loss (dB) of a path: over the ground `heights` (m above sea level, `spacing` meters apart,
 // the first under the transmitter and the last, `heights[last]`, under the receiver), between
-// antennas `hTx` and `hRx` above the ground, at `mhz`.  Never less than free space by more than the
-// atmosphere helps; free space where the model has no answer.
-export function pathLoss(heights, last, spacing, hTx, hRx, mhz) {
+// antennas `hTx` and `hRx` above the ground, at `mhz`; `options` (reliabilityOptions) say how much
+// of the time and places it is not to be exceeded in, the median without them.  Never less than free
+// space by more than the atmosphere helps; free space where the model has no answer.
+export function pathLoss(heights, last, spacing, hTx, hRx, mhz, options = ITM_DEFAULTS) {
     const d = last * spacing;
     const f = clamp(mhz, LOWEST_MHZ, HIGHEST_MHZ);
     const free = freeSpaceLoss(d, f);
     const loss = itm(heights, last, spacing, clamp(hTx, LOWEST_ANTENNA, HIGHEST_ANTENNA),
-        clamp(hRx, LOWEST_ANTENNA, HIGHEST_ANTENNA), f);
+        clamp(hRx, LOWEST_ANTENNA, HIGHEST_ANTENNA), f, options);
     return Number.isFinite(loss) ? Math.max(loss, free - MOST_GAIN) : free;
+}
+
+// How sure a link may be asked to be (percent of the time and places), from the median.
+export const RELIABILITIES = [50, 75, 90, 95, 99];
+export const MEDIAN = 50;
+
+// What the model is asked for a link which is to work `percent` of the time and in `percent` of the
+// places like it (its mobile mode, where one percentage is of both); the median of situations, as
+// the model's confidence is left.  At 50 it is the median the model gives without options.
+export function reliabilityOptions(percent = MEDIAN) {
+    return {...ITM_DEFAULTS, mdvar: 2, time: percent, location: percent};
 }
 
 const dbm = (watts) => 10 * log10(watts * 1000);
 
 // A link as the model takes it, from what the user gives: {mhz, watts, feedLoss, height, gain (the
 // transmitter's), otherHeight, otherGain, otherWatts (the other station's), sensitivity (dBm, of
-// both receivers)}.  `out` is the loss (dB) a path may have for the other station to hear the
+// both receivers), reliability (percent, the median without it)}.  `out` is the loss (dB) a path may have for the other station to hear the
 // transmitter, and `back` for the transmitter to hear the other station.
 export function linkBudget(link) {
     const gains = link.gain + link.otherGain - link.feedLoss - link.sensitivity;
     return {
-        mhz: link.mhz, hTx: link.height, hRx: link.otherHeight,
+        mhz: link.mhz, hTx: link.height, hRx: link.otherHeight, options: reliabilityOptions(link.reliability),
         out: dbm(link.watts) + gains,
         back: dbm(link.otherWatts) + gains,
     };
@@ -142,7 +154,7 @@ export function coverageRows({terrain, origin, frame, budget}, from, to) {
             const last = Math.min(Math.max(Math.ceil(d / spacing), FEWEST_PROFILE_POINTS), MOST_PROFILE_POINTS);
             heights[0] = here;
             for (let k = 1; k <= last; k++) heights[k] = ground(x * k / last, y * k / last);
-            const loss = pathLoss(heights, last, d / last, budget.hTx, budget.hRx, budget.mhz);
+            const loss = pathLoss(heights, last, d / last, budget.hTx, budget.hRx, budget.mhz, budget.options);
             values[(j - from) * frame.nx + i] = linkClass(budget, loss);
         }
     }

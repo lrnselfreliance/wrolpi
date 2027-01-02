@@ -1,6 +1,7 @@
 import {
     boundsAround, coverageFrame, coverageRows, coverageSummary, freeSpaceLoss, groundOf, linkBudget, linkClass,
-    LOWEST_ANTENNA, LOWEST_MHZ, NONE, pathLoss, radioHorizon, STRONG, THEY_HEAR, WEAK, YOU_HEAR,
+    LOWEST_ANTENNA, LOWEST_MHZ, NONE, pathLoss, radioHorizon, RELIABILITIES, reliabilityOptions, STRONG, THEY_HEAR, WEAK,
+    YOU_HEAR,
 } from './model.js';
 import {itm} from './itm.js';
 
@@ -72,6 +73,35 @@ describe('the link', () => {
         expect(linkClass(budget, budget.out + 1)).toBe(NONE);
         const quiet = linkBudget({...LINK, watts: 0.5, otherWatts: 50});
         expect(linkClass(quiet, quiet.out + 1)).toBe(YOU_HEAR);
+    });
+});
+
+describe('reliability', () => {
+    const ground = Float64Array.from({length: 201}, (_, i) => 300 + 80 * Math.sin(i / 9));
+    const loss = (percent) => pathLoss(ground, 200, 100, 10, 2, 146.52, reliabilityOptions(percent));
+
+    test('the median is what the model gives when nothing is asked', () => {
+        // To a thousandth of a dB: the model's own median is of a deviate it only approximates as zero.
+        expect(loss(50)).toBeCloseTo(pathLoss(ground, 200, 100, 10, 2, 146.52), 3);
+        expect(loss()).toBe(loss(50));
+    });
+
+    test('a surer link is a path taken to lose more, each step more than the last', () => {
+        const losses = RELIABILITIES.map(loss);
+        for (let i = 1; i < losses.length; i++) expect(losses[i]).toBeGreaterThan(losses[i - 1]);
+        expect(loss(90) - loss(50)).toBeGreaterThan(3);
+        expect(loss(99) - loss(50)).toBeLessThan(40);
+    });
+
+    test('a link asked to be surer reaches fewer places', () => {
+        const frame = coverageFrame(20000, 30);
+        const covered = (reliability) => coverageSummary({...frame, values: coverageRows(
+            {terrain: null, origin: {lon: 0, lat: 0}, frame, budget: linkBudget({...LINK, reliability})}, 0, frame.ny)});
+        const median = covered(50), sure = covered(95);
+        expect(sure.shares[NONE]).toBeGreaterThan(median.shares[NONE]);
+        expect(sure.farthest).toBeLessThan(median.farthest);
+        // Without a reliability the link is the median.
+        expect(covered(undefined).shares).toEqual(median.shares);
     });
 });
 

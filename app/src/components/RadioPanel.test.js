@@ -101,6 +101,11 @@ describe('what the model is given', () => {
         expect(linkOf({...typed, otherHeight: -1}, false)).toBeNull();
     });
 
+    test('the link is the median until a reliability is chosen', () => {
+        expect(linkOf(typed, false).reliability).toBe(50);
+        expect(linkOf({...typed, reliability: '95'}, false).reliability).toBe(95);
+    });
+
     test('distances read in the map\'s unit', () => {
         expect(formatDistance(50000, false)).toBe('50 km');
         expect(formatDistance(1609.344 * 2.5, true)).toBe('2.5 mi');
@@ -171,7 +176,7 @@ describe('the panel', () => {
         expect(loadTerrainGrid.mock.calls[0][3].deepestZoom).toBeGreaterThan(9);
         // Without terrain the panel says the ground is taken as flat.
         expect(await screen.findByText(/No terrain is downloaded/)).toBeInTheDocument();
-        expect(screen.getByText(/Two-way over/)).toBeInTheDocument();
+        expect(screen.getByText(/Two-way 50% of the time over/)).toBeInTheDocument();
     }, 30000);
 
     test('says how fine the terrain it read is', async () => {
@@ -216,6 +221,26 @@ describe('the panel', () => {
         await drawn(map);
         expect((map.source.coordinates[0][0] + map.source.coordinates[1][0]) / 2).toBeCloseTo(-90, 6);
     }, 40000);
+
+    test('a surer link is drawn over less of the map', async () => {
+        // Over rolling ground: the signal varies from place to place with how rough the ground is.
+        const nx = 201;
+        const grid = {west: -100.5, south: 39.5, step: 0.005, nx, ny: nx, values: new Float32Array(nx * nx)};
+        for (let j = 0; j < nx; j++) for (let i = 0; i < nx; i++) grid.values[j * nx + i] = 400 + 60 * Math.sin(i / 3) * Math.cos(j / 4);
+        loadTerrainGrid.mockImplementation(async () => ({grid, zoom: 8, coverage: 1}));
+        const map = fakeMap();
+        renderWithProviders(<Held map={map}/>);
+        await click(map, -100, 40);
+        expect(await screen.findByText(/Two-way 50% of the time over/, {}, {timeout: 20000})).toBeInTheDocument();
+        const share = () => Number(screen.getByText(/Two-way \d+% of the time over/).textContent.match(/over (\d+)%/)[1]);
+        const median = share();
+        // jsdom scrolls nothing into view, which an opened dropdown asks for.
+        Element.prototype.scrollIntoView = Element.prototype.scrollIntoView || (() => null);
+        fireEvent.click(screen.getByRole('textbox', {name: 'Reliability'}));
+        fireEvent.click(await screen.findByText('95% of the time and places'));
+        expect(await screen.findByText(/Two-way 95% of the time over/, {}, {timeout: 20000})).toBeInTheDocument();
+        expect(share()).toBeLessThan(median);
+    }, 60000);
 
     test('a missing number is asked for, and nothing more is calculated', async () => {
         const map = fakeMap();

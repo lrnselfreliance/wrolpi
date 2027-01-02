@@ -1,5 +1,7 @@
 jest.mock('../api', () => ({getMapFiles: jest.fn()}));
 jest.mock('./mapOverlays', () => ({mediaUrl: path => `/media/${path}`}));
+// What a terrain file holds at a tile, when a test says: (z, x, y) => {data} or undefined.
+let mockTile = null;
 jest.mock('pmtiles', () => ({
     __esModule: true,
     PMTiles: class {
@@ -11,9 +13,9 @@ jest.mock('pmtiles', () => ({
             return {maxZoom: this.url.includes('fine') ? 12 : 8, minLon: -180, maxLon: 180, minLat: -85, maxLat: 85};
         }
 
-        // Every tile is the same picture (mockPixel).
-        async getZxy() {
-            return {data: new Uint8Array(1)};
+        // Every tile is the same picture, unless a test says what a file holds (mockTile).
+        async getZxy(z, x, y) {
+            return mockTile ? mockTile(z, x, y) : {data: new Uint8Array(1)};
         }
     },
 }));
@@ -127,5 +129,108 @@ describe('loadTerrainGrid', () => {
         const deep = await loadTerrainGrid(BOUNDS, -116.85, 36.25, {deepestZoom: 12, samples: 50});
         expect(deep.zoom).toBe(12);
         expect(deep.pixelMeters).toBeCloseTo(meters / 16, 3);
+    });
+});
+
+describe('loadTerrainGrid over a file with tiles which cannot be read', () => {
+    let loadTerrainGrid;
+    let getContext;
+    let realBlob;
+    // The deepest zoom whose tiles are images: deeper, the file has nothing yet (a file still being
+    // downloaded has its size, and zeros where some of its tiles will be).
+    let deepestImage;
+    // Zooms the file has no tile at, at all.
+    let missing;
+    const {tilePosition} = require('./mapElevation');
+    // A tile is 2 pixels square: each pixel says its tile's zoom, and which pixel it is.
+    const metersOf = (z, pixel) => z * 100 + pixel;
+    const terrarium = (meters) => [Math.floor((meters + 32768) / 256), (meters + 32768) % 256, 0, 255];
+
+    beforeEach(() => {
+        jest.resetModules();
+        require('../api').getMapFiles.mockResolvedValue({files: [{kind: 'terrain', path: 'map/fine.pmtiles'}]});
+        ({loadTerrainGrid} = require('./falloutTerrain'));
+        deepestImage = 12;
+        missing = new Set();
+        mockTile = (z) => (missing.has(z) ? undefined : {data: Uint8Array.of(z)});
+        // jsdom decodes no image: what a tile holds is read from the blob it is made of.
+        realBlob = global.Blob;
+        global.Blob = class {
+            constructor(parts) {
+                this.parts = parts;
+            }
+        };
+        global.createImageBitmap = jest.fn(async (blob) => {
+            const z = blob.parts[0][0];
+            if (z > deepestImage) throw new DOMException('The source image could not be decoded.', 'InvalidStateError');
+            return {width: 2, height: 2, z};
+        });
+        getContext = jest.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => {
+            let drawn = null;
+            return {
+                drawImage: (bitmap) => {
+                    drawn = bitmap;
+                },
+                getImageData: () => ({
+                    width: 2, height: 2,
+                    data: Uint8ClampedArray.from([0, 1, 2, 3].flatMap((pixel) => terrarium(metersOf(drawn.z, pixel)))),
+                }),
+            };
+        });
+    });
+    afterEach(() => {
+        getContext.mockRestore();
+        global.Blob = realBlob;
+        delete global.createImageBitmap;
+        mockTile = null;
+    });
+
+    const BOUNDS = [-110.3, 40.35, -109.7, 40.8];
+    const [LON, LAT] = [-110.0155, 40.5675];
+    const OPTIONS = {deepestZoom: 12, maxTiles: 64, samples: 40};
+    // The pixel (0 to 3, row by row) of the zoom `z` tile over a place.
+    const pixelAt = (lon, lat, z) => {
+        const {fx, fy} = tilePosition(lon, lat, z);
+        return Math.min(Math.floor(fy * 2), 1) * 2 + Math.min(Math.floor(fx * 2), 1);
+    };
+    const zoomsRead = (grid) => [...new Set(Array.from(grid.values, (v) => Math.floor(v / 100)))];
+
+    test('reads the deepest zoom when its tiles are images', async () => {
+        const loaded = await loadTerrainGrid(BOUNDS, LON, LAT, OPTIONS);
+        expect(zoomsRead(loaded.grid)).toEqual([loaded.zoom]);
+        expect(loaded.coverage).toBe(1);
+    });
+
+    test('reads coarser tiles where the deep ones are not images, and says how coarse', async () => {
+        const whole = await loadTerrainGrid(BOUNDS, LON, LAT, OPTIONS);
+        deepestImage = 8;
+        const loaded = await loadTerrainGrid(BOUNDS, LON, LAT, OPTIONS);
+        // The ground is read, all of it, from zoom 8.
+        expect(loaded).not.toBeNull();
+        expect(zoomsRead(loaded.grid)).toEqual([8]);
+        expect(loaded.coverage).toBe(1);
+        // Each sample from the pixel of the coarser tile which is over it, not a pixel of its corner.
+        const {grid} = loaded;
+        const seen = new Set();
+        for (const [i, j] of [[0, 0], [grid.nx - 1, 0], [0, grid.ny - 1], [grid.nx - 1, grid.ny - 1], [20, 15]]) {
+            const pixel = pixelAt(grid.west + i * grid.step, grid.south + j * grid.step, 8);
+            expect(grid.values[j * grid.nx + i]).toBe(metersOf(8, pixel));
+            seen.add(pixel);
+        }
+        expect(seen.size).toBeGreaterThan(1);
+        // The elevations are as far apart as zoom 8's, whatever zoom was asked for.
+        expect(loaded.pixelMeters).toBeCloseTo(whole.pixelMeters * 2 ** (whole.zoom - 8), 3);
+    });
+
+    test('reads coarser tiles where the file has none at the deep zooms', async () => {
+        missing = new Set([12, 11, 10]);
+        const loaded = await loadTerrainGrid(BOUNDS, LON, LAT, OPTIONS);
+        expect(zoomsRead(loaded.grid)).toEqual([9]);
+        expect(loaded.coverage).toBe(1);
+    });
+
+    test('no terrain when no zoom of the file can be read', async () => {
+        deepestImage = -1;
+        expect(await loadTerrainGrid(BOUNDS, LON, LAT, OPTIONS)).toBeNull();
     });
 });

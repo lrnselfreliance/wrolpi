@@ -70,15 +70,21 @@ export function openTerrainFiles() {
 // The terrarium elevation (m) at `lon`, `lat` of the read tiles, or null where none was read.
 // Below sea level is the sea floor, mostly, and fallout lands on the water: it is taken as the sea
 // unless `belowSeaLevel` keeps it (dry land lies below the sea too).
+//
+// `tiles` has, for each tile of the zoom read (`n` tiles across the world), the picture its ground
+// is in: {image, across, left, top}.  That is the tile itself (across 1), or a coarser tile over it
+// where the tile itself could not be read, in which it is one of `across` tiles each way, `left`
+// from the west and `top` from the north.
 function sample(tiles, n, lon, lat, belowSeaLevel) {
     const r = lat * Math.PI / 180;
     // A plume may cross the antimeridian: longitudes wrap.
     const fx = ((((lon + 180) % 360) + 360) % 360) / 360 * n;
     const fy = (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n;
-    const image = tiles.get(`${Math.floor(fx)}/${Math.floor(fy)}`);
-    if (!image) return null;
-    const px = Math.min(Math.floor((fx % 1) * image.width), image.width - 1);
-    const py = Math.min(Math.floor((fy % 1) * image.height), image.height - 1);
+    const tile = tiles.get(`${Math.floor(fx)}/${Math.floor(fy)}`);
+    if (!tile) return null;
+    const {image, across, left, top} = tile;
+    const px = Math.min(Math.floor((left + fx % 1) / across * image.width), image.width - 1);
+    const py = Math.min(Math.floor((top + fy % 1) / across * image.height), image.height - 1);
     const p = (py * image.width + px) * 4;
     const d = image.data;
     // Terrarium: meters = R * 256 + G + B / 256 - 32768.
@@ -91,8 +97,12 @@ function sample(tiles, n, lon, lat, belowSeaLevel) {
 // `lat`, or null when no terrain file covers ground zero.  Where no file covers the grid, it is as
 // high as ground zero (flat ground, as the model takes it without terrain).  {grid, zoom, coverage
 // (share of samples read from a file), pixelMeters (how far apart the file's own elevations are on
-// the ground at `lat`, at the zoom read: the grid's samples may be nearer than that, and are then
-// the same elevation repeated)}.  What fallout needs of the ground is the default; another reader
+// the ground at `lat`, at the coarsest zoom read: the grid's samples may be nearer than that, and
+// are then the same elevation repeated)}.
+//
+// A tile which cannot be read at the zoom chosen is read from the coarser tile over it, and so on
+// up: a file still being downloaded has its size, and nothing yet where some of its tiles are, and
+// a file need not hold every tile of its deepest zoom.  What fallout needs of the ground is the default; another reader
 // may ask for finer (`deepestZoom`, `maxTiles` read at most, `samples` along the longer side), and
 // for the ground below sea level as it is (`belowSeaLevel`).
 export async function loadTerrainGrid(bounds, lon, lat, {
@@ -111,19 +121,43 @@ export async function loadTerrainGrid(bounds, lon, lat, {
     const count = (z) => (tileX(east, z) - tileX(west, z) + 1) * (tileY(south, z) - tileY(north, z) + 1);
     while (zoom > 0 && count(zoom) > maxTiles) zoom--;
 
-    // Each tile from the finest file which has it.
+    // The pixels of tile `x`, `y` of zoom `z`, from the finest file which has it as an image, or
+    // null; read once, however many of the tiles under it ask.
+    const pictures = new Map();
+    const picture = (z, x, y) => {
+        const key = `${z}/${x}/${y}`;
+        if (!pictures.has(key)) {
+            pictures.set(key, (async () => {
+                for (const {tiles: file, header} of covering) {
+                    if (header.maxZoom < z) continue;
+                    try {
+                        const tile = await file.getZxy(z, x, y);
+                        if (tile?.data) return await decodeTile(tile.data);
+                    } catch (e) {
+                        // Not an image, or not to be had: another file, or a coarser tile, may be.
+                    }
+                }
+                return null;
+            })());
+        }
+        return pictures.get(key);
+    };
+
+    // Each tile from the deepest zoom at which it can be read.
     const tiles = new Map();
     const reads = [];
+    let coarsest = zoom;
     for (let x = tileX(west, zoom); x <= tileX(east, zoom); x++) {
         for (let y = tileY(north, zoom); y <= tileY(south, zoom); y++) {
+            const column = wrapTileX(x, zoom);
             reads.push((async () => {
-                for (const {tiles: file, header} of covering) {
-                    if (header.maxZoom < zoom) continue;
-                    const tile = await file.getZxy(zoom, wrapTileX(x, zoom), y);
-                    if (tile?.data) {
-                        tiles.set(`${wrapTileX(x, zoom)}/${y}`, await decodeTile(tile.data));
-                        return;
-                    }
+                for (let z = zoom; z >= 0; z--) {
+                    const across = 2 ** (zoom - z);
+                    const image = await picture(z, Math.floor(column / across), Math.floor(y / across));
+                    if (!image) continue;
+                    tiles.set(`${column}/${y}`, {image, across, left: column % across, top: y % across});
+                    coarsest = Math.min(coarsest, z);
+                    return;
                 }
             })());
         }
@@ -147,7 +181,7 @@ export async function loadTerrainGrid(bounds, lon, lat, {
             if (v !== null) read++;
         }
     }
-    const tileWidth = tiles.values().next().value.width;
-    const pixelMeters = EARTH_CIRCUMFERENCE * Math.cos(lat * Math.PI / 180) / (n * tileWidth);
+    const tileWidth = tiles.values().next().value.image.width;
+    const pixelMeters = EARTH_CIRCUMFERENCE * Math.cos(lat * Math.PI / 180) / (2 ** coarsest * tileWidth);
     return {grid: {west, south, step, nx, ny, values}, zoom, coverage: read / (nx * ny), pixelMeters};
 }

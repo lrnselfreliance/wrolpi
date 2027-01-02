@@ -1,97 +1,56 @@
 import {
-    boundsAround, coverageFrame, coverageRows, coverageSummary, diffractionLoss, effectiveHeight, freeSpaceLoss,
-    groundOf,
-    knifeEdgeLoss, linkBudget, linkClass, NONE, pathLoss, planeEarthLoss, radioHorizon, STRONG, THEY_HEAR, WEAK,
-    YOU_HEAR,
+    boundsAround, coverageFrame, coverageRows, coverageSummary, freeSpaceLoss, groundOf, linkBudget, linkClass,
+    LOWEST_ANTENNA, LOWEST_MHZ, NONE, pathLoss, radioHorizon, STRONG, THEY_HEAR, WEAK, YOU_HEAR,
 } from './model.js';
+import {itm} from './itm.js';
 
 const flat = (points, height = 0) => new Float32Array(points + 1).fill(height);
 
-describe('losses', () => {
+describe('the loss of a path', () => {
     test('free space is 32.45 dB at 1 km and 1 MHz, and 20 dB more per tenfold', () => {
         expect(freeSpaceLoss(1000, 1)).toBeCloseTo(32.45, 2);
         expect(freeSpaceLoss(10000, 100)).toBeCloseTo(92.45, 2);
         expect(freeSpaceLoss(0, 100)).toBe(0);
     });
 
-    test('plane earth grows 40 dB per tenfold, and less with higher antennas', () => {
-        expect(planeEarthLoss(10000, 10, 10)).toBeCloseTo(120, 6);
-        expect(planeEarthLoss(100000, 10, 10) - planeEarthLoss(10000, 10, 10)).toBeCloseTo(40, 6);
-        // Below a hand's height an antenna is taken as a hand's height.
-        expect(planeEarthLoss(10000, 0, 0.5)).toBeCloseTo(160, 6);
-    });
-
-    test('a knife edge on the ray loses 6 dB, far below it nothing, above it more', () => {
-        expect(knifeEdgeLoss(0)).toBeCloseTo(6.03, 1);
-        expect(knifeEdgeLoss(-1)).toBe(0);
-        expect(knifeEdgeLoss(-Infinity)).toBe(0);
-        // P.526's curve: about 13 dB at v = 1, about 24 dB at v = 4.
-        expect(knifeEdgeLoss(1)).toBeCloseTo(13.5, 0);
-        expect(knifeEdgeLoss(4)).toBeGreaterThan(24);
-        expect(knifeEdgeLoss(4)).toBeLessThan(26);
-    });
-
     test('the radio horizon of a 100 m mast and a person is about 46 km', () => {
         // 4.12 km * (sqrt(100) + sqrt(1.5)).
         expect(radioHorizon(100, 1.5) / 1000).toBeCloseTo(46.2, 0);
     });
-});
 
-describe('diffraction', () => {
-    test('high antennas over a short flat path lose nothing', () => {
-        expect(diffractionLoss(flat(20), 20, 100, 30, 30, 146)).toBe(0);
+    test('is what the Irregular Terrain Model gives', () => {
+        const heights = flat(100, 300);
+        heights[50] = 500;
+        expect(pathLoss(heights, 100, 200, 10, 2, 146.52)).toBe(itm(heights, 100, 200, 10, 2, 146.52));
     });
 
-    test('a ridge across the path loses much, and more at a higher frequency', () => {
-        const heights = flat(20);
-        heights[10] = 200;
-        const vhf = diffractionLoss(heights, 20, 500, 10, 10, 146);
-        const uhf = diffractionLoss(heights, 20, 500, 10, 10, 446);
-        expect(vhf).toBeGreaterThan(25);
-        expect(uhf).toBeGreaterThan(vhf + 3);
+    test('grows with distance, and a ridge in the way adds to it', () => {
+        const near = pathLoss(flat(50), 50, 100, 2, 2, 146.52);
+        const far = pathLoss(flat(200), 200, 100, 2, 2, 146.52);
+        expect(far).toBeGreaterThan(near + 15);
+        const ridge = flat(200);
+        for (let i = 95; i <= 105; i++) ridge[i] = 300;
+        expect(pathLoss(ridge, 200, 100, 2, 2, 146.52)).toBeGreaterThan(far + 5);
     });
 
-    test('a ridge below the ray between two hilltops loses nothing', () => {
-        const heights = flat(20);
-        heights[0] = 500;
-        heights[20] = 500;
-        heights[10] = 200;
-        expect(diffractionLoss(heights, 20, 500, 10, 10, 146)).toBe(0);
+    test('an antenna on a hill reaches the plain with far less loss than from the plain', () => {
+        const hill = flat(200);
+        for (let i = 0; i < 5; i++) hill[i] = 500 - 100 * i;
+        expect(pathLoss(hill, 200, 100, 2, 2, 146.52)).toBeLessThan(pathLoss(flat(200), 200, 100, 2, 2, 146.52) - 20);
     });
 
-    test('the curve of the earth is in the way far past the horizon', () => {
-        // Two people 60 km apart over the sea: the horizon of both is about 10 km.
-        const near = diffractionLoss(flat(50), 50, 100, 1.5, 1.5, 146);
-        const far = diffractionLoss(flat(200), 200, 300, 1.5, 1.5, 146);
-        expect(far).toBeGreaterThan(near + 8);
-        expect(far).toBeGreaterThan(20);
+    test('is never much less than free space, whatever the ground', () => {
+        const valley = flat(100);
+        valley[0] = 2000;
+        valley[100] = 2000;
+        expect(pathLoss(valley, 100, 100, 30, 30, 446)).toBeGreaterThan(freeSpaceLoss(10000, 446) - 6.001);
     });
 
-    test('a path is as lossy one way as the other', () => {
-        const heights = flat(30);
-        heights[7] = 150;
-        heights[22] = 90;
-        const reversed = Float32Array.from(heights).reverse();
-        expect(diffractionLoss(heights, 30, 400, 20, 2, 446))
-            .toBeCloseTo(diffractionLoss(reversed, 30, 400, 2, 20, 446), 3);
-    });
-
-    test('the loss of a flat path is free space or plane earth, and the diffraction', () => {
-        const heights = flat(20, 300);
-        expect(pathLoss(heights, 20, 500, 10, 10, 146)).toBeCloseTo(
-            Math.max(freeSpaceLoss(10000, 146), planeEarthLoss(10000, 10, 10))
-            + diffractionLoss(heights, 20, 500, 10, 10, 146), 6);
-    });
-
-    test('an antenna on a hill is as high as the hill over the ground of the path', () => {
-        expect(effectiveHeight(2, 500, 100)).toBe(402);
-        // In a hollow it is still as high as it is above its own ground.
-        expect(effectiveHeight(2, 100, 500)).toBe(2);
-        // A person on a 500 m hill reaches a person on the plain with far less loss than from the plain.
-        const hill = flat(40);
-        hill[0] = 500;
-        hill[1] = 250;
-        expect(pathLoss(hill, 40, 500, 2, 2, 146)).toBeLessThan(pathLoss(flat(40), 40, 500, 2, 2, 146) - 30);
+    test('takes the nearest the model allows of an antenna or a frequency past its limits', () => {
+        const heights = flat(50);
+        expect(pathLoss(heights, 50, 100, 0, 2, 146.52)).toBe(pathLoss(heights, 50, 100, LOWEST_ANTENNA, 2, 146.52));
+        expect(pathLoss(heights, 50, 100, 2, 2, 5)).toBe(pathLoss(heights, 50, 100, 2, 2, LOWEST_MHZ));
+        expect(Number.isFinite(pathLoss(heights, 50, 100, 0, 0, 1))).toBe(true);
     });
 });
 

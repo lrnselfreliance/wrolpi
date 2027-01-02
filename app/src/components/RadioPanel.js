@@ -4,8 +4,8 @@ import {Button, NumberInput, Progress, Select} from "./ui";
 import {gridCorners, gridImage} from "./FalloutPanel";
 import {loadTerrainGrid} from "./falloutTerrain";
 import {
-    boundsAround, coverageFrame, coverageSummary, linkBudget, radioHorizon, STRONG, terrainSpacing, THEY_HEAR, WEAK,
-    YOU_HEAR,
+    boundsAround, coverageFrame, coverageSummary, HIGHEST_MHZ, linkBudget, LOWEST_MHZ, radioHorizon, STRONG,
+    terrainSpacing, THEY_HEAR, WEAK, YOU_HEAR,
 } from "../map-shared/radio/model.js";
 import {runCoverage} from "../map-shared/radio/work.js";
 import {makeRadioWorker} from "../map-shared/radio/radioWorker.js";
@@ -83,7 +83,7 @@ export function formatDistance(meters, imperial) {
 export function linkOf({mhz, watts, feedLoss, height, gain, otherHeight, otherGain, otherWatts, sensitivity}, imperial) {
     const all = [mhz, watts, feedLoss, height, gain, otherHeight, otherGain, otherWatts, sensitivity];
     if (!all.every(isNumber)) return null;
-    if (mhz <= 0 || watts <= 0 || otherWatts <= 0 || height < 0 || otherHeight < 0 || feedLoss < 0) return null;
+    if (mhz < LOWEST_MHZ || mhz > HIGHEST_MHZ || watts <= 0 || otherWatts <= 0 || height < 0 || otherHeight < 0 || feedLoss < 0) return null;
     const toMeters = imperial ? 1 / FEET_PER_METER : 1;
     return {
         mhz, watts, feedLoss, gain, otherGain, otherWatts, sensitivity,
@@ -328,7 +328,7 @@ export default function RadioPanel({map, scaleUnit, placing, onPlacing, onClose}
         <Select label="Band" size="xs" data={BAND_CHOICES} value={band} placeholder="A frequency of my own"
                 onChange={(v) => v && setMhz(Number(v))} comboboxProps={DROPDOWN}/>
         <div style={{display: "flex", gap: "0.5rem"}}>
-            <NumberInput label="Frequency (MHz)" size="xs" min={20} max={6000} value={mhz} onChange={setMhz}/>
+            <NumberInput label="Frequency (MHz)" size="xs" min={LOWEST_MHZ} max={HIGHEST_MHZ} value={mhz} onChange={setMhz}/>
             <NumberInput label="Power (W)" size="xs" min={0.001} max={100000} value={watts} onChange={setWatts}/>
         </div>
         <Antenna name="Your" imperial={imperial} antenna={antenna} onAntenna={setAntenna}
@@ -352,7 +352,7 @@ export default function RadioPanel({map, scaleUnit, placing, onPlacing, onClose}
                 onChange={(v) => v && setRadius(v)} allowDeselect={false} comboboxProps={DROPDOWN}/>
 
         {!link && <div role="alert" style={{color: "var(--danger)", marginTop: "0.5rem"}}>
-            Fill in every number to see the coverage.
+            Fill in every number to see the coverage. The frequency is from {LOWEST_MHZ} to {HIGHEST_MHZ.toLocaleString()} MHz.
         </div>}
         {failed && <div role="alert" style={{color: "var(--danger)", marginTop: "0.5rem"}}>
             The coverage could not be calculated.
@@ -392,8 +392,8 @@ export default function RadioPanel({map, scaleUnit, placing, onPlacing, onClose}
         </div>}
 
         <div style={{...MUTED, fontSize: "0.6875rem", marginTop: "0.75rem"}}>
-            An estimate for line-of-sight bands (about 30 MHz to 3 GHz): terrain and the curve of the earth are
-            counted; buildings, trees, repeaters, skywave and weather are not. The edges are the best case.
+            An estimate by the Longley-Rice model (NTIA's ITM), for half of the time and places: terrain and the
+            curve of the earth are counted; buildings, trees, repeaters and skywave are not.
         </div>
     </div>;
 }

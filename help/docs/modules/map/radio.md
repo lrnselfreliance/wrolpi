@@ -5,9 +5,8 @@ station could answer it. It counts the hills and valleys between the two station
 [terrain](terrain.md) on your WROLPi. It runs in your browser and works without the Internet.
 
 **Warning!** This is an estimate, not a measurement. It counts the terrain and the curve of the
-earth. It does not count buildings, trees, repeaters, skywave, or weather, and it has not been
-checked against measured signals. Treat the edges of the colors as the best case, and test a link
-you will depend on.
+earth. It does not count buildings, trees, repeaters, or skywave. It shows the middle case: what
+you would get about half of the time and in half of the places. Test a link you will depend on.
 
 ## Seeing Your Coverage
 
@@ -74,15 +73,32 @@ samples are.
 - A finer terrain file covering your area is used automatically when one is in your map directory.
 - Without terrain for a place, the panel warns you and treats the ground as flat.
 
-## What the Estimate Counts
+## How the Estimate Is Made
+
+The loss of the signal between the two stations comes from the Longley-Rice model, also called the
+Irregular Terrain Model (ITM). It was developed by the United States' Institute for Telecommunication
+Sciences and is the model most coverage tools use. WROLPi's copy gives the same answers as the
+Institute's own.
+
+It counts:
 
 - The loss of the signal over distance, including how the ground weakens a signal between two low
   antennas.
 - Hills and ridges in the way, and the curve of the earth.
 - An antenna on high ground reaching further than one in a valley.
+- How rough the ground is between the stations.
 
-It is meant for line-of-sight bands, from about 30 MHz to 3 GHz. It does not predict shortwave (HF)
-skywave, which bounces off the sky and follows different rules.
+It covers 20 MHz to 20,000 MHz. It does not predict shortwave (HF) skywave, which bounces off the
+sky and follows different rules.
 
-Over water or very flat ground, far past the horizon and between high antennas, the estimate is
-optimistic.
+Keep these in mind:
+
+- **The middle case.** The map shows the median: a real signal is weaker than this about half of
+  the time. **Two-way, strong** (green) leaves 10 dB to spare, which covers most of that fading.
+- **Antennas near the ground.** With nothing but terrain counted, the model is generous to handheld
+  radios. Trees and buildings around a person take away much of what it promises.
+- **A hilltop transmitter.** Coverage from a ridge or summit depends on exactly where the marker
+  is. A marker a short way off the top can lose half of its coverage, so drag it to the highest
+  ground and compare.
+- **Very short paths.** The model is meant for stations at least 1 km (0.6 miles) apart. Closer
+  than that, treat the colors as a rough guide.

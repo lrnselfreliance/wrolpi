@@ -95,6 +95,9 @@ describe('what the model is given', () => {
     test('nothing while a number is missing or cannot be', () => {
         expect(linkOf({...typed, watts: ''}, false)).toBeNull();
         expect(linkOf({...typed, mhz: 0}, false)).toBeNull();
+        // The model is of 20 MHz to 20 GHz.
+        expect(linkOf({...typed, mhz: 19}, false)).toBeNull();
+        expect(linkOf({...typed, mhz: 20001}, false)).toBeNull();
         expect(linkOf({...typed, otherHeight: -1}, false)).toBeNull();
     });
 
@@ -108,7 +111,7 @@ describe('what the model is given', () => {
         expect(COVERAGE_BANDS[COVERAGE_BANDS.length - 1].rate).toBe(THEY_HEAR);
         const rates = COVERAGE_BANDS.map((b) => b.rate);
         expect([...rates].sort((a, b) => b - a)).toEqual(rates);
-        expect(BANDS.every((b) => b.mhz >= 30 && b.mhz <= 3000)).toBe(true);
+        expect(BANDS.every((b) => b.mhz >= 20 && b.mhz <= 20000)).toBe(true);
     });
 });
 
@@ -219,7 +222,7 @@ describe('the panel', () => {
         renderWithProviders(<Held map={map}/>);
         fireEvent.change(screen.getByLabelText('Power (W)'), {target: {value: ''}});
         await click(map, -100, 40);
-        expect(screen.getByText('Fill in every number to see the coverage.')).toBeInTheDocument();
+        expect(screen.getByText(/Fill in every number to see the coverage/)).toBeInTheDocument();
         await act(() => new Promise((resolve) => setTimeout(resolve, 600)));
         expect(map.source).toBeNull();
     });

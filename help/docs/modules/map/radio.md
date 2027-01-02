@@ -89,6 +89,8 @@ in your terrain file are for the area shown.
 - With the **Terrain** map file (see [Map Files](files.md)), there is a sample every few hundred
   meters. Large hills and valleys are counted, and a narrow ridge or a small rise can be missed.
 - A finer terrain file covering your area is used automatically when one is in your map directory.
+- While a terrain file is still downloading, its finest detail is not there yet. The coverage is
+  made from the coarser detail the file already has, and the panel says how coarse that is.
 - Without terrain for a place, the panel warns you and treats the ground as flat.
 
 ## How the Estimate Is Made

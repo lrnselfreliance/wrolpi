@@ -608,17 +608,7 @@ class ConfigFile:
         api_app.shared_ctx.configs_import_skipped[self.file_name] = int(value)
 
     def read_config_file(self, file: pathlib.Path = None) -> dict:
-        file = file or self.get_file()
-        with file.open('rt') as fh:
-            try:
-                config_data = yaml.load(fh, Loader=yaml.CSafeLoader)
-            except yaml.constructor.ConstructorError:
-                logger_.warning(f'Config file contains Python objects, using slow loader: {file}')
-                fh.seek(0)
-                config_data = yaml.load(fh, Loader=yaml.Loader)
-            if not isinstance(config_data, dict):
-                raise InvalidConfig(f'Config file is invalid: {file}')
-            return config_data
+        return read_config_data(file or self.get_file())
 
     def _get_backup_filename(self):
         """Returns the path for the backup file for today."""
@@ -1135,16 +1125,48 @@ def write_config_data(config: dict, config_file: pathlib.Path, width: int = 90):
         raise
 
 
+PYTHON_TAG_PREFIX = 'tag:yaml.org,2002:python/'
+# Python objects that old versions wrote into configs, each with one plain value as its only argument.
+LEGACY_CONFIG_VALUE_TAGS = {
+    'object/apply:decimal.Decimal',
+    'object/apply:wrolpi.dates.Seconds',
+    'object/apply:wrolpi.downloader.DownloadFrequency',
+    'object/apply:wrolpi.downloader.DownloadStatus',
+}
+# Old versions wrote a path as its parts.
+LEGACY_CONFIG_PATH_TAGS = {
+    'object/apply:pathlib.PosixPath',
+    'object/apply:pathlib._local.PosixPath',
+}
+
+
+class ConfigLoader(yaml.CSafeLoader):
+    """Reads a config file as plain data.
+
+    A config file is never trusted to name code: nothing a file names is imported, called or built.  The few
+    Python-tagged values that old versions wrote are read as the plain values inside them (an enum or Decimal as
+    its value, a path as text, a tuple as a list).  Any other Python tag fails the read."""
+
+    def construct_legacy_python(self, tag_suffix: str, node: yaml.Node):
+        if tag_suffix == 'tuple' and isinstance(node, yaml.SequenceNode):
+            return self.construct_sequence(node)
+        if isinstance(node, yaml.SequenceNode) and all(isinstance(i, yaml.ScalarNode) for i in node.value):
+            args = self.construct_sequence(node)
+            if tag_suffix in LEGACY_CONFIG_VALUE_TAGS and len(args) == 1 and isinstance(args[0], (str, int)):
+                return args[0]
+            if tag_suffix in LEGACY_CONFIG_PATH_TAGS and args and all(isinstance(i, str) for i in args):
+                return str(pathlib.PurePosixPath(*args))
+        raise yaml.constructor.ConstructorError(
+            None, None, f'Python objects are not allowed in a config: {node.tag}', node.start_mark)
+
+
+ConfigLoader.add_multi_constructor(PYTHON_TAG_PREFIX, ConfigLoader.construct_legacy_python)
+
+
 def read_config_data(file: pathlib.Path) -> dict:
-    """Read a YAML config file into a dict.  Mirrors `ConfigFile.read_config_file`, but is standalone so
-    `MultiFileConfig` can use it without a `ConfigFile` instance."""
+    """Read a YAML config file into a dict of plain data, see `ConfigLoader`."""
     with file.open('rt') as fh:
-        try:
-            config_data = yaml.load(fh, Loader=yaml.CSafeLoader)
-        except yaml.constructor.ConstructorError:
-            logger_.warning(f'Config file contains Python objects, using slow loader: {file}')
-            fh.seek(0)
-            config_data = yaml.load(fh, Loader=yaml.Loader)
+        config_data = yaml.load(fh, Loader=ConfigLoader)
     if not isinstance(config_data, dict):
         raise InvalidConfig(f'Config file is invalid: {file}')
     return config_data

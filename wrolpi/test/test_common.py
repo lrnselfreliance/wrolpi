@@ -19,6 +19,7 @@ from unittest import mock
 
 import pytest
 import pytz
+import yaml
 
 import wrolpi.vars
 from wrolpi import common
@@ -1525,3 +1526,87 @@ def test_wrolpi_config_is_never_searched_for(test_directory, test_wrolpi_config,
     })
     with mock.patch.object(common, 'PYTEST', False), mock.patch.object(common, 'CONFIG_DIR', config_directory):
         assert common.get_wrolpi_config().get_file() == config_directory / 'wrolpi.yaml'
+
+
+def _read_with_config_file(file):
+    return common.ConfigFile.read_config_file(common.ConfigFile.__new__(common.ConfigFile), file)
+
+
+CONFIG_READERS = pytest.mark.parametrize('read', [common.read_config_data, _read_with_config_file],
+                                         ids=['read_config_data', 'ConfigFile.read_config_file'])
+
+
+@CONFIG_READERS
+@pytest.mark.parametrize('template', [
+    '!!python/object/apply:os.system ["touch {marker}"]',
+    '!!python/object/apply:subprocess.check_call [["touch", "{marker}"]]',
+    '!!python/object/new:subprocess.Popen [["touch", "{marker}"]]',
+    '!!python/object/apply:pathlib.Path.touch [!!python/object/apply:pathlib.PosixPath ["{marker}"]]',
+    '!!python/object/apply:decimal.Decimal\n  args: ["1"]\n  listitems: [1]',
+    '!!python/object/apply:wrolpi.downloader.DownloadFrequency\n  args: [604800]\n  state: {{a: 1}}',
+    '!!python/name:os.system',
+    '!!python/module:os',
+    '!!python/object:wrolpi.common.ConfigFile {{}}',
+])
+def test_read_config_refuses_python_objects(test_directory, read, template):
+    """A config file is data.  Reading one never imports, calls or builds what the file names."""
+    marker = test_directory / 'marker'
+    file = test_directory / 'config.yaml'
+    file.write_text(f'version: 1\nvalue: {template.format(marker=marker)}\n')
+
+    with pytest.raises(yaml.YAMLError):
+        read(file)
+
+    time.sleep(0.2)  # A started process would have created the marker by now.
+    assert not marker.exists()
+
+
+@CONFIG_READERS
+def test_read_config_legacy_python_values(test_directory, read):
+    """Configs written by old versions tagged enums, Decimals, paths and tuples as Python objects.  They are
+    read as the plain values inside them."""
+    file = test_directory / 'config.yaml'
+    file.write_text('''
+decimal: !!python/object/apply:decimal.Decimal
+- '1.50'
+frequency: !!python/object/apply:wrolpi.downloader.DownloadFrequency
+- 604800
+seconds: !!python/object/apply:wrolpi.dates.Seconds
+- 86400
+status: !!python/object/apply:wrolpi.downloader.DownloadStatus
+- new
+path: !!python/object/apply:pathlib.PosixPath
+- /
+- media
+- wrolpi
+local_path: !!python/object/apply:pathlib._local.PosixPath
+- /media/wrolpi/videos
+tuple: !!python/tuple
+- 1
+- a
+nested: !!python/tuple
+- !!python/object/apply:decimal.Decimal ['2']
+plain: [1, two, 3.5]
+version: 3
+''')
+
+    config = read(file)
+
+    assert config == dict(
+        decimal='1.50',
+        frequency=604800,
+        seconds=86400,
+        status='new',
+        path='/media/wrolpi',
+        local_path='/media/wrolpi/videos',
+        tuple=[1, 'a'],
+        nested=['2'],
+        plain=[1, 'two', 3.5],
+        version=3,
+    )
+    for value in (config['decimal'], config['frequency'], config['seconds'], config['status'], config['path'],
+                  config['tuple']):
+        assert type(value) in (str, int, list)
+    # What was read can be written again.
+    common.write_config_data(config, file)
+    assert read(file) == config

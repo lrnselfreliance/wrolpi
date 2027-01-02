@@ -44,6 +44,9 @@ The Docs module automatically creates collections for authors and subjects extra
 * **Authors** (`/docs/authors`) - Browse documents grouped by author.
 * **Subjects** (`/docs/subjects`) - Browse documents grouped by subject.
 
+Some files have an abstract in their Subject field. WROLPi shows that text as the document's description and does not
+make a subject of it.
+
 Clicking an author or subject name filters the document list to show only matching documents.
 
 ## Searching

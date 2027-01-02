@@ -6,7 +6,7 @@ from sqlalchemy import event, text
 
 from modules.docs.lib import find_passages, HIGHLIGHT_START, HIGHLIGHT_END, is_valid_author, split_authors, \
     get_or_create_author_collection, \
-    get_or_create_subject_collection, normalize_author, normalize_subject, split_subjects, is_valid_subject, \
+    get_or_create_subject_collection, normalize_author, normalize_subject, split_subjects, is_valid_subject, is_prose_subject, \
     search_authors_by_name, search_subjects_by_name, _search_docs, _fetch_section_hints
 from modules.docs.models import Doc, DocSection
 from wrolpi.files.models import FileGroup
@@ -134,9 +134,11 @@ def test_normalize_subject():
     # Decode HTML entities.
     assert normalize_subject('First &amp; Second') == 'First & Second'
 
-    # Truncate long strings.
-    long_subject = 'x' * 200
-    assert len(normalize_subject(long_subject)) == 150
+    # Line breaks are never kept.
+    assert normalize_subject('First\r\nAid  Kits') == 'First Aid Kits'
+
+    # Long strings are not truncated, that would make them valid.
+    assert not is_valid_subject(normalize_subject('x' * 200))
 
     # Title-case normalization.
     assert normalize_subject('science fiction') == 'Science Fiction'
@@ -164,6 +166,34 @@ def test_split_subjects():
     # Empty/None.
     assert split_subjects('') == []
     assert split_subjects(None) == []
+
+
+@pytest.mark.parametrize('subject', [
+    'We describe a method\nto purify water',
+    'We describe a method to purify water with sand ' * 4,
+    'We describe a method to purify water. It needs only sand, and it works in every climate.',
+    # A piece of this alone could be a subject.
+    'We describe a method; it needs only sand, and it works in every climate that was tested. Costs are low.',
+])
+def test_is_prose_subject(subject):
+    """An abstract is not a subject."""
+    assert is_prose_subject(subject)
+
+
+@pytest.mark.parametrize('subject', [
+    None,
+    '',
+    'Farming',
+    'Science, Technology and Society',
+    'First Aid,GENERAL PREP.,HEALTH',
+    'Farming;\nGardening;\nWater',
+    'United States. Congress. House. Committee on Foreign Affairs',
+    'St. Louis (Mo.) -- History',
+    # Many subjects are long together.
+    ';'.join(f'Subject number {i}' for i in range(20)),
+])
+def test_is_not_prose_subject(subject):
+    assert not is_prose_subject(subject)
 
 
 def test_get_or_create_author_collection(test_session):

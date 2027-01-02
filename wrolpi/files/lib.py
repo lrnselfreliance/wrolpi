@@ -30,7 +30,8 @@ from wrolpi.cmd import which
 from wrolpi.common import get_media_directory, wrol_mode_check, logger, \
     chunks, chunks_by_stem, walk, \
     get_wrolpi_config, \
-    unique_by_predicate, get_paths_in_media_directory, TRACE_LEVEL, get_relative_to_media_directory, strip_surrogates
+    unique_by_predicate, get_paths_in_media_directory, TRACE_LEVEL, get_relative_to_media_directory, \
+    strip_surrogates, get_checked_media_path
 from wrolpi.dates import now, from_timestamp, months_selector_to_where, date_range_to_where
 from wrolpi.config_version import count_config_change_curs
 from wrolpi.db import get_db_session, get_db_curs, values_clause, session_curs
@@ -144,8 +145,7 @@ def _get_file_dict(session: Session, file: pathlib.Path) -> Dict:
 
 
 def get_file_dict(session: Session, file: str) -> Dict:
-    media_directory = get_media_directory()
-    return _get_file_dict(session, media_directory / file)
+    return _get_file_dict(session, get_checked_media_path(file))
 
 
 async def set_file_viewed(file: pathlib.Path):
@@ -254,7 +254,7 @@ def list_directories_contents(session: Session, directories_: List[str]) -> Dict
     This should only be used by the frontend for it's FileBrowser."""
     media_directory = get_media_directory()
     # Convert all directories to pathlib.Path.
-    directories = {media_directory / i for i in directories_}
+    directories = {get_checked_media_path(i) for i in directories_}
     if invalid_directories := [i for i in directories if not i.is_dir()]:
         raise UnknownDirectory(f'Invalid directories: {invalid_directories}')
 
@@ -410,9 +410,8 @@ async def delete(*paths: Union[str, pathlib.Path], force: bool = False, post_pro
     The DB cleanup of the deleted FileGroups finishes before this returns; the global modelers/indexers are
     queued in the FileWorker.  If post_processing is False they are not queued at all — use this when the caller will trigger modeling itself (e.g. the upload endpoint
     follows up with `upsert_file`)."""
-    media_directory = get_media_directory()
-    paths = [media_directory / i for i in paths]
-    if any(i == media_directory for i in paths):
+    paths = [get_checked_media_path(i) for i in paths]
+    if any(i == get_media_directory() for i in paths):
         raise InvalidFile(f'Cannot delete the media directory')
     for path in paths:
         if not path.is_dir() and not path.is_file():
@@ -2413,8 +2412,7 @@ def get_bulk_tag_preview(session: Session, paths: List[str]) -> BulkTagPreview:
 
     Returns the count of files that will be tagged and the tags that are shared by ALL files.
     """
-    media_directory = get_media_directory()
-    absolute_paths = [media_directory / p for p in paths]
+    absolute_paths = [get_checked_media_path(p) for p in paths]
 
     # Collect all file paths (expanding directories recursively)
     all_file_paths: List[pathlib.Path] = []
@@ -2517,6 +2515,9 @@ def queue_bulk_tag_job(paths: List[str], add_tag_names: List[str], remove_tag_na
     """Add a bulk tagging job to the queue."""
     from wrolpi.api_utils import api_app
 
+    for path in paths:
+        get_checked_media_path(path)
+
     job = dict(
         paths=paths,
         add_tag_names=add_tag_names,
@@ -2610,8 +2611,7 @@ async def _process_bulk_tag_job(job: dict):
     add_tag_names = job['add_tag_names']
     remove_tag_names = job['remove_tag_names']
 
-    media_directory = get_media_directory()
-    absolute_paths = [media_directory / p for p in paths]
+    absolute_paths = [get_checked_media_path(p) for p in paths]
 
     # Collect all file paths (expanding directories recursively)
     all_file_paths: List[pathlib.Path] = []
@@ -2848,9 +2848,7 @@ def list_archive_contents(path: pathlib.Path) -> dict:
 
     Returns: {"entries": [...], "total_size": int, "total_files": int}
     """
-    media_directory = get_media_directory()
-    if not str(path).startswith(str(media_directory)):
-        raise InvalidFile('Path must be within the media directory')
+    path = get_checked_media_path(path)
     if not path.is_file():
         raise InvalidFile(f'Archive file does not exist: {path}')
 
@@ -2930,9 +2928,7 @@ def stream_archive_member(archive_path: pathlib.Path, member_path: str) -> Tuple
 
     Security: validates member_path has no '..' components.
     """
-    media_directory = get_media_directory()
-    if not str(archive_path).startswith(str(media_directory)):
-        raise InvalidFile('Path must be within the media directory')
+    archive_path = get_checked_media_path(archive_path)
     if not archive_path.is_file():
         raise InvalidFile(f'Archive file does not exist: {archive_path}')
 

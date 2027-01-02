@@ -11,7 +11,7 @@ from sanic_ext import validate
 from sanic_ext.extensions.openapi import openapi
 
 from wrolpi.common import get_media_directory, wrol_mode_check, get_relative_to_media_directory, logger, \
-    background_task, timer, TRACE_LEVEL, unique_by_predicate
+    background_task, timer, TRACE_LEVEL, unique_by_predicate, get_checked_media_path
 from wrolpi.errors import InvalidFile, UnknownDirectory, FileUploadFailed, FileConflict
 from wrolpi.events import Events
 from wrolpi.files.progress import save_recently_viewed_config
@@ -53,7 +53,7 @@ async def get_file(request: Request, body: schema.FileRequest):
         raise InvalidFile()
 
     if not body.skip_tracking:
-        background_task(lib.set_file_viewed(get_media_directory() / body.file))
+        background_task(lib.set_file_viewed(get_checked_media_path(body.file)))
     return json_response({'file': file})
 
 
@@ -140,10 +140,9 @@ async def refresh(request: Request):
     from wrolpi.files.worker import file_worker
 
     if request.body:
-        media_directory = get_media_directory()
         if not isinstance(request.json['paths'], list):
             raise ValueError('Can only refresh a list')
-        paths = [media_directory / i for i in request.json['paths']]
+        paths = [get_checked_media_path(i) for i in request.json['paths']]
         # When user explicitly specifies files, don't expand to stem-mates.
         # This allows refreshing specific files without discovering related files.
         expand_stems = not all(p.is_file() for p in paths)
@@ -199,12 +198,16 @@ async def post_search_directories(request, body: schema.DirectoriesSearchRequest
         })
 
     session = request.ctx.session
-    path = get_media_directory() / body.path
+    try:
+        path = get_checked_media_path(body.path)
+    except InvalidFile:
+        # Only directories in the media directory can match.
+        path = None
     if __debug__ and logger.isEnabledFor(TRACE_LEVEL):
         logger.trace(f'post_search_directories: {path=}')
 
     try:
-        matching_directories = lib.get_matching_directories(path)
+        matching_directories = lib.get_matching_directories(path) if path else []
     except FileNotFoundError:
         matching_directories = []
     if __debug__ and logger.isEnabledFor(TRACE_LEVEL):
@@ -244,7 +247,7 @@ async def post_search_directories(request, body: schema.DirectoriesSearchRequest
         logger.trace(f'post_search_directories: {directories=}')
 
     body = {
-        'is_dir': path.is_dir() and lib.get_real_path_name(path) == path,
+        'is_dir': bool(path) and path.is_dir() and lib.get_real_path_name(path) == path,
         'directories': directories,
         'channel_directories': channel_directories,
         'domain_directories': domain_directories
@@ -259,7 +262,7 @@ async def post_search_directories(request, body: schema.DirectoriesSearchRequest
 )
 @validate(schema.Directory)
 async def post_create_directory(_: Request, body: schema.Directory):
-    path = get_media_directory() / body.path
+    path = get_checked_media_path(body.path)
     try:
         path.mkdir()
     except FileExistsError:
@@ -277,10 +280,10 @@ async def post_create_directory(_: Request, body: schema.Directory):
 )
 @validate(schema.Move)
 async def post_move(request: Request, body: schema.Move):
-    destination = get_media_directory() / body.destination
+    destination = get_checked_media_path(body.destination)
     if not destination.is_dir():
         raise UnknownDirectory(f'Cannot move files into {destination} because it does not exist')
-    sources = [get_media_directory() / i for i in body.paths]
+    sources = [get_checked_media_path(i, allow_media_directory=False) for i in body.paths]
     for source in sources:
         if not source.exists():
             raise FileNotFoundError(f'Cannot find {source} to move')
@@ -298,8 +301,8 @@ async def post_move(request: Request, body: schema.Move):
 )
 @validate(schema.Rename)
 async def post_rename(request: Request, body: schema.Rename):
-    path = get_media_directory() / body.path
-    new_path = path.with_name(body.new_name)
+    path = get_checked_media_path(body.path, allow_media_directory=False)
+    new_path = get_checked_media_path(path.with_name(body.new_name), allow_media_directory=False)
     if not path.exists():
         raise FileNotFoundError(f'Cannot rename path {str(repr(path))} because it does not exist')
     elif new_path.exists():
@@ -387,10 +390,12 @@ async def post_upload(request: Request):
     except Exception as e:
         raise UnknownDirectory('Must provide destination') from e
 
-    destination = get_media_directory() / destination_str
+    destination = get_checked_media_path(destination_str)
+    if destination_str.startswith('/') or destination_str.startswith('.'):
+        raise UnknownDirectory(f'Destination must be a relative directory in the media directory: {destination}')
     if mkdir:
         destination.mkdir(exist_ok=True)
-    if destination_str.startswith('/') or destination_str.startswith('.') or not destination.is_dir():
+    if not destination.is_dir():
         msg = f'Destination must be a relative directory that is already in the media directory: {destination}'
         raise UnknownDirectory(msg)
 
@@ -429,7 +434,7 @@ async def post_upload(request: Request):
                 raise FileUploadFailed(f'Tag does not exist: {tag_name}')
 
     filename = pathlib.Path(filename.lstrip('/'))
-    output = destination / filename
+    output = get_checked_media_path(destination / filename, allow_media_directory=False)
     output_str = str(output)
 
     # Chunks start at 0.
@@ -553,7 +558,7 @@ async def get_bulk_tag_progress(_: Request):
 )
 @validate(schema.ArchiveContentsRequest)
 async def post_archive_contents(_: Request, body: schema.ArchiveContentsRequest):
-    path = get_media_directory() / body.path
+    path = get_checked_media_path(body.path)
     contents = lib.list_archive_contents(path)
     return json_response({'contents': contents})
 
@@ -567,7 +572,7 @@ async def get_archive_download(request: Request):
     member = request.args.get('member')
     if not archive_path or not member:
         raise InvalidFile('path and member query parameters are required')
-    path = get_media_directory() / archive_path
+    path = get_checked_media_path(archive_path)
     file_bytes, content_type, filename = lib.stream_archive_member(path, member)
     return response.raw(
         file_bytes,

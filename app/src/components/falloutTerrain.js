@@ -86,8 +86,11 @@ function sample(tiles, n, lon, lat) {
 // An elevation grid over `bounds` ([west, south, east, north], degrees) around ground zero at `lon`,
 // `lat`, or null when no terrain file covers ground zero.  Where no file covers the grid, it is as
 // high as ground zero (flat ground, as the model takes it without terrain).  {grid, zoom, coverage
-// (share of samples read from a file)}.
-export async function loadTerrainGrid(bounds, lon, lat) {
+// (share of samples read from a file)}.  What fallout needs of the ground is the default; another
+// reader may ask for finer: `deepestZoom`, `maxTiles` read at most, `samples` along the longer side.
+export async function loadTerrainGrid(bounds, lon, lat, {
+    deepestZoom = DEEPEST_ZOOM, maxTiles = MAX_TILES, samples = GRID_SAMPLES,
+} = {}) {
     const files = await openTerrainFiles();
     if (!files.length) return null;
     // Web Mercator tiles end at 85 degrees.
@@ -97,9 +100,9 @@ export async function loadTerrainGrid(bounds, lon, lat) {
         h.minLon < east && h.maxLon > west && h.minLat < north && h.maxLat > south);
     if (!covering.length) return null;
 
-    let zoom = Math.min(DEEPEST_ZOOM, Math.max(...covering.map((f) => f.header.maxZoom)));
+    let zoom = Math.min(deepestZoom, Math.max(...covering.map((f) => f.header.maxZoom)));
     const count = (z) => (tileX(east, z) - tileX(west, z) + 1) * (tileY(south, z) - tileY(north, z) + 1);
-    while (zoom > 0 && count(zoom) > MAX_TILES) zoom--;
+    while (zoom > 0 && count(zoom) > maxTiles) zoom--;
 
     // Each tile from the finest file which has it.
     const tiles = new Map();
@@ -125,7 +128,7 @@ export async function loadTerrainGrid(bounds, lon, lat) {
     const groundZero = sample(tiles, n, lon, lat);
     if (groundZero === null) return null;
 
-    const step = Math.max(east - west, north - south) / GRID_SAMPLES;
+    const step = Math.max(east - west, north - south) / samples;
     const nx = Math.ceil((east - west) / step) + 1;
     const ny = Math.ceil((north - south) / step) + 1;
     const values = new Float32Array(nx * ny);

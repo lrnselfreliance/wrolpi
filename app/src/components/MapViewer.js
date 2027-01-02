@@ -56,6 +56,7 @@ import {addMissingOverlayIcon, loadOverlayStyles, OVERLAY_ICONS_SPRITE_ID} from 
 import MapQuadPicker, {QUAD_LAYER_PREFIX} from "./MapQuadPicker";
 import FalloutPanel, {targetsUnsaved, WeaponPicker, withSavedTargets, withWeapon} from "./FalloutPanel";
 import MapSpeciesPanel, {RANGE_LAYERS, SPECIES_LAYER_PREFIX} from "./MapSpeciesPanel";
+import RadioPanel from "./RadioPanel";
 import {DEFAULT_WEAPON} from "../map-shared/fallout/targets.js";
 import {contourInterval, contourThresholds, DEFAULT_TERRAIN_MAX_ZOOM, terrainMaxZoom} from "../map-shared/terrain.js";
 import MapMeasure, {MEASURE_LAYER_PREFIX} from "./MapMeasure";
@@ -752,6 +753,12 @@ export default function MapViewer() {
     const [falloutOpen, setFalloutOpen] = useState(false);
     // The species view: open or not.  It and nuclear mode share the panel's place: one at a time.
     const [speciesOpen, setSpeciesOpen] = useState(false);
+    // The radio coverage view: open or not (it shares the panel's place too), and whether the next
+    // click on the map places its transmitter.  The ref tells the map's own click handlers to stand by.
+    const [radioOpen, setRadioOpen] = useState(false);
+    const [placingRadio, setPlacingRadio] = useState(false);
+    const placingRadioRef = useRef(false);
+    const radioButtonRef = useRef(null);
     const speciesButtonRef = useRef(null);
     // The saved nuclear targets (map_nuclear.yaml).
     const [savedTargets, setSavedTargets] = useState([]);
@@ -988,6 +995,29 @@ export default function MapViewer() {
                     onRemove: () => {},
                 }, "top-right");
 
+                // Radio coverage: where a transmitter is heard.
+                const radioButton = document.createElement("button");
+                radioButton.type = "button";
+                radioButton.title = "Radio coverage: where a transmitter is heard";
+                radioButton.setAttribute("aria-label", "Radio coverage");
+                radioButton.setAttribute("aria-pressed", "false");
+                radioButton.textContent = "📡";
+                radioButton.style.cssText = pinToggle.style.cssText;
+                radioButton.addEventListener("click", () => {
+                    if (destroyed) return;
+                    setRadioOpen(open => !open);
+                });
+                radioButtonRef.current = radioButton;
+                map.addControl({
+                    onAdd: () => {
+                        const container = document.createElement("div");
+                        container.className = "maplibregl-ctrl maplibregl-ctrl-group";
+                        container.appendChild(radioButton);
+                        return container;
+                    },
+                    onRemove: () => {},
+                }, "top-right");
+
                 // Right-click context menu (desktop).
                 map.on("contextmenu", (e) => {
                     if (destroyed) return;
@@ -1016,7 +1046,7 @@ export default function MapViewer() {
                 const featuresAt = (point, layers) =>
                     layers.length ? map.queryRenderedFeatures(point, {layers}) : [];
                 map.on("click", (e) => {
-                    if (destroyed || pickingQuadRef.current || placingTargetRef.current) return;
+                    if (destroyed || pickingQuadRef.current || placingTargetRef.current || placingRadioRef.current) return;
                     // A species' range dot has its own popup (the Species panel's).
                     const speciesLayers = Object.values(RANGE_LAYERS).filter(id => map.getLayer(id));
                     if (featuresAt(e.point, speciesLayers).length) return;
@@ -1030,7 +1060,7 @@ export default function MapViewer() {
                 });
                 map.on("mousemove", (e) => {
                     if (destroyed) return;
-                    if (pickingQuadRef.current || placingTargetRef.current) {
+                    if (pickingQuadRef.current || placingTargetRef.current || placingRadioRef.current) {
                         map.getCanvas().style.cursor = "crosshair";
                         return;
                     }
@@ -1446,7 +1476,10 @@ export default function MapViewer() {
         // Nuclear mode opens the fallout panel on its targets step; leaving it closes the panel.
         setFalloutOpen(nuclear);
         if (!nuclear) setPlacingTarget(false);
-        if (nuclear) setSpeciesOpen(false);
+        if (nuclear) {
+            setSpeciesOpen(false);
+            setRadioOpen(false);
+        }
     }, [nuclear, showPins]);
 
     // The species view open or not: the button says so, and it leaves nuclear mode (they share the panel's place).
@@ -1456,8 +1489,32 @@ export default function MapViewer() {
             button.style.background = speciesOpen ? "#b2f2bb" : "white";
             button.setAttribute("aria-pressed", String(speciesOpen));
         }
-        if (speciesOpen) setNuclear(false);
+        if (speciesOpen) {
+            setNuclear(false);
+            setRadioOpen(false);
+        }
     }, [speciesOpen]);
+
+    // The radio coverage view open or not: the button says so, and it leaves the views it shares the
+    // panel's place with.  Opened, the next click places the transmitter.
+    useEffect(() => {
+        const button = radioButtonRef.current;
+        if (button) {
+            button.style.background = radioOpen ? "#a5d8ff" : "white";
+            button.setAttribute("aria-pressed", String(radioOpen));
+        }
+        setPlacingRadio(radioOpen);
+        if (radioOpen) {
+            setNuclear(false);
+            setSpeciesOpen(false);
+        }
+    }, [radioOpen]);
+
+    useEffect(() => {
+        placingRadioRef.current = placingRadio;
+        const map = mapRef.current;
+        if (map) map.getCanvas().style.cursor = placingRadio ? "crosshair" : "";
+    }, [placingRadio]);
 
     // Global callback for popup delete buttons.
     useEffect(() => {
@@ -1711,6 +1768,13 @@ export default function MapViewer() {
         {mapReady && speciesOpen && <MapSpeciesPanel
             map={mapRef.current}
             onClose={() => setSpeciesOpen(false)}
+        />}
+        {mapReady && radioOpen && <RadioPanel
+            map={mapRef.current}
+            scaleUnit={scaleUnit}
+            placing={placingRadio}
+            onPlacing={setPlacingRadio}
+            onClose={() => setRadioOpen(false)}
         />}
         {addingPin && <AddPinDialog
             lat={addingPin.lat}

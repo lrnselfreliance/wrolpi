@@ -43,7 +43,7 @@ from sqlalchemy.orm import Session
 
 from wrolpi.dates import now, from_timestamp
 from wrolpi.errors import WROLModeEnabled, NativeOnly, LogLevelError, InvalidConfig, ConfigNotImported, \
-    ValidationError
+    ValidationError, InvalidFile
 from wrolpi.log_levels import TRACE_LEVEL
 from wrolpi.vars import PYTEST, DOCKERIZED, CONFIG_DIR, MEDIA_DIRECTORY, DEFAULT_HTTP_HEADERS, REPOS_DIRECTORY
 
@@ -2400,6 +2400,23 @@ def get_absolute_media_path(path: str | Path) -> Path:
         raise ValueError('Path cannot be empty!')
     path = get_media_directory() / path
     return path
+
+
+def get_checked_media_path(path: str | Path, allow_media_directory: bool = True) -> Path:
+    """Get the absolute path of a path from a request.  The path may be relative to the media directory, or
+    absolute.  `..` is collapsed, then the path must be the media directory or within it.
+
+    Symlinks are not followed, a link in the media directory may lead to another drive.
+
+    :raises InvalidFile: the path is outside the media directory
+    """
+    media_directory = get_media_directory()
+    path = str(path)
+    absolute = Path(os.path.normpath(media_directory / path))
+    if '\0' not in path and (media_directory in absolute.parents
+                             or (allow_media_directory and absolute == media_directory)):
+        return absolute
+    raise InvalidFile('Path must be in the media directory')
 
 
 def get_relative_to_media_directory(path: Union[str, Path]) -> Path:
